@@ -1,0 +1,575 @@
+/**
+ * ============================================================================
+ * SHARED API TYPES & CONTRACT INTERFACES (SE100 THUÊ XE MÁY)
+ * ============================================================================
+ * Auto-aligned with OpenAPI 3.0 Contract: Shared/api-contract/openapi.yaml
+ * Shared across: Frontend (client/admin) and Backend (NestJS).
+ * ============================================================================
+ */
+
+// ----------------------------------------------------------------------------
+// COMMON
+// ----------------------------------------------------------------------------
+export interface ApiResponse<T = any> {
+  statusCode: number;
+  success: boolean;
+  message?: string;
+  data?: T;
+}
+
+export interface PaginationMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+}
+
+export interface StandardActionResponse {
+  success: boolean;
+  message: string;
+}
+
+// ----------------------------------------------------------------------------
+// AUTH & USERS
+// ----------------------------------------------------------------------------
+export type UserRole = 'ADMIN' | 'MANAGER' | 'STAFF' | 'CUSTOMER';
+
+export interface UserProfileResponse {
+  type: 'STAFF' | 'CUSTOMER';
+  role: UserRole;
+  profile: any;
+  branch_id?: string | null;
+}
+
+// ----------------------------------------------------------------------------
+// BRANCHES
+// ----------------------------------------------------------------------------
+export interface Branch {
+  branch_id: string;
+  branch_name: string;
+  address: string;
+  phone?: string;
+  max_capacity: number;
+  target_capacity_rate: number;
+  status: 'ACTIVE' | 'INACTIVE';
+  created_at: string;
+}
+
+export interface CreateBranchDto {
+  branch_name: string;
+  address: string;
+  phone?: string;
+  max_capacity?: number;
+  target_capacity_rate?: number;
+}
+
+export interface UpdateBranchDto extends Partial<CreateBranchDto> {
+  status?: 'ACTIVE' | 'INACTIVE';
+}
+
+export interface BranchCapacityResponse {
+  canAccept: boolean;
+  currentCount: number;
+  maxCapacity: number;
+  remainingSlots: number;
+}
+
+// ----------------------------------------------------------------------------
+// VEHICLE MODELS
+// ----------------------------------------------------------------------------
+export type VehicleType = 'SCOOTER' | 'SEMI_AUTOMATIC' | 'MANUAL_CLUTCH' | 'ELECTRIC';
+
+export interface VehicleModel {
+  model_id: string;
+  model_name: string;
+  brand: string;
+  vehicle_type: VehicleType;
+  displacement?: number;
+  daily_rent_price: number;
+  thumbnail_url?: string;
+  description?: string;
+  status: 'ACTIVE' | 'INACTIVE';
+}
+
+export interface CreateVehicleModelDto {
+  model_name: string;
+  brand: string;
+  vehicle_type: VehicleType;
+  displacement?: number;
+  daily_rent_price: number;
+  thumbnail_url?: string;
+  description?: string;
+}
+
+export interface UpdateVehicleModelDto extends Partial<CreateVehicleModelDto> {
+  status?: 'ACTIVE' | 'INACTIVE';
+}
+
+// ----------------------------------------------------------------------------
+// VEHICLES (PHYSICAL FLEET)
+// ----------------------------------------------------------------------------
+export type VehicleStatus =
+  | 'AVAILABLE'
+  | 'RESERVED'
+  | 'RENTED'
+  | 'MAINTENANCE'
+  | 'IN_TRANSIT'
+  | 'CLEANING'
+  | 'DECOMMISSIONED';
+
+export interface Vehicle {
+  vehicle_id: string;
+  model_id: string;
+  current_branch_id: string;
+  license_plate: string;
+  odometer: number;
+  insurance_expiry_date?: string;
+  status: VehicleStatus;
+  created_at: string;
+  model?: VehicleModel;
+  branch?: Branch;
+}
+
+export interface CreateVehicleDto {
+  model_id: string;
+  current_branch_id: string;
+  license_plate: string;
+  odometer?: number;
+  insurance_expiry_date?: string;
+  status?: VehicleStatus;
+}
+
+export interface UpdateVehicleDto extends Partial<CreateVehicleDto> {}
+
+export interface QueryVehicleDto {
+  branchId?: string;
+  modelId?: string;
+  status?: VehicleStatus;
+  licensePlate?: string;
+}
+
+// ----------------------------------------------------------------------------
+// CUSTOMERS & KYC
+// ----------------------------------------------------------------------------
+export interface Customer {
+  customer_id: string;
+  user_id?: string | null;
+  full_name: string;
+  phone: string;
+  email?: string;
+  address?: string;
+  id_type: 'CCCD' | 'PASSPORT';
+  id_number: string;
+  id_front_image_url?: string;
+  id_back_image_url?: string;
+  license_number?: string;
+  license_image_url?: string;
+  is_restricted: boolean;
+  created_at: string;
+}
+
+export interface CreateCustomerDto {
+  user_id?: string;
+  full_name: string;
+  phone: string;
+  email?: string;
+  address?: string;
+  id_type: 'CCCD' | 'PASSPORT';
+  id_number: string;
+  id_front_image_url?: string;
+  id_back_image_url?: string;
+  license_number?: string;
+  license_image_url?: string;
+}
+
+export interface UpdateCustomerDto extends Partial<CreateCustomerDto> {
+  is_restricted?: boolean;
+}
+
+export interface CustomerEligibilityResponse {
+  eligible: boolean;
+  reason?: string;
+  debts?: ReceivableDebt[];
+}
+
+// ----------------------------------------------------------------------------
+// STAFFS
+// ----------------------------------------------------------------------------
+export interface Staff {
+  staff_id: string;
+  user_id: string;
+  branch_id?: string | null;
+  full_name: string;
+  phone: string;
+  email?: string;
+  role: 'ADMIN' | 'MANAGER' | 'STAFF';
+  status: 'ACTIVE' | 'INACTIVE';
+}
+
+export interface CreateStaffDto {
+  user_id: string;
+  branch_id?: string;
+  full_name: string;
+  phone: string;
+  email?: string;
+  role: 'ADMIN' | 'MANAGER' | 'STAFF';
+}
+
+export interface UpdateStaffDto extends Partial<CreateStaffDto> {
+  status?: 'ACTIVE' | 'INACTIVE';
+}
+
+// ----------------------------------------------------------------------------
+// PROMOTIONS
+// ----------------------------------------------------------------------------
+export interface Promotion {
+  promotion_id: string;
+  code: string;
+  discount_type: 'PERCENTAGE' | 'FIXED_AMOUNT';
+  discount_value: number;
+  max_discount_amount?: number;
+  min_rental_amount?: number;
+  usage_limit?: number;
+  used_count: number;
+  start_date: string;
+  end_date: string;
+  status: 'ACTIVE' | 'EXPIRED' | 'DISABLED';
+}
+
+export interface CreatePromotionDto {
+  code: string;
+  discount_type: 'PERCENTAGE' | 'FIXED_AMOUNT';
+  discount_value: number;
+  max_discount_amount?: number;
+  min_rental_amount?: number;
+  usage_limit?: number;
+  start_date: string;
+  end_date: string;
+}
+
+export interface ApplyPromotionDto {
+  code: string;
+  total_rental_amount: number;
+}
+
+export interface PromotionCalculationResponse {
+  promotion_id: string;
+  code: string;
+  discount_amount: number;
+  final_amount: number;
+}
+
+// ----------------------------------------------------------------------------
+// RENTAL AGREEMENTS (BOOKING)
+// ----------------------------------------------------------------------------
+export type AgreementStatus =
+  | 'PENDING_DEPOSIT'
+  | 'CONFIRMED'
+  | 'CHECKED_OUT'
+  | 'COMPLETED'
+  | 'CANCELLED';
+
+export type PaymentStatus = 'UNPAID' | 'DEPOSITED' | 'FULLY_PAID';
+
+export interface RentalAgreementItem {
+  item_id: string;
+  agreement_id: string;
+  model_id: string;
+  vehicle_id?: string | null;
+  daily_price: number;
+  rental_days: number;
+  discount_amount: number;
+  accessories?: { name: string; quantity: number }[];
+  status: 'RESERVED' | 'CHECKED_OUT' | 'CHECKED_IN' | 'CANCELLED';
+  checkout_odometer?: number | null;
+  checkin_odometer?: number | null;
+  checkout_condition?: string | null;
+  checkin_condition?: string | null;
+  checkout_photos?: string[];
+  checkin_photos?: string[];
+  checkout_staff_id?: string | null;
+  checkin_staff_id?: string | null;
+  actual_pickup_at?: string | null;
+  actual_return_at?: string | null;
+  penalty_amount: number;
+  model?: VehicleModel;
+  vehicle?: Vehicle;
+}
+
+export interface RentalAgreement {
+  agreement_id: string;
+  customer_id: string;
+  pickup_branch_id: string;
+  return_branch_id: string;
+  promotion_id?: string | null;
+  expected_pickup_at: string;
+  expected_return_at: string;
+  total_rental_amount: number;
+  discount_amount: number;
+  deposit_amount: number;
+  remaining_amount: number;
+  payment_status: PaymentStatus;
+  status: AgreementStatus;
+  booking_expires_at?: string | null;
+  note?: string | null;
+  created_at: string;
+  items?: RentalAgreementItem[];
+  customer?: Customer;
+  pickup_branch?: Branch;
+  return_branch?: Branch;
+}
+
+export interface BookingItemDto {
+  model_id: string;
+  accessories?: { name: string; quantity: number }[];
+}
+
+export interface CreateBookingDto {
+  customer_id: string;
+  pickup_branch_id: string;
+  return_branch_id: string;
+  expected_pickup_at: string;
+  expected_return_at: string;
+  promotion_code?: string;
+  items: BookingItemDto[];
+  note?: string;
+}
+
+export interface AssignVehicleDto {
+  item_id: string;
+  vehicle_id: string;
+}
+
+export interface QueryAgreementDto {
+  customerId?: string;
+  pickupBranchId?: string;
+  returnBranchId?: string;
+  status?: AgreementStatus;
+  paymentStatus?: PaymentStatus;
+}
+
+export interface AvailabilityCheckResponse {
+  available: boolean;
+  remainingSlots: number;
+}
+
+export interface BookingResponse {
+  message: string;
+  agreement_id: string;
+  total_rental_amount: number;
+  deposit_amount: number;
+  remaining_amount: number;
+  booking_expires_at: string;
+}
+
+// ----------------------------------------------------------------------------
+// OPERATIONS (CHECKOUT & CHECKIN)
+// ----------------------------------------------------------------------------
+export interface CheckoutItemDto {
+  item_id: string;
+  vehicle_id?: string;
+  checkout_odometer: number;
+  checkout_condition?: string;
+  checkout_photos?: string[];
+  accessories?: { name: string; quantity: number }[];
+}
+
+export interface CheckoutAgreementDto {
+  agreement_id: string;
+  items: CheckoutItemDto[];
+}
+
+export interface CheckinItemDto {
+  item_id: string;
+  checkin_odometer: number;
+  checkin_condition?: string;
+  checkin_photos?: string[];
+  damage_penalty?: number;
+  penalty_reason?: string;
+}
+
+export interface CheckinAgreementDto {
+  agreement_id: string;
+  items: CheckinItemDto[];
+}
+
+export interface InspectionResponse {
+  message: string;
+  agreement_id: string;
+  late_hours: number;
+}
+
+// ----------------------------------------------------------------------------
+// PAYMENTS
+// ----------------------------------------------------------------------------
+export type TransactionType =
+  | 'DEPOSIT'
+  | 'RENTAL_PAYMENT'
+  | 'SURCHARGE'
+  | 'DEBT_PAYMENT'
+  | 'REFUND';
+
+export type PaymentMethod = 'CASH' | 'BANK_TRANSFER' | 'VNPAY';
+export type TransactionStatus = 'PENDING' | 'SUCCESS' | 'FAILED' | 'CANCELLED';
+
+export interface PaymentTransaction {
+  transaction_id: string;
+  agreement_id?: string | null;
+  debt_id?: string | null;
+  branch_id?: string | null;
+  transaction_type: TransactionType;
+  payment_method: PaymentMethod;
+  amount: number;
+  status: TransactionStatus;
+  provider_transaction_id?: string | null;
+  related_transaction_id?: string | null;
+  created_at: string;
+}
+
+export interface CreatePaymentDto {
+  agreement_id?: string;
+  debt_id?: string;
+  branch_id?: string;
+  transaction_type: TransactionType;
+  payment_method: PaymentMethod;
+  amount: number;
+  provider_transaction_id?: string;
+}
+
+export interface VnPayCallbackDto {
+  vnp_Amount?: string;
+  vnp_BankCode?: string;
+  vnp_BankTranNo?: string;
+  vnp_CardType?: string;
+  vnp_OrderInfo?: string;
+  vnp_PayDate?: string;
+  vnp_ResponseCode?: string;
+  vnp_TmnCode?: string;
+  vnp_TransactionNo?: string;
+  vnp_TransactionStatus?: string;
+  vnp_TxnRef?: string;
+  vnp_SecureHash?: string;
+}
+
+export interface PaymentResponse {
+  transaction: PaymentTransaction;
+  paymentUrl?: string | null;
+}
+
+// ----------------------------------------------------------------------------
+// DEBTS
+// ----------------------------------------------------------------------------
+export type DebtType =
+  | 'DAMAGE_COMPENSATION'
+  | 'LOST_ACCESSORY'
+  | 'LATE_RETURN'
+  | 'TRAFFIC_FINE'
+  | 'OTHER';
+
+export interface ReceivableDebt {
+  debt_id: string;
+  customer_id: string;
+  agreement_id?: string | null;
+  item_id?: string | null;
+  debt_type: DebtType;
+  amount: number;
+  due_date?: string | null;
+  description?: string | null;
+  evidence_url?: string | null;
+  status: 'UNPAID' | 'PAID' | 'CANCELLED';
+  created_at: string;
+}
+
+export interface CreateDebtDto {
+  customer_id: string;
+  agreement_id?: string;
+  item_id?: string;
+  debt_type: DebtType;
+  amount: number;
+  due_date?: string;
+  description?: string;
+  evidence_url?: string;
+}
+
+export interface UpdateDebtDto extends Partial<CreateDebtDto> {
+  status?: 'UNPAID' | 'PAID' | 'CANCELLED';
+}
+
+// ----------------------------------------------------------------------------
+// TRANSFER ORDERS
+// ----------------------------------------------------------------------------
+export type TransferOrderStatus =
+  | 'PENDING'
+  | 'APPROVED'
+  | 'IN_TRANSIT'
+  | 'COMPLETED'
+  | 'CANCELLED';
+
+export interface TransferOrderItem {
+  transfer_item_id: string;
+  transfer_order_id: string;
+  vehicle_id: string;
+  odometer_at_dispatch?: number | null;
+  odometer_at_receipt?: number | null;
+  status: 'PLANNED' | 'DISPATCHED' | 'RECEIVED' | 'CANCELLED';
+  dispatched_at?: string | null;
+  received_at?: string | null;
+  vehicle?: Vehicle;
+}
+
+export interface TransferOrder {
+  transfer_order_id: string;
+  from_branch_id: string;
+  to_branch_id: string;
+  created_by: string;
+  approved_by?: string | null;
+  status: TransferOrderStatus;
+  note?: string | null;
+  created_at: string;
+  approved_at?: string | null;
+  completed_at?: string | null;
+  items?: TransferOrderItem[];
+  from_branch?: Branch;
+  to_branch?: Branch;
+}
+
+export interface CreateTransferOrderDto {
+  from_branch_id: string;
+  to_branch_id: string;
+  vehicle_ids: string[];
+  note?: string;
+}
+
+export interface DispatchTransferItemDto {
+  vehicle_id: string;
+  odometer_at_dispatch: number;
+}
+
+export interface DispatchTransferOrderDto {
+  items: DispatchTransferItemDto[];
+}
+
+export interface ReceiveTransferItemDto {
+  vehicle_id: string;
+  odometer_at_receipt: number;
+}
+
+export interface ReceiveTransferOrderDto {
+  items: ReceiveTransferItemDto[];
+}
+
+// ----------------------------------------------------------------------------
+// REPORTS & ANALYTICS
+// ----------------------------------------------------------------------------
+export interface DashboardSummaryResponse {
+  total_vehicles: number;
+  rented_vehicles: number;
+  active_agreements: number;
+  utilization_rate: number;
+}
+
+export interface RevenueByBranchResponse {
+  branch_id: string;
+  branch_name: string;
+  total_revenue: number;
+}

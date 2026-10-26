@@ -1,0 +1,59 @@
+import { Controller, Get, Post, Put, Body, Param, Query, UseGuards } from '@nestjs/common';
+import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
+import { CustomersService } from './customers.service';
+import { CreateCustomerDto } from './dto/create-customer.dto';
+import { UpdateCustomerDto } from './dto/update-customer.dto';
+import { JwtAuthGuard } from '../../core/auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../../core/auth/guards/roles.guard';
+import { Roles } from '../../core/auth/decorators/roles.decorator';
+import { CurrentUser } from '../../core/auth/decorators/current-user.decorator';
+
+@ApiTags('Customers (Khách hàng & Định danh CCCD)')
+@Controller('customers')
+export class CustomersController {
+  constructor(private readonly customersService: CustomersService) {}
+
+  @Get()
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'MANAGER', 'STAFF')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Tìm kiếm danh sách khách hàng' })
+  @ApiQuery({ name: 'search', required: false, description: 'Tìm theo SĐT, Tên, Số CCCD' })
+  async findAll(@Query('search') search?: string) {
+    return this.customersService.findAll(search);
+  }
+
+  @Get(':id')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Xem chi tiết hồ sơ khách hàng và lịch sử nợ' })
+  async findOne(@Param('id') id: string) {
+    return this.customersService.findOne(id);
+  }
+
+  @Get(':id/eligibility')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Kiểm tra tín nhiệm và điều kiện thuê xe của khách (Khách hàng tự xem hoặc Nhân viên)' })
+  async checkEligibility(@Param('id') id: string) {
+    return this.customersService.checkEligibility(id);
+  }
+
+  @Post()
+  @ApiOperation({ summary: 'Tạo hồ sơ khách hàng mới' })
+  async create(@Body() dto: CreateCustomerDto) {
+    return this.customersService.create(dto);
+  }
+
+  @Put(':id')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Cập nhật thông tin khách hàng' })
+  async update(
+    @Param('id') id: string,
+    @Body() dto: UpdateCustomerDto,
+    @CurrentUser() user: any,
+  ) {
+    return this.customersService.update(id, dto, user);
+  }
+}

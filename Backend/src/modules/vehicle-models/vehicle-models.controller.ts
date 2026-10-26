@@ -1,0 +1,49 @@
+import { Controller, Get, Post, Put, Body, Param, Query, UseGuards } from '@nestjs/common';
+import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
+import { VehicleModelsService } from './vehicle-models.service';
+import { CreateVehicleModelDto } from './dto/create-vehicle-model.dto';
+import { UpdateVehicleModelDto } from './dto/update-vehicle-model.dto';
+import { JwtAuthGuard } from '../../core/auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../../core/auth/guards/roles.guard';
+import { Roles } from '../../core/auth/decorators/roles.decorator';
+
+@ApiTags('Vehicle Models (Dòng xe & Bảng giá)')
+@Controller('vehicle-models')
+export class VehicleModelsController {
+  constructor(private readonly vehicleModelsService: VehicleModelsService) {}
+
+  @Get()
+  @ApiOperation({ summary: 'Lấy danh sách các dòng xe (Catalog cho khách và admin)' })
+  @ApiQuery({ name: 'type', required: false, enum: ['SCOOTER', 'SEMI_AUTOMATIC', 'MANUAL_CLUTCH', 'ELECTRIC'] })
+  @ApiQuery({ name: 'branchId', required: false, type: String })
+  async findAll(
+    @Query('type') type?: string,
+    @Query('branchId') branchId?: string,
+  ) {
+    return this.vehicleModelsService.findAll({ type, branchId });
+  }
+
+  @Get(':id')
+  @ApiOperation({ summary: 'Chi tiết thông số dòng xe' })
+  async findOne(@Param('id') id: string) {
+    return this.vehicleModelsService.findOne(id);
+  }
+
+  @Post()
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Thêm mới mẫu xe & giá niêm yết (Admin)' })
+  async create(@Body() dto: CreateVehicleModelDto) {
+    return this.vehicleModelsService.create(dto);
+  }
+
+  @Put(':id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Cập nhật dòng xe & đơn giá (Admin)' })
+  async update(@Param('id') id: string, @Body() dto: UpdateVehicleModelDto) {
+    return this.vehicleModelsService.update(id, dto);
+  }
+}

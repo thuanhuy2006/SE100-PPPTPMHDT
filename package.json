@@ -1,0 +1,30 @@
+{
+  "name": "se100-dich-vu-thue-xe",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Hệ thống Quản lý Dịch vụ Thuê Xe (SE100) - NestJS, Next.js, Supabase",
+  "workspaces": [
+    "Frontend/*",
+    "Backend",
+    "Shared/*"
+  ],
+  "scripts": {
+    "dev:all": "npm run dev --workspaces --if-present",
+    "dev:backend": "npm run start:dev --workspace=Backend",
+    "dev:client": "npm run dev --workspace=Frontend/client",
+    "dev:admin": "npm run dev --workspace=Frontend/admin",
+    "build": "npm run build --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present",
+    "clean": "npm run clean --workspaces --if-present"
+  },
+  "keywords": [
+    "rental-service",
+    "vehicle-rental",
+    "nestjs",
+    "nextjs",
+    "supabase",
+    "monorepo"
+  ],
+  "author": "SE100 Team",
+  "license": "MIT"
+}

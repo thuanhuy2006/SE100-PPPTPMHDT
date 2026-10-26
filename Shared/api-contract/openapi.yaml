@@ -1,0 +1,2352 @@
+openapi: 3.0.3
+info:
+  title: SE100 Motorcycle Rental Management System API Contract
+  description: |
+    Official OpenAPI 3.0 Contract for the SE100 Motorcycle Rental Service Monorepo.
+    Covers all client-facing and admin/operational endpoints across:
+    - Client Web Portal (Port 3000)
+    - Admin & Branch Operations Portal (Port 3001)
+    - NestJS REST Backend (Port 5000)
+    
+    Database & Identity: Supabase / PostgreSQL
+  version: 1.0.0
+  contact:
+    name: SE100 Engineering Team
+servers:
+  - url: http://localhost:5000/api/v1
+    description: Local Development Server
+  - url: https://api.thuexemay.example.com/api/v1
+    description: Production Environment
+
+tags:
+  - name: Auth & Identity
+    description: User session authentication, profile retrieval, and RBAC role resolution.
+  - name: Branches
+    description: Rental depots/branches, vehicle capacity tracking, and overflow guards.
+  - name: Vehicle Models
+    description: Motorcycle models catalog, specs, classification, and daily pricing.
+  - name: Vehicles
+    description: Physical fleet units, license plates, ODO trackers, insurance, and statuses.
+  - name: Customers
+    description: Customer profiles, KYC identity (CCCD/Passport, Driver License), and credit checks.
+  - name: Staffs
+    description: Branch staff members, administrative roles (ADMIN, MANAGER, STAFF).
+  - name: Promotions
+    description: Discount vouchers, campaign rules, percentage/fixed deductions.
+  - name: Rental Agreements
+    description: Core booking engine, real-time model availability, 15m expiration lock, vehicle assignment.
+  - name: Operations
+    description: Physical checkout inspection (ODO, 4-angle photos, accessories) and checkin damage audit.
+  - name: Payments
+    description: Cash, Bank Transfer, and VNPAY payment gateway URL generation and IPN verification.
+  - name: Debts
+    description: Damage compensations, missing accessories, traffic fines, and customer restriction toggling.
+  - name: Transfer Orders
+    description: Inter-branch convoy transfers, destination max_capacity enforcement, departure/arrival ODO.
+  - name: Reports & Analytics
+    description: Business intelligence, executive KPI summaries, and branch revenue breakdowns.
+
+paths:
+  # ============================================================================
+  # AUTH & IDENTITY
+  # ============================================================================
+  /auth/me:
+    get:
+      tags: [Auth & Identity]
+      summary: Get current authenticated user profile
+      description: Returns detailed profile for staff or customer based on Bearer JWT.
+      operationId: getCurrentUserProfile
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: User profile resolved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfileResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+
+  # ============================================================================
+  # BRANCHES
+  # ============================================================================
+  /branches:
+    get:
+      tags: [Branches]
+      summary: List all rental branches
+      description: Retrieves branches. By default returns active branches for customers.
+      operationId: getBranches
+      parameters:
+        - name: includeInactive
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '200':
+          description: List of branches
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Branch'
+    post:
+      tags: [Branches]
+      summary: Create new branch depot (Admin only)
+      operationId: createBranch
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateBranchDto'
+      responses:
+        '201':
+          description: Branch created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Branch'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+
+  /branches/{id}:
+    get:
+      tags: [Branches]
+      summary: Get branch detail by ID
+      operationId: getBranchById
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          description: Branch details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Branch'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+    put:
+      tags: [Branches]
+      summary: Update branch metadata (Admin only)
+      operationId: updateBranch
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateBranchDto'
+      responses:
+        '200':
+          description: Branch updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Branch'
+
+  /branches/{id}/capacity:
+    get:
+      tags: [Branches]
+      summary: Check real-time branch parking capacity
+      description: Returns current vehicle count, maximum parking capacity, and available slots.
+      operationId: checkBranchCapacity
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+        - name: additionalVehicles
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 1
+      responses:
+        '200':
+          description: Capacity analysis
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BranchCapacityResponse'
+
+  # ============================================================================
+  # VEHICLE MODELS
+  # ============================================================================
+  /vehicle-models:
+    get:
+      tags: [Vehicle Models]
+      summary: Browse catalog of motorcycle models
+      operationId: getVehicleModels
+      parameters:
+        - name: type
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [SCOOTER, SEMI_AUTOMATIC, MANUAL_CLUTCH, ELECTRIC]
+        - name: branchId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: List of models
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/VehicleModel'
+    post:
+      tags: [Vehicle Models]
+      summary: Add new model to catalog (Admin only)
+      operationId: createVehicleModel
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateVehicleModelDto'
+      responses:
+        '201':
+          description: Model created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VehicleModel'
+
+  /vehicle-models/{id}:
+    get:
+      tags: [Vehicle Models]
+      summary: Get model details
+      operationId: getVehicleModelById
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          description: Model details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VehicleModel'
+    put:
+      tags: [Vehicle Models]
+      summary: Update model specifications or daily pricing (Admin only)
+      operationId: updateVehicleModel
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateVehicleModelDto'
+      responses:
+        '200':
+          description: Model updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VehicleModel'
+
+  # ============================================================================
+  # VEHICLES (PHYSICAL FLEET)
+  # ============================================================================
+  /vehicles:
+    get:
+      tags: [Vehicles]
+      summary: Query physical vehicles by filters
+      operationId: getVehicles
+      parameters:
+        - name: branchId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: modelId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [AVAILABLE, RESERVED, RENTED, MAINTENANCE, IN_TRANSIT, CLEANING, DECOMMISSIONED]
+        - name: licensePlate
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Filtered list of fleet vehicles
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Vehicle'
+    post:
+      tags: [Vehicles]
+      summary: Register new physical vehicle unit (Manager / Admin)
+      operationId: createVehicle
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateVehicleDto'
+      responses:
+        '201':
+          description: Vehicle registered
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Vehicle'
+
+  /vehicles/{id}:
+    get:
+      tags: [Vehicles]
+      summary: Get vehicle history and specs
+      operationId: getVehicleById
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Vehicle'
+    put:
+      tags: [Vehicles]
+      summary: Update vehicle status, odometer, or insurance
+      operationId: updateVehicle
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateVehicleDto'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Vehicle'
+
+  # ============================================================================
+  # CUSTOMERS & KYC
+  # ============================================================================
+  /customers:
+    get:
+      tags: [Customers]
+      summary: Search customers (Staff / Admin)
+      operationId: getCustomers
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: search
+          in: query
+          description: Search by phone, full name, or CCCD/Passport number
+          schema:
+            type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Customer'
+    post:
+      tags: [Customers]
+      summary: Register new customer identity
+      operationId: createCustomer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCustomerDto'
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Customer'
+
+  /customers/{id}:
+    get:
+      tags: [Customers]
+      summary: Get customer profile with debt records
+      operationId: getCustomerById
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Customer'
+    put:
+      tags: [Customers]
+      summary: Update customer information or restriction flag
+      operationId: updateCustomer
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateCustomerDto'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Customer'
+
+  /customers/{id}/eligibility:
+    get:
+      tags: [Customers]
+      summary: Verify rental eligibility (Bad debt & Restriction check)
+      operationId: checkCustomerEligibility
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          description: Eligibility assessment result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomerEligibilityResponse'
+
+  # ============================================================================
+  # STAFFS & ROLES
+  # ============================================================================
+  /staffs:
+    get:
+      tags: [Staffs]
+      summary: List staff members (Manager / Admin)
+      operationId: getStaffs
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: branchId
+          in: query
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Staff'
+    post:
+      tags: [Staffs]
+      summary: Add staff and assign role (Admin only)
+      operationId: createStaff
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateStaffDto'
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Staff'
+
+  /staffs/{id}:
+    get:
+      tags: [Staffs]
+      summary: Get staff member detail
+      operationId: getStaffById
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Staff'
+    put:
+      tags: [Staffs]
+      summary: Update staff info or change status (Admin only)
+      operationId: updateStaff
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateStaffDto'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Staff'
+
+  # ============================================================================
+  # PROMOTIONS
+  # ============================================================================
+  /promotions:
+    get:
+      tags: [Promotions]
+      summary: List active promotions
+      operationId: getPromotions
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Promotion'
+    post:
+      tags: [Promotions]
+      summary: Create new promotional voucher (Admin only)
+      operationId: createPromotion
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePromotionDto'
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Promotion'
+
+  /promotions/validate:
+    post:
+      tags: [Promotions]
+      summary: Validate voucher code and preview discount calculation
+      operationId: validatePromotion
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApplyPromotionDto'
+      responses:
+        '200':
+          description: Discount calculation result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PromotionCalculationResponse'
+        '400':
+          description: Voucher invalid, expired, or minimum amount not met
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  # ============================================================================
+  # RENTAL AGREEMENTS (BOOKING LIFECYCLE)
+  # ============================================================================
+  /rental-agreements/check-availability:
+    get:
+      tags: [Rental Agreements]
+      summary: Real-time availability check for a vehicle model across date range
+      description: |
+        Crucial pre-booking check algorithm. Verifies if pickup branch has unbooked
+        units for the specified model in [pickupAt, returnAt].
+      operationId: checkModelAvailability
+      parameters:
+        - name: branchId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: modelId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: pickupAt
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+        - name: returnAt
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+        - name: quantity
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 1
+      responses:
+        '200':
+          description: Real-time model availability result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AvailabilityCheckResponse'
+
+  /rental-agreements/booking:
+    post:
+      tags: [Rental Agreements]
+      summary: Create new booking with 15-minute expiration lock
+      description: |
+        Generates rental agreement in PENDING_DEPOSIT status with booking_expires_at = now() + 15 min.
+        Computes total rent, discounts, and 30% reservation deposit amount.
+      operationId: createBooking
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateBookingDto'
+      responses:
+        '201':
+          description: Booking created successfully. Awaiting deposit payment.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BookingResponse'
+        '400':
+          description: Invalid dates, customer restricted, or bad request
+        '409':
+          description: Selected model is fully booked during the chosen time frame
+
+  /rental-agreements/assign-vehicle:
+    post:
+      tags: [Rental Agreements]
+      summary: Assign physical vehicle (license plate) to agreement item
+      description: |
+        Station staff assigns an available physical vehicle unit matching model and branch
+        prior to handover. Vehicle status changes to RESERVED.
+      operationId: assignPhysicalVehicle
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssignVehicleDto'
+      responses:
+        '200':
+          description: Vehicle assigned successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StandardActionResponse'
+
+  /rental-agreements:
+    get:
+      tags: [Rental Agreements]
+      summary: Query rental agreements
+      operationId: getRentalAgreements
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: customerId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: pickupBranchId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: returnBranchId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [PENDING_DEPOSIT, CONFIRMED, CHECKED_OUT, COMPLETED, CANCELLED]
+        - name: paymentStatus
+          in: query
+          schema:
+            type: string
+            enum: [UNPAID, DEPOSITED, FULLY_PAID]
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RentalAgreement'
+
+  /rental-agreements/{id}:
+    get:
+      tags: [Rental Agreements]
+      summary: Get full agreement details (items, payments, vehicle details)
+      operationId: getRentalAgreementById
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RentalAgreement'
+
+  /rental-agreements/{id}/cancel:
+    put:
+      tags: [Rental Agreements]
+      summary: Cancel rental agreement
+      description: Releases any reserved physical vehicles back to AVAILABLE status.
+      operationId: cancelBooking
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StandardActionResponse'
+
+  # ============================================================================
+  # OPERATIONS (CHECKOUT & CHECKIN)
+  # ============================================================================
+  /operations/checkout:
+    post:
+      tags: [Operations]
+      summary: Perform Check-out vehicle turnover to customer
+      description: |
+        Staff records initial odometer reading, inspects vehicle condition, uploads
+        4-angle photos, and confirms accessory handover (helmets, raincoats, phone holder).
+        Vehicles transition to RENTED status.
+      operationId: checkoutAgreement
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CheckoutAgreementDto'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StandardActionResponse'
+
+  /operations/checkin:
+    post:
+      tags: [Operations]
+      summary: Perform Check-in vehicle return and inspection
+      description: |
+        Staff logs return odometer, checks for delays, records damages or lost accessories,
+        generates receivable debt if needed, and sets vehicle status to CLEANING.
+      operationId: checkinAgreement
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CheckinAgreementDto'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InspectionResponse'
+
+  # ============================================================================
+  # PAYMENTS & VNPAY GATEWAY
+  # ============================================================================
+  /payments:
+    post:
+      tags: [Payments]
+      summary: Create payment transaction (CASH, BANK_TRANSFER, VNPAY)
+      description: |
+        For CASH / BANK_TRANSFER, records immediate success and activates booking.
+        For VNPAY, generates a secure redirect URL with HMAC-SHA512 checksum.
+      operationId: createPayment
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePaymentDto'
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentResponse'
+
+  /payments/vnpay-callback:
+    get:
+      tags: [Payments]
+      summary: VNPAY Payment Return / IPN Webhook endpoint
+      description: Validates SHA512 signature from VNPAY. If successful, activates booking deposit.
+      operationId: vnpayCallback
+      parameters:
+        - name: vnp_TxnRef
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: vnp_ResponseCode
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: vnp_SecureHash
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StandardActionResponse'
+
+  # ============================================================================
+  # DEBTS & PENALTIES
+  # ============================================================================
+  /debts:
+    get:
+      tags: [Debts]
+      summary: List receivable debts (Staff / Admin)
+      operationId: getDebts
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: customerId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [UNPAID, PAID, CANCELLED]
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ReceivableDebt'
+    post:
+      tags: [Debts]
+      summary: Record new debt claim for damage or fine
+      operationId: createDebt
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDebtDto'
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReceivableDebt'
+
+  /debts/{id}:
+    get:
+      tags: [Debts]
+      summary: Get debt claim detail
+      operationId: getDebtById
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReceivableDebt'
+    put:
+      tags: [Debts]
+      summary: Settle debt and auto-release customer restriction flag
+      operationId: updateDebt
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateDebtDto'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReceivableDebt'
+
+  # ============================================================================
+  # TRANSFER ORDERS (INTER-BRANCH LOGISTICS)
+  # ============================================================================
+  /transfer-orders:
+    get:
+      tags: [Transfer Orders]
+      summary: List transfer orders
+      operationId: getTransferOrders
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: fromBranchId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: toBranchId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [PENDING, APPROVED, IN_TRANSIT, COMPLETED, CANCELLED]
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TransferOrder'
+    post:
+      tags: [Transfer Orders]
+      summary: Initiate transfer order request
+      description: Source branch selects vehicles to transfer. Destination capacity is preliminarily verified.
+      operationId: createTransferOrder
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTransferOrderDto'
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StandardActionResponse'
+        '409':
+          description: Destination branch exceeds max_capacity limit
+
+  /transfer-orders/{id}:
+    get:
+      tags: [Transfer Orders]
+      summary: Get transfer order detail
+      operationId: getTransferOrderById
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransferOrder'
+
+  /transfer-orders/{id}/approve:
+    put:
+      tags: [Transfer Orders]
+      summary: Approve transfer order (Manager / Admin)
+      description: |
+        CRITICAL: Hard-blocks approval if destination branch current vehicles + transferring count
+        exceeds target branch max_capacity.
+      operationId: approveTransferOrder
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StandardActionResponse'
+        '409':
+          description: Destination branch would overflow max_capacity
+
+  /transfer-orders/{id}/dispatch:
+    put:
+      tags: [Transfer Orders]
+      summary: Dispatch vehicles (Outbound departure)
+      description: Staff logs departure odometer. Vehicles transition to IN_TRANSIT status.
+      operationId: dispatchTransferOrder
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DispatchTransferOrderDto'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StandardActionResponse'
+
+  /transfer-orders/{id}/receive:
+    put:
+      tags: [Transfer Orders]
+      summary: Receive transfer at destination (Inbound arrival)
+      description: |
+        Staff logs arrival odometer (must be >= departure odometer).
+        Vehicles automatically relocate to destination branch and transition back to AVAILABLE.
+      operationId: receiveTransferOrder
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReceiveTransferOrderDto'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StandardActionResponse'
+
+  /transfer-orders/{id}/cancel:
+    put:
+      tags: [Transfer Orders]
+      summary: Cancel transfer order
+      operationId: cancelTransferOrder
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StandardActionResponse'
+
+  # ============================================================================
+  # REPORTS & ANALYTICS
+  # ============================================================================
+  /reports/dashboard:
+    get:
+      tags: [Reports & Analytics]
+      summary: Get executive KPI overview
+      operationId: getDashboardSummary
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardSummaryResponse'
+
+  /reports/revenue-by-branch:
+    get:
+      tags: [Reports & Analytics]
+      summary: Get revenue breakdown grouped by branch
+      operationId: getRevenueByBranch
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: startDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: endDate
+          in: query
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RevenueByBranchResponse'
+
+# ==============================================================================
+# COMPONENTS & DATA SCHEMAS
+# ==============================================================================
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Supabase Auth JWT Access Token
+
+  parameters:
+    PathUUID:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    UnauthorizedError:
+      description: Missing or invalid authentication token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ForbiddenError:
+      description: Insufficient permissions for requested resource
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFoundError:
+      description: Entity not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+  schemas:
+    # Common Responses
+    StandardActionResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+          example: Operation completed successfully
+      required: [success, message]
+
+    ErrorResponse:
+      type: object
+      properties:
+        statusCode:
+          type: integer
+          example: 400
+        message:
+          type: string
+          example: Invalid input parameters
+        error:
+          type: string
+          example: Bad Request
+      required: [statusCode, message]
+
+    # User Profile
+    UserProfileResponse:
+      type: object
+      properties:
+        type:
+          type: string
+          enum: [STAFF, CUSTOMER]
+        role:
+          type: string
+          enum: [ADMIN, MANAGER, STAFF, CUSTOMER]
+        profile:
+          type: object
+        branch_id:
+          type: string
+          format: uuid
+          nullable: true
+
+    # Branches
+    Branch:
+      type: object
+      properties:
+        branch_id:
+          type: string
+          format: uuid
+        branch_name:
+          type: string
+          example: Chi nhánh Quận 1
+        address:
+          type: string
+          example: 123 Nguyễn Thị Minh Khai, Q.1, TP.HCM
+        phone:
+          type: string
+          example: '02838123456'
+        max_capacity:
+          type: integer
+          example: 50
+        target_capacity_rate:
+          type: number
+          example: 85.0
+        status:
+          type: string
+          enum: [ACTIVE, INACTIVE]
+          example: ACTIVE
+        created_at:
+          type: string
+          format: date-time
+      required: [branch_id, branch_name, address, max_capacity, status]
+
+    CreateBranchDto:
+      type: object
+      properties:
+        branch_name:
+          type: string
+          example: Chi nhánh Thủ Đức
+        address:
+          type: string
+          example: 45 Võ Văn Ngân, TP. Thủ Đức
+        phone:
+          type: string
+          example: '02839998888'
+        max_capacity:
+          type: integer
+          default: 50
+          example: 60
+        target_capacity_rate:
+          type: number
+          default: 85.0
+      required: [branch_name, address]
+
+    UpdateBranchDto:
+      type: object
+      properties:
+        branch_name:
+          type: string
+        address:
+          type: string
+        phone:
+          type: string
+        max_capacity:
+          type: integer
+        target_capacity_rate:
+          type: number
+        status:
+          type: string
+          enum: [ACTIVE, INACTIVE]
+
+    BranchCapacityResponse:
+      type: object
+      properties:
+        canAccept:
+          type: boolean
+          example: true
+        currentCount:
+          type: integer
+          example: 35
+        maxCapacity:
+          type: integer
+          example: 50
+        remainingSlots:
+          type: integer
+          example: 15
+
+    # Vehicle Models
+    VehicleModel:
+      type: object
+      properties:
+        model_id:
+          type: string
+          format: uuid
+        model_name:
+          type: string
+          example: Honda Vision 2024
+        brand:
+          type: string
+          example: Honda
+        vehicle_type:
+          type: string
+          enum: [SCOOTER, SEMI_AUTOMATIC, MANUAL_CLUTCH, ELECTRIC]
+          example: SCOOTER
+        displacement:
+          type: integer
+          example: 110
+        daily_rent_price:
+          type: number
+          example: 150000
+        thumbnail_url:
+          type: string
+          example: https://storage.example.com/models/vision.png
+        description:
+          type: string
+        status:
+          type: string
+          enum: [ACTIVE, INACTIVE]
+      required: [model_id, model_name, brand, vehicle_type, daily_rent_price, status]
+
+    CreateVehicleModelDto:
+      type: object
+      properties:
+        model_name:
+          type: string
+          example: Yamaha Exciter 155 VVA
+        brand:
+          type: string
+          example: Yamaha
+        vehicle_type:
+          type: string
+          enum: [SCOOTER, SEMI_AUTOMATIC, MANUAL_CLUTCH, ELECTRIC]
+          example: MANUAL_CLUTCH
+        displacement:
+          type: integer
+          example: 155
+        daily_rent_price:
+          type: number
+          example: 220000
+        thumbnail_url:
+          type: string
+        description:
+          type: string
+      required: [model_name, brand, vehicle_type, daily_rent_price]
+
+    UpdateVehicleModelDto:
+      type: object
+      properties:
+        model_name:
+          type: string
+        brand:
+          type: string
+        vehicle_type:
+          type: string
+          enum: [SCOOTER, SEMI_AUTOMATIC, MANUAL_CLUTCH, ELECTRIC]
+        displacement:
+          type: integer
+        daily_rent_price:
+          type: number
+        thumbnail_url:
+          type: string
+        description:
+          type: string
+        status:
+          type: string
+          enum: [ACTIVE, INACTIVE]
+
+    # Vehicles (Physical)
+    Vehicle:
+      type: object
+      properties:
+        vehicle_id:
+          type: string
+          format: uuid
+        model_id:
+          type: string
+          format: uuid
+        current_branch_id:
+          type: string
+          format: uuid
+        license_plate:
+          type: string
+          example: 59-X3 999.99
+        odometer:
+          type: integer
+          example: 14200
+        insurance_expiry_date:
+          type: string
+          format: date
+          example: '2026-12-31'
+        status:
+          type: string
+          enum: [AVAILABLE, RESERVED, RENTED, MAINTENANCE, IN_TRANSIT, CLEANING, DECOMMISSIONED]
+          example: AVAILABLE
+        created_at:
+          type: string
+          format: date-time
+      required: [vehicle_id, model_id, current_branch_id, license_plate, odometer, status]
+
+    CreateVehicleDto:
+      type: object
+      properties:
+        model_id:
+          type: string
+          format: uuid
+        current_branch_id:
+          type: string
+          format: uuid
+        license_plate:
+          type: string
+          example: 59-X3 888.88
+        odometer:
+          type: integer
+          default: 0
+        insurance_expiry_date:
+          type: string
+          format: date
+        status:
+          type: string
+          enum: [AVAILABLE, RESERVED, RENTED, MAINTENANCE, IN_TRANSIT, CLEANING, DECOMMISSIONED]
+          default: AVAILABLE
+      required: [model_id, current_branch_id, license_plate]
+
+    UpdateVehicleDto:
+      type: object
+      properties:
+        current_branch_id:
+          type: string
+          format: uuid
+        odometer:
+          type: integer
+        insurance_expiry_date:
+          type: string
+          format: date
+        status:
+          type: string
+          enum: [AVAILABLE, RESERVED, RENTED, MAINTENANCE, IN_TRANSIT, CLEANING, DECOMMISSIONED]
+
+    # Customers
+    Customer:
+      type: object
+      properties:
+        customer_id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+          nullable: true
+        full_name:
+          type: string
+          example: Nguyễn Văn A
+        phone:
+          type: string
+          example: '0912345678'
+        email:
+          type: string
+          example: customer@gmail.com
+        address:
+          type: string
+        id_type:
+          type: string
+          enum: [CCCD, PASSPORT]
+        id_number:
+          type: string
+          example: '079201001234'
+        id_front_image_url:
+          type: string
+        id_back_image_url:
+          type: string
+        license_number:
+          type: string
+        license_image_url:
+          type: string
+        is_restricted:
+          type: boolean
+          example: false
+        created_at:
+          type: string
+          format: date-time
+      required: [customer_id, full_name, phone, id_type, id_number, is_restricted]
+
+    CreateCustomerDto:
+      type: object
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        full_name:
+          type: string
+          example: Lê Thị B
+        phone:
+          type: string
+          example: '0987654321'
+        email:
+          type: string
+        address:
+          type: string
+        id_type:
+          type: string
+          enum: [CCCD, PASSPORT]
+          default: CCCD
+        id_number:
+          type: string
+          example: '079301005678'
+        id_front_image_url:
+          type: string
+        id_back_image_url:
+          type: string
+        license_number:
+          type: string
+        license_image_url:
+          type: string
+      required: [full_name, phone, id_type, id_number]
+
+    UpdateCustomerDto:
+      type: object
+      properties:
+        full_name:
+          type: string
+        phone:
+          type: string
+        email:
+          type: string
+        address:
+          type: string
+        id_front_image_url:
+          type: string
+        id_back_image_url:
+          type: string
+        license_number:
+          type: string
+        license_image_url:
+          type: string
+        is_restricted:
+          type: boolean
+
+    CustomerEligibilityResponse:
+      type: object
+      properties:
+        eligible:
+          type: boolean
+          example: true
+        reason:
+          type: string
+          example: Customer has unresolved debts
+          nullable: true
+        debts:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReceivableDebt'
+      required: [eligible]
+
+    # Staffs
+    Staff:
+      type: object
+      properties:
+        staff_id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        branch_id:
+          type: string
+          format: uuid
+          nullable: true
+        full_name:
+          type: string
+          example: Trần Quản Lý
+        phone:
+          type: string
+        email:
+          type: string
+        role:
+          type: string
+          enum: [ADMIN, MANAGER, STAFF]
+        status:
+          type: string
+          enum: [ACTIVE, INACTIVE]
+      required: [staff_id, user_id, full_name, phone, role, status]
+
+    CreateStaffDto:
+      type: object
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        branch_id:
+          type: string
+          format: uuid
+        full_name:
+          type: string
+        phone:
+          type: string
+        email:
+          type: string
+        role:
+          type: string
+          enum: [ADMIN, MANAGER, STAFF]
+          default: STAFF
+      required: [user_id, full_name, phone, role]
+
+    UpdateStaffDto:
+      type: object
+      properties:
+        branch_id:
+          type: string
+          format: uuid
+        full_name:
+          type: string
+        phone:
+          type: string
+        email:
+          type: string
+        role:
+          type: string
+          enum: [ADMIN, MANAGER, STAFF]
+        status:
+          type: string
+          enum: [ACTIVE, INACTIVE]
+
+    # Promotions
+    Promotion:
+      type: object
+      properties:
+        promotion_id:
+          type: string
+          format: uuid
+        code:
+          type: string
+          example: SUMMERSALE2026
+        discount_type:
+          type: string
+          enum: [PERCENTAGE, FIXED_AMOUNT]
+        discount_value:
+          type: number
+          example: 10
+        max_discount_amount:
+          type: number
+          example: 100000
+        min_rental_amount:
+          type: number
+          example: 300000
+        usage_limit:
+          type: integer
+          example: 500
+        used_count:
+          type: integer
+          example: 12
+        start_date:
+          type: string
+          format: date
+        end_date:
+          type: string
+          format: date
+        status:
+          type: string
+          enum: [ACTIVE, EXPIRED, DISABLED]
+      required: [promotion_id, code, discount_type, discount_value, start_date, end_date, status]
+
+    CreatePromotionDto:
+      type: object
+      properties:
+        code:
+          type: string
+          example: CHAOHET2026
+        discount_type:
+          type: string
+          enum: [PERCENTAGE, FIXED_AMOUNT]
+        discount_value:
+          type: number
+          example: 15
+        max_discount_amount:
+          type: number
+          example: 150000
+        min_rental_amount:
+          type: number
+          example: 400000
+        usage_limit:
+          type: integer
+        start_date:
+          type: string
+          format: date
+        end_date:
+          type: string
+          format: date
+      required: [code, discount_type, discount_value, start_date, end_date]
+
+    ApplyPromotionDto:
+      type: object
+      properties:
+        code:
+          type: string
+          example: CHAOHET2026
+        total_rental_amount:
+          type: number
+          example: 600000
+      required: [code, total_rental_amount]
+
+    PromotionCalculationResponse:
+      type: object
+      properties:
+        promotion_id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        discount_amount:
+          type: number
+          example: 90000
+        final_amount:
+          type: number
+          example: 510000
+      required: [promotion_id, code, discount_amount, final_amount]
+
+    # Rental Agreements
+    BookingItemDto:
+      type: object
+      properties:
+        model_id:
+          type: string
+          format: uuid
+        accessories:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              quantity:
+                type: integer
+            required: [name, quantity]
+      required: [model_id]
+
+    CreateBookingDto:
+      type: object
+      properties:
+        customer_id:
+          type: string
+          format: uuid
+        pickup_branch_id:
+          type: string
+          format: uuid
+        return_branch_id:
+          type: string
+          format: uuid
+        expected_pickup_at:
+          type: string
+          format: date-time
+          example: '2026-11-01T08:00:00Z'
+        expected_return_at:
+          type: string
+          format: date-time
+          example: '2026-11-03T18:00:00Z'
+        promotion_code:
+          type: string
+          example: CHAOHET2026
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/BookingItemDto'
+        note:
+          type: string
+      required: [customer_id, pickup_branch_id, return_branch_id, expected_pickup_at, expected_return_at, items]
+
+    BookingResponse:
+      type: object
+      properties:
+        message:
+          type: string
+          example: Booking created. Please deposit within 15 minutes.
+        agreement_id:
+          type: string
+          format: uuid
+        total_rental_amount:
+          type: number
+          example: 600000
+        deposit_amount:
+          type: number
+          example: 180000
+        remaining_amount:
+          type: number
+          example: 420000
+        booking_expires_at:
+          type: string
+          format: date-time
+          example: '2026-10-27T01:45:00Z'
+      required: [agreement_id, total_rental_amount, deposit_amount, remaining_amount, booking_expires_at]
+
+    AssignVehicleDto:
+      type: object
+      properties:
+        item_id:
+          type: string
+          format: uuid
+        vehicle_id:
+          type: string
+          format: uuid
+      required: [item_id, vehicle_id]
+
+    AvailabilityCheckResponse:
+      type: object
+      properties:
+        available:
+          type: boolean
+          example: true
+        remainingSlots:
+          type: integer
+          example: 4
+      required: [available, remainingSlots]
+
+    RentalAgreement:
+      type: object
+      properties:
+        agreement_id:
+          type: string
+          format: uuid
+        customer_id:
+          type: string
+          format: uuid
+        pickup_branch_id:
+          type: string
+          format: uuid
+        return_branch_id:
+          type: string
+          format: uuid
+        promotion_id:
+          type: string
+          format: uuid
+          nullable: true
+        expected_pickup_at:
+          type: string
+          format: date-time
+        expected_return_at:
+          type: string
+          format: date-time
+        total_rental_amount:
+          type: number
+        discount_amount:
+          type: number
+        deposit_amount:
+          type: number
+        remaining_amount:
+          type: number
+        payment_status:
+          type: string
+          enum: [UNPAID, DEPOSITED, FULLY_PAID]
+        status:
+          type: string
+          enum: [PENDING_DEPOSIT, CONFIRMED, CHECKED_OUT, COMPLETED, CANCELLED]
+        booking_expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RentalAgreementItem'
+      required: [agreement_id, customer_id, pickup_branch_id, return_branch_id, status, payment_status]
+
+    RentalAgreementItem:
+      type: object
+      properties:
+        item_id:
+          type: string
+          format: uuid
+        agreement_id:
+          type: string
+          format: uuid
+        model_id:
+          type: string
+          format: uuid
+        vehicle_id:
+          type: string
+          format: uuid
+          nullable: true
+        daily_price:
+          type: number
+        rental_days:
+          type: integer
+        discount_amount:
+          type: number
+        accessories:
+          type: array
+          items:
+            type: object
+        status:
+          type: string
+          enum: [RESERVED, CHECKED_OUT, CHECKED_IN, CANCELLED]
+        checkout_odometer:
+          type: integer
+          nullable: true
+        checkin_odometer:
+          type: integer
+          nullable: true
+        actual_pickup_at:
+          type: string
+          format: date-time
+          nullable: true
+        actual_return_at:
+          type: string
+          format: date-time
+          nullable: true
+        penalty_amount:
+          type: number
+
+    # Operations
+    CheckoutItemDto:
+      type: object
+      properties:
+        item_id:
+          type: string
+          format: uuid
+        vehicle_id:
+          type: string
+          format: uuid
+        checkout_odometer:
+          type: integer
+          example: 12500
+        checkout_condition:
+          type: string
+        checkout_photos:
+          type: array
+          items:
+            type: string
+        accessories:
+          type: array
+          items:
+            type: object
+      required: [item_id, checkout_odometer]
+
+    CheckoutAgreementDto:
+      type: object
+      properties:
+        agreement_id:
+          type: string
+          format: uuid
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CheckoutItemDto'
+      required: [agreement_id, items]
+
+    CheckinItemDto:
+      type: object
+      properties:
+        item_id:
+          type: string
+          format: uuid
+        checkin_odometer:
+          type: integer
+          example: 12850
+        checkin_condition:
+          type: string
+        checkin_photos:
+          type: array
+          items:
+            type: string
+        damage_penalty:
+          type: number
+          default: 0
+        penalty_reason:
+          type: string
+      required: [item_id, checkin_odometer]
+
+    CheckinAgreementDto:
+      type: object
+      properties:
+        agreement_id:
+          type: string
+          format: uuid
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CheckinItemDto'
+      required: [agreement_id, items]
+
+    InspectionResponse:
+      type: object
+      properties:
+        message:
+          type: string
+          example: Checkin inspection complete. Vehicles moved to CLEANING status.
+        agreement_id:
+          type: string
+          format: uuid
+        late_hours:
+          type: integer
+          example: 0
+
+    # Payments
+    CreatePaymentDto:
+      type: object
+      properties:
+        agreement_id:
+          type: string
+          format: uuid
+        debt_id:
+          type: string
+          format: uuid
+        branch_id:
+          type: string
+          format: uuid
+        transaction_type:
+          type: string
+          enum: [DEPOSIT, RENTAL_PAYMENT, SURCHARGE, DEBT_PAYMENT, REFUND]
+          example: DEPOSIT
+        payment_method:
+          type: string
+          enum: [CASH, BANK_TRANSFER, VNPAY]
+          example: VNPAY
+        amount:
+          type: number
+          example: 180000
+        provider_transaction_id:
+          type: string
+      required: [transaction_type, payment_method, amount]
+
+    PaymentResponse:
+      type: object
+      properties:
+        transaction:
+          $ref: '#/components/schemas/PaymentTransaction'
+        paymentUrl:
+          type: string
+          nullable: true
+          example: https://sandbox.vnpayment.vn/paymentv2/vpcpay.html?...
+
+    PaymentTransaction:
+      type: object
+      properties:
+        transaction_id:
+          type: string
+          format: uuid
+        agreement_id:
+          type: string
+          format: uuid
+          nullable: true
+        debt_id:
+          type: string
+          format: uuid
+          nullable: true
+        branch_id:
+          type: string
+          format: uuid
+          nullable: true
+        transaction_type:
+          type: string
+          enum: [DEPOSIT, RENTAL_PAYMENT, SURCHARGE, DEBT_PAYMENT, REFUND]
+        payment_method:
+          type: string
+          enum: [CASH, BANK_TRANSFER, VNPAY]
+        amount:
+          type: number
+        status:
+          type: string
+          enum: [PENDING, SUCCESS, FAILED, CANCELLED]
+        provider_transaction_id:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+
+    # Debts
+    ReceivableDebt:
+      type: object
+      properties:
+        debt_id:
+          type: string
+          format: uuid
+        customer_id:
+          type: string
+          format: uuid
+        agreement_id:
+          type: string
+          format: uuid
+          nullable: true
+        item_id:
+          type: string
+          format: uuid
+          nullable: true
+        debt_type:
+          type: string
+          enum: [DAMAGE_COMPENSATION, LOST_ACCESSORY, LATE_RETURN, TRAFFIC_FINE, OTHER]
+        amount:
+          type: number
+        due_date:
+          type: string
+          format: date
+          nullable: true
+        description:
+          type: string
+        evidence_url:
+          type: string
+          nullable: true
+        status:
+          type: string
+          enum: [UNPAID, PAID, CANCELLED]
+        created_at:
+          type: string
+          format: date-time
+      required: [debt_id, customer_id, debt_type, amount, status]
+
+    CreateDebtDto:
+      type: object
+      properties:
+        customer_id:
+          type: string
+          format: uuid
+        agreement_id:
+          type: string
+          format: uuid
+        item_id:
+          type: string
+          format: uuid
+        debt_type:
+          type: string
+          enum: [DAMAGE_COMPENSATION, LOST_ACCESSORY, LATE_RETURN, TRAFFIC_FINE, OTHER]
+        amount:
+          type: number
+          example: 750000
+        due_date:
+          type: string
+          format: date
+        description:
+          type: string
+          example: Bể yếm xe bên trái và gãy gương chiếu hậu
+        evidence_url:
+          type: string
+      required: [customer_id, debt_type, amount]
+
+    UpdateDebtDto:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [UNPAID, PAID, CANCELLED]
+        description:
+          type: string
+        evidence_url:
+          type: string
+
+    # Transfer Orders
+    CreateTransferOrderDto:
+      type: object
+      properties:
+        from_branch_id:
+          type: string
+          format: uuid
+        to_branch_id:
+          type: string
+          format: uuid
+        vehicle_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        note:
+          type: string
+      required: [from_branch_id, to_branch_id, vehicle_ids]
+
+    DispatchTransferOrderDto:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              vehicle_id:
+                type: string
+                format: uuid
+              odometer_at_dispatch:
+                type: integer
+                example: 15400
+            required: [vehicle_id, odometer_at_dispatch]
+      required: [items]
+
+    ReceiveTransferOrderDto:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              vehicle_id:
+                type: string
+                format: uuid
+              odometer_at_receipt:
+                type: integer
+                example: 15450
+            required: [vehicle_id, odometer_at_receipt]
+      required: [items]
+
+    TransferOrder:
+      type: object
+      properties:
+        transfer_order_id:
+          type: string
+          format: uuid
+        from_branch_id:
+          type: string
+          format: uuid
+        to_branch_id:
+          type: string
+          format: uuid
+        created_by:
+          type: string
+          format: uuid
+        approved_by:
+          type: string
+          format: uuid
+          nullable: true
+        status:
+          type: string
+          enum: [PENDING, APPROVED, IN_TRANSIT, COMPLETED, CANCELLED]
+        note:
+          type: string
+          nullable: true
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransferOrderItem'
+        created_at:
+          type: string
+          format: date-time
+        approved_at:
+          type: string
+          format: date-time
+          nullable: true
+        completed_at:
+          type: string
+          format: date-time
+          nullable: true
+      required: [transfer_order_id, from_branch_id, to_branch_id, created_by, status]
+
+    TransferOrderItem:
+      type: object
+      properties:
+        transfer_item_id:
+          type: string
+          format: uuid
+        transfer_order_id:
+          type: string
+          format: uuid
+        vehicle_id:
+          type: string
+          format: uuid
+        odometer_at_dispatch:
+          type: integer
+          nullable: true
+        odometer_at_receipt:
+          type: integer
+          nullable: true
+        status:
+          type: string
+          enum: [PLANNED, DISPATCHED, RECEIVED, CANCELLED]
+        dispatched_at:
+          type: string
+          format: date-time
+          nullable: true
+        received_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    # Reports
+    DashboardSummaryResponse:
+      type: object
+      properties:
+        total_vehicles:
+          type: integer
+          example: 120
+        rented_vehicles:
+          type: integer
+          example: 84
+        active_agreements:
+          type: integer
+          example: 76
+        utilization_rate:
+          type: number
+          example: 70.0
+      required: [total_vehicles, rented_vehicles, active_agreements, utilization_rate]
+
+    RevenueByBranchResponse:
+      type: object
+      properties:
+        branch_id:
+          type: string
+          format: uuid
+        branch_name:
+          type: string
+          example: Chi nhánh Quận 1
+        total_revenue:
+          type: number
+          example: 45000000
+      required: [branch_id, branch_name, total_revenue]

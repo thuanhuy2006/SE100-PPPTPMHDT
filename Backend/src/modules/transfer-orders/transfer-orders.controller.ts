@@ -1,0 +1,80 @@
+import { Controller, Get, Post, Put, Body, Param, Query, UseGuards } from '@nestjs/common';
+import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
+import { TransferOrdersService } from './transfer-orders.service';
+import { CreateTransferOrderDto } from './dto/create-transfer-order.dto';
+import { DispatchTransferOrderDto } from './dto/dispatch-transfer.dto';
+import { ReceiveTransferOrderDto } from './dto/receive-transfer.dto';
+import { JwtAuthGuard } from '../../core/auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../../core/auth/guards/roles.guard';
+import { Roles } from '../../core/auth/decorators/roles.decorator';
+import { CurrentUser } from '../../core/auth/decorators/current-user.decorator';
+
+@ApiTags('Transfer Orders (Điều chuyển xe giữa các chi nhánh)')
+@Controller('transfer-orders')
+@UseGuards(JwtAuthGuard, RolesGuard)
+export class TransferOrdersController {
+  constructor(private readonly transferOrdersService: TransferOrdersService) {}
+
+  @Get()
+  @Roles('ADMIN', 'MANAGER', 'STAFF')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Danh sách các lệnh điều chuyển xe' })
+  @ApiQuery({ name: 'fromBranchId', required: false })
+  @ApiQuery({ name: 'toBranchId', required: false })
+  @ApiQuery({ name: 'status', required: false })
+  async findAll(
+    @Query('fromBranchId') fromBranchId?: string,
+    @Query('toBranchId') toBranchId?: string,
+    @Query('status') status?: string,
+  ) {
+    return this.transferOrdersService.findAll({ fromBranchId, toBranchId, status });
+  }
+
+  @Get(':id')
+  @Roles('ADMIN', 'MANAGER', 'STAFF')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Xem chi tiết lệnh điều chuyển xe' })
+  async findOne(@Param('id') id: string) {
+    return this.transferOrdersService.findOne(id);
+  }
+
+  @Post()
+  @Roles('ADMIN', 'MANAGER', 'STAFF')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Khởi tạo lệnh điều chuyển xe mới (Trạm nguồn)' })
+  async create(@Body() dto: CreateTransferOrderDto, @CurrentUser() user: any) {
+    return this.transferOrdersService.createTransferOrder(dto, user.id);
+  }
+
+  @Put(':id/approve')
+  @Roles('ADMIN', 'MANAGER')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Phê duyệt lệnh điều chuyển và kiểm tra sức chứa trạm đích (Admin / Quản lý)' })
+  async approve(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.transferOrdersService.approveTransferOrder(id, user.id);
+  }
+
+  @Put(':id/dispatch')
+  @Roles('ADMIN', 'MANAGER', 'STAFF')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Ghi nhận ODO và xác nhận xe xuất bến đi (Trạm nguồn)' })
+  async dispatch(@Param('id') id: string, @Body() dto: DispatchTransferOrderDto) {
+    return this.transferOrdersService.dispatchTransfer(id, dto);
+  }
+
+  @Put(':id/receive')
+  @Roles('ADMIN', 'MANAGER', 'STAFF')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Ghi nhận ODO và hoàn tất tiếp nhận xe vào bãi (Trạm đích)' })
+  async receive(@Param('id') id: string, @Body() dto: ReceiveTransferOrderDto) {
+    return this.transferOrdersService.receiveTransfer(id, dto);
+  }
+
+  @Put(':id/cancel')
+  @Roles('ADMIN', 'MANAGER')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Hủy lệnh điều chuyển xe' })
+  async cancel(@Param('id') id: string, @Body('reason') reason?: string) {
+    return this.transferOrdersService.cancelTransferOrder(id, reason);
+  }
+}

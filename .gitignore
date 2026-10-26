@@ -1,0 +1,49 @@
+# DEPENDENCIES
+node_modules/
+.pnp/
+.pnp.js
+
+# BUILD OUTPUTS & ARTIFACTS
+.next/
+out/
+build/
+dist/
+*.tsbuildinfo
+.turbo/
+.vercel/
+coverage/
+
+# ENVIRONMENT VARIABLES & SECRETS
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+.env.*
+*.env
+# Ensure example templates are always committed
+!.env.example
+!**/.env.example
+
+# LOGS
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+*.log
+
+# OPERATING SYSTEM & EDITOR FILES
+.DS_Store
+Thumbs.db
+
+# VS Code & JetBrains
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
