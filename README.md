@@ -69,6 +69,8 @@ SE100_DichVuThueXe/
 │   ├── types/                   # Gói thư viện @shared/types (Models, Enums, DTOs)
 │   └── README.md                # 📖 Hướng dẫn sử dụng Contract & Đồng bộ Schema
 │
+├── agents/skills                # Skills cho AI agents
+│
 ├── .env.example                 # Mẫu cấu hình biến môi trường
 ├── package.json                 # Cấu hình npm workspaces
 └── README.md                    # 📖 Tài liệu hướng dẫn tổng thể dự án
