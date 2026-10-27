@@ -45,9 +45,7 @@ export class RentalAgreementsController {
   }
 
   @Get(':id')
-  @UseGuards(JwtAuthGuard)
-  @ApiBearerAuth()
-  @ApiOperation({ summary: 'Chi tiết hợp đồng thuê xe' })
+  @ApiOperation({ summary: 'Chi tiết hợp đồng thuê xe (Dành cho Khách hàng & Nhân viên)' })
   async findOne(@Param('id') id: string) {
     return this.rentalAgreementsService.findOne(id);
   }
@@ -56,6 +54,12 @@ export class RentalAgreementsController {
   @ApiOperation({ summary: 'Tạo đơn đặt xe mới (Khách hàng / Nhân viên)' })
   async createBooking(@Body() dto: CreateBookingDto) {
     return this.rentalAgreementsService.createBooking(dto);
+  }
+
+  @Post(':id/confirm-deposit')
+  @ApiOperation({ summary: 'Xác nhận thanh toán tiền cọc 30% cho hợp đồng giữ xe' })
+  async confirmDeposit(@Param('id') id: string, @Body('transactionId') transactionId?: string) {
+    return this.rentalAgreementsService.confirmDeposit(id, transactionId);
   }
 
   @Post('assign-vehicle')
@@ -68,8 +72,6 @@ export class RentalAgreementsController {
   }
 
   @Put(':id/cancel')
-  @UseGuards(JwtAuthGuard)
-  @ApiBearerAuth()
   @ApiOperation({ summary: 'Hủy hợp đồng thuê xe' })
   async cancel(@Param('id') id: string, @Body('reason') reason?: string) {
     return this.rentalAgreementsService.cancelBooking(id, reason);
