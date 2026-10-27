@@ -143,9 +143,35 @@ export default function BookingPaymentPage({ params }: { params: { id: string } 
             </div>
           </div>
 
+          {/* Itinerary info card */}
+          <div className="p-4 bg-indigo-50/60 rounded-2xl border border-indigo-100 text-xs space-y-2">
+            <div className="flex justify-between items-center text-slate-600 pb-2 border-b border-indigo-100">
+              <span>Dòng xe đã chọn:</span>
+              <span className="font-bold text-slate-900">
+                {searchParams.get('modelName') || 'Honda Vision 2024 Smartkey'}
+              </span>
+            </div>
+            <div className="flex justify-between items-center text-slate-600">
+              <span>Thời gian nhận:</span>
+              <span className="font-bold text-slate-900 text-right">
+                {searchParams.get('pickupAt')
+                  ? new Date(searchParams.get('pickupAt')!).toLocaleString('vi-VN', { dateStyle: 'short', timeStyle: 'short' })
+                  : 'Ngày mai 08:00'}
+              </span>
+            </div>
+            <div className="flex justify-between items-center text-slate-600">
+              <span>Thời gian trả:</span>
+              <span className="font-bold text-slate-900 text-right">
+                {searchParams.get('returnAt')
+                  ? new Date(searchParams.get('returnAt')!).toLocaleString('vi-VN', { dateStyle: 'short', timeStyle: 'short' })
+                  : '3 ngày sau 18:00'}
+              </span>
+            </div>
+          </div>
+
           <div className="p-4 bg-slate-50 rounded-2xl flex justify-between items-center">
             <div>
-              <span className="text-xs font-medium text-slate-500 block">Số tiền cọc cần thanh toán:</span>
+              <span className="text-xs font-medium text-slate-500 block">Số tiền cọc cần thanh toán (30%):</span>
               <span className="text-xs text-emerald-600 font-semibold">Bảo đảm giữ xe 100%</span>
             </div>
             <span className="text-3xl font-black text-indigo-600 tracking-tight">

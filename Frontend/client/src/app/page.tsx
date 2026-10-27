@@ -23,6 +23,12 @@ export default function HomePage() {
 
   const [pickupAt, setPickupAt] = useState<string>(tomorrow.toISOString().slice(0, 16));
   const [returnAt, setReturnAt] = useState<string>(returnDay.toISOString().slice(0, 16));
+  const [dateError, setDateError] = useState<string>('');
+
+  const minPickupDate = new Date(Date.now() + 60 * 60 * 1000);
+  const minPickup = new Date(minPickupDate.getTime() - minPickupDate.getTimezoneOffset() * 60000)
+    .toISOString()
+    .slice(0, 16);
 
   useEffect(() => {
     fetchBranches()
@@ -66,11 +72,29 @@ export default function HomePage() {
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
+    const pDate = new Date(pickupAt);
+    const rDate = new Date(returnAt);
+    const now = new Date();
+
+    if (pDate.getTime() < now.getTime()) {
+      setDateError('Thời gian nhận xe không thể ở trong quá khứ!');
+      return;
+    }
+    if (pDate.getTime() < now.getTime() + 55 * 60 * 1000) {
+      setDateError('Đặt xe trực tuyến cần đặt trước tối thiểu 1 tiếng để trạm chuẩn bị xe!');
+      return;
+    }
+    if (rDate.getTime() <= pDate.getTime()) {
+      setDateError('Thời gian trả xe phải sau thời gian nhận xe!');
+      return;
+    }
+    setDateError('');
+
     const query = new URLSearchParams({
-      pickupBranch,
-      returnBranch: returnBranch || pickupBranch,
-      pickupAt: new Date(pickupAt).toISOString(),
-      returnAt: new Date(returnAt).toISOString(),
+      pickupBranch: pickupBranch || 'b0000000-0000-0000-0000-000000000001',
+      returnBranch: returnBranch || pickupBranch || 'b0000000-0000-0000-0000-000000000001',
+      pickupAt: pickupAt,
+      returnAt: returnAt,
     });
     router.push(`/vehicles?${query.toString()}`);
   };
@@ -159,11 +183,15 @@ export default function HomePage() {
               </div>
 
               <div className="border border-slate-200 rounded-xl p-3 bg-slate-50/50 hover:border-indigo-400 transition">
-                <label className="block text-xs font-semibold text-slate-500 mb-1">Thời gian nhận</label>
+                <label className="block text-xs font-semibold text-slate-500 mb-1">Thời gian nhận (Tối thiểu trước 1h)</label>
                 <input
                   type="datetime-local"
                   value={pickupAt}
-                  onChange={(e) => setPickupAt(e.target.value)}
+                  min={minPickup}
+                  onChange={(e) => {
+                    setPickupAt(e.target.value);
+                    setDateError('');
+                  }}
                   className="w-full text-xs font-medium bg-transparent focus:outline-none text-slate-800"
                 />
               </div>
@@ -173,11 +201,21 @@ export default function HomePage() {
                 <input
                   type="datetime-local"
                   value={returnAt}
-                  onChange={(e) => setReturnAt(e.target.value)}
+                  min={pickupAt || minPickup}
+                  onChange={(e) => {
+                    setReturnAt(e.target.value);
+                    setDateError('');
+                  }}
                   className="w-full text-xs font-medium bg-transparent focus:outline-none text-slate-800"
                 />
               </div>
             </div>
+
+            {dateError && (
+              <div className="mt-3 p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs font-semibold flex items-center gap-2">
+                <span>⚠️</span> {dateError}
+              </div>
+            )}
 
             <div className="mt-4 flex justify-end">
               <button

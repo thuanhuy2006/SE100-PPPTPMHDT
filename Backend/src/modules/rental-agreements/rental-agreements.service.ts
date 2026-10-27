@@ -111,6 +111,10 @@ export class RentalAgreementsService {
       throw new BadRequestException('Thời gian nhận/trả xe không hợp lệ');
     }
 
+    if (pickupDate.getTime() < Date.now() - 5 * 60 * 1000) {
+      throw new BadRequestException('Thời gian nhận xe không thể ở trong quá khứ');
+    }
+
     if (returnDate.getTime() <= pickupDate.getTime()) {
       throw new BadRequestException('Thời gian trả xe phải sau thời gian nhận xe');
     }

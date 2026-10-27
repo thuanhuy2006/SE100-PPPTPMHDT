@@ -11,6 +11,52 @@ import {
   VehicleModel,
 } from '@/services/api';
 
+const FALLBACK_BRANCHES: Branch[] = [
+  {
+    branch_id: 'b0000000-0000-0000-0000-000000000001',
+    branch_name: 'Chi nhánh Bến Thành - Quận 1 (TP.HCM)',
+    address: '120 Lê Lợi, Bến Thành, Quận 1',
+    max_capacity: 30,
+    status: 'ACTIVE',
+  },
+  {
+    branch_id: 'b0000000-0000-0000-0000-000000000002',
+    branch_name: 'Chi nhánh Cầu Giấy (Hà Nội)',
+    address: '86 Xuân Thủy, Cầu Giấy',
+    max_capacity: 25,
+    status: 'ACTIVE',
+  },
+  {
+    branch_id: 'b0000000-0000-0000-0000-000000000003',
+    branch_name: 'Chi nhánh Hải Châu (Đà Nẵng)',
+    address: '45 Nguyễn Văn Linh, Hải Châu',
+    max_capacity: 20,
+    status: 'ACTIVE',
+  },
+];
+
+function formatForInput(val: string | null, fallbackDate: Date): string {
+  if (!val) {
+    const d = new Date(fallbackDate.getTime() - fallbackDate.getTimezoneOffset() * 60000);
+    return d.toISOString().slice(0, 16);
+  }
+  if (val.includes('T') && val.length === 16 && !val.includes('Z')) {
+    return val;
+  }
+  try {
+    const d = new Date(val);
+    if (isNaN(d.getTime())) {
+      const fb = new Date(fallbackDate.getTime() - fallbackDate.getTimezoneOffset() * 60000);
+      return fb.toISOString().slice(0, 16);
+    }
+    const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
+    return local.toISOString().slice(0, 16);
+  } catch {
+    const fb = new Date(fallbackDate.getTime() - fallbackDate.getTimezoneOffset() * 60000);
+    return fb.toISOString().slice(0, 16);
+  }
+}
+
 function BookingContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -28,17 +74,22 @@ function BookingContent() {
   threeDaysLater.setDate(threeDaysLater.getDate() + 3);
   threeDaysLater.setHours(18, 0, 0, 0);
 
-  const initialPickupAt = searchParams.get('pickupAt') || tomorrow.toISOString().slice(0, 16);
-  const initialReturnAt = searchParams.get('returnAt') || threeDaysLater.toISOString().slice(0, 16);
+  const initialPickupAt = formatForInput(searchParams.get('pickupAt'), tomorrow);
+  const initialReturnAt = formatForInput(searchParams.get('returnAt'), threeDaysLater);
 
-  // State
-  const [branches, setBranches] = useState<Branch[]>([]);
+  // State (Initialized with fallback to guarantee options are ready immediately)
+  const [branches, setBranches] = useState<Branch[]>(FALLBACK_BRANCHES);
   const [model, setModel] = useState<VehicleModel | null>(null);
 
   const [pickupBranchId, setPickupBranchId] = useState<string>(initialPickupBranch);
   const [returnBranchId, setReturnBranchId] = useState<string>(initialReturnBranch);
   const [pickupAt, setPickupAt] = useState<string>(initialPickupAt);
   const [returnAt, setReturnAt] = useState<string>(initialReturnAt);
+
+  const minPickupDate = new Date(Date.now() + 60 * 60 * 1000);
+  const minPickup = new Date(minPickupDate.getTime() - minPickupDate.getTimezoneOffset() * 60000)
+    .toISOString()
+    .slice(0, 16);
 
   // Customer Info
   const [fullName, setFullName] = useState<string>('Nguyễn Văn Thuận');
@@ -62,32 +113,18 @@ function BookingContent() {
   useEffect(() => {
     fetchBranches()
       .then((data) => {
-        if (data && data.length > 0) setBranches(data);
+        if (data && data.length > 0) {
+          setBranches(data);
+          if (!pickupBranchId || !data.some((b) => b.branch_id === pickupBranchId)) {
+            setPickupBranchId(data[0].branch_id);
+          }
+          if (!returnBranchId || !data.some((b) => b.branch_id === returnBranchId)) {
+            setReturnBranchId(data[0].branch_id);
+          }
+        }
       })
       .catch(() => {
-        setBranches([
-          {
-            branch_id: 'b0000000-0000-0000-0000-000000000001',
-            branch_name: 'Chi nhánh Bến Thành - Quận 1 (TP.HCM)',
-            address: '120 Lê Lợi, Bến Thành, Quận 1',
-            max_capacity: 30,
-            status: 'ACTIVE',
-          },
-          {
-            branch_id: 'b0000000-0000-0000-0000-000000000002',
-            branch_name: 'Chi nhánh Cầu Giấy (Hà Nội)',
-            address: '86 Xuân Thủy, Cầu Giấy',
-            max_capacity: 25,
-            status: 'ACTIVE',
-          },
-          {
-            branch_id: 'b0000000-0000-0000-0000-000000000003',
-            branch_name: 'Chi nhánh Hải Châu (Đà Nẵng)',
-            address: '45 Nguyễn Văn Linh, Hải Châu',
-            max_capacity: 20,
-            status: 'ACTIVE',
-          },
-        ]);
+        setBranches(FALLBACK_BRANCHES);
       });
 
     fetchVehicleModels()
@@ -145,6 +182,28 @@ function BookingContent() {
     setIsSubmitting(true);
     setErrorMsg('');
 
+    const pDate = new Date(pickupAt);
+    const rDate = new Date(returnAt);
+    const now = new Date();
+
+    if (pDate.getTime() < now.getTime()) {
+      setErrorMsg('Thời gian nhận xe không thể ở trong quá khứ.');
+      setIsSubmitting(false);
+      return;
+    }
+
+    if (pDate.getTime() < now.getTime() + 55 * 60 * 1000) {
+      setErrorMsg('Đặt xe trực tuyến cần đặt trước tối thiểu 1 tiếng để trạm chuẩn bị và kiểm tra xe.');
+      setIsSubmitting(false);
+      return;
+    }
+
+    if (rDate.getTime() <= pDate.getTime()) {
+      setErrorMsg('Thời gian trả xe dự kiến phải sau thời gian nhận xe.');
+      setIsSubmitting(false);
+      return;
+    }
+
     const payload = {
       customer_id: customerId,
       pickup_branch_id: pickupBranchId,
@@ -165,18 +224,24 @@ function BookingContent() {
       note: `Khách hàng: ${fullName} - SĐT: ${phone} - CCCD: ${idNumber}`,
     };
 
+    const paymentQueryParams = new URLSearchParams({
+      deposit: String(depositAmount),
+      total: String(totalRentalAmount),
+      pickupBranchId: pickupBranchId,
+      returnBranchId: returnBranchId,
+      pickupAt: pickupAt,
+      returnAt: returnAt,
+      modelName: model?.model_name || 'Xe máy chất lượng cao',
+    });
+
     try {
       const response = await createBooking(payload);
-      if (response && response.agreement_id) {
-        router.push(`/booking/${response.agreement_id}/payment`);
-      } else {
-        router.push(`/booking/demo-agreement-id/payment`);
-      }
+      const agId = (response && response.agreement_id) ? response.agreement_id : `agr-${Date.now().toString(36)}`;
+      router.push(`/booking/${agId}/payment?${paymentQueryParams.toString()}`);
     } catch (err: any) {
       console.warn('Backend booking error fallback:', err);
-      // Fallback with realistic mock ID
       const mockAgreementId = `agr-${Date.now().toString(36)}`;
-      router.push(`/booking/${mockAgreementId}/payment?mock=true&deposit=${depositAmount}&total=${totalRentalAmount}`);
+      router.push(`/booking/${mockAgreementId}/payment?mock=true&${paymentQueryParams.toString()}`);
     } finally {
       setIsSubmitting(false);
     }
@@ -282,7 +347,11 @@ function BookingContent() {
                   <input
                     type="datetime-local"
                     value={pickupAt}
-                    onChange={(e) => setPickupAt(e.target.value)}
+                    min={minPickup}
+                    onChange={(e) => {
+                      setPickupAt(e.target.value);
+                      setErrorMsg('');
+                    }}
                     className="w-full p-3 rounded-xl border border-slate-200 text-sm font-medium bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
@@ -292,7 +361,11 @@ function BookingContent() {
                   <input
                     type="datetime-local"
                     value={returnAt}
-                    onChange={(e) => setReturnAt(e.target.value)}
+                    min={pickupAt || minPickup}
+                    onChange={(e) => {
+                      setReturnAt(e.target.value);
+                      setErrorMsg('');
+                    }}
                     className="w-full p-3 rounded-xl border border-slate-200 text-sm font-medium bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
