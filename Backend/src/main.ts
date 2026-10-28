@@ -9,10 +9,7 @@ async function bootstrap() {
   app.setGlobalPrefix('api/v1');
 
   app.enableCors({
-    origin: [
-      process.env.CLIENT_WEB_URL || 'http://localhost:3000',
-      process.env.ADMIN_WEB_URL || 'http://localhost:3001',
-    ],
+    origin: true,
     credentials: true,
   });
 

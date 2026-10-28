@@ -1,20 +1,25 @@
-import { Controller, Get, Post, Body, UseGuards } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiBearerAuth, ApiResponse } from '@nestjs/swagger';
+import { Body, Controller, Get, Post, UseGuards } from '@nestjs/common';
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiResponse,
+  ApiTags,
+} from '@nestjs/swagger';
 import { AuthService } from './auth.service';
+import { CurrentUser } from './decorators/current-user.decorator';
 import { LoginDto, QuickLoginDto } from './dto/login.dto';
 import { RegisterCustomerDto } from './dto/register.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
-import { CurrentUser } from './decorators/current-user.decorator';
 
-@ApiTags('Auth & Identity (Xác thực & Quản lý Tài khoản)')
+@ApiTags('Auth (Xác thực & Đăng nhập)')
 @Controller('auth')
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
   @Post('login')
-  @ApiOperation({ summary: 'Đăng nhập bằng Email/SĐT và Mật khẩu' })
+  @ApiOperation({ summary: 'Đăng nhập người dùng bằng Email/SĐT và Mật khẩu' })
   @ApiResponse({ status: 200, description: 'Đăng nhập thành công, trả về access_token và profile' })
-  @ApiResponse({ status: 401, description: 'Sai tài khoản hoặc mật khẩu' })
+  @ApiResponse({ status: 401, description: 'Tài khoản hoặc mật khẩu không chính xác' })
   async login(@Body() dto: LoginDto) {
     return this.authService.login(dto);
   }
@@ -31,7 +36,8 @@ export class AuthController {
   @ApiOperation({ summary: '⚡ Đăng nhập nhanh 1-Click phục vụ Demo chấm điểm Giữa kỳ' })
   @ApiResponse({ status: 200, description: 'Chuyển đổi vai trò và đăng nhập tức thì' })
   async quickLogin(@Body() dto: QuickLoginDto) {
-    return this.authService.quickLogin(dto.role);
+    const key = dto.role || dto.roleKey || 'CUSTOMER_A1';
+    return this.authService.quickLogin(key);
   }
 
   @Get('me')

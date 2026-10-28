@@ -1,5 +1,5 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsNotEmpty, IsString, MinLength } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { IsNotEmpty, IsOptional, IsString, MinLength } from 'class-validator';
 
 export class LoginDto {
   @ApiProperty({
@@ -20,12 +20,20 @@ export class LoginDto {
 }
 
 export class QuickLoginDto {
-  @ApiProperty({
+  @ApiPropertyOptional({
     description: 'Vai trò cần đăng nhập nhanh (CUSTOMER_A1, CUSTOMER_A, STAFF, ADMIN)',
     example: 'CUSTOMER_A1',
     enum: ['CUSTOMER_A1', 'CUSTOMER_A', 'STAFF', 'ADMIN'],
   })
+  @IsOptional()
   @IsString()
-  @IsNotEmpty()
-  role: 'CUSTOMER_A1' | 'CUSTOMER_A' | 'STAFF' | 'ADMIN';
+  role?: 'CUSTOMER_A1' | 'CUSTOMER_A' | 'STAFF' | 'ADMIN';
+
+  @ApiPropertyOptional({
+    description: 'Tên khóa vai trò (hỗ trợ alias roleKey)',
+    example: 'CUSTOMER_A1',
+  })
+  @IsOptional()
+  @IsString()
+  roleKey?: 'CUSTOMER_A1' | 'CUSTOMER_A' | 'STAFF' | 'ADMIN';
 }
