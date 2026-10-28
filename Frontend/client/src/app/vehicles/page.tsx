@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, Suspense } from 'react';
+import Navbar from '@/components/Navbar';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { fetchVehicleModels, VehicleModel } from '@/services/api';
@@ -114,21 +115,7 @@ function VehiclesContent() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800">
-      {/* Header */}
-      <header className="bg-slate-900 border-b border-slate-800 text-white sticky top-0 z-50">
-        <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between">
-          <Link href="/" className="text-2xl font-black bg-gradient-to-r from-indigo-400 to-cyan-400 bg-clip-text text-transparent">
-            MOTO-GO
-          </Link>
-          <nav className="flex items-center gap-6 text-sm font-medium text-slate-300">
-            <Link href="/" className="hover:text-white transition">Trang chủ</Link>
-            <Link href="/vehicles" className="hover:text-white transition text-white font-bold">Dòng xe</Link>
-            <Link href="/my-rentals" className="text-xs bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1.5 rounded-lg transition">
-              Đơn thuê của tôi
-            </Link>
-          </nav>
-        </div>
-      </header>
+      <Navbar />
 
       <main className="max-w-6xl mx-auto py-12 px-4 space-y-8">
         <div className="flex flex-col md:flex-row justify-between items-start md:items-end gap-4">

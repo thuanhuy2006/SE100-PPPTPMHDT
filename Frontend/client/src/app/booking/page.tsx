@@ -3,6 +3,8 @@
 import { useState, useEffect, Suspense } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
+import Navbar from '@/components/Navbar';
+import { useAuth } from '@/context/auth-context';
 import {
   fetchBranches,
   fetchVehicleModels,
@@ -60,6 +62,7 @@ function formatForInput(val: string | null, fallbackDate: Date): string {
 function BookingContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { user, isAuthenticated } = useAuth();
 
   const initialModelId = searchParams.get('modelId') || 'm0000000-0000-0000-0000-000000000001';
   const initialPickupBranch = searchParams.get('pickupBranch') || 'b0000000-0000-0000-0000-000000000001';
@@ -95,7 +98,17 @@ function BookingContent() {
   const [fullName, setFullName] = useState<string>('Nguyễn Văn Thuận');
   const [phone, setPhone] = useState<string>('0987654321');
   const [idNumber, setIdNumber] = useState<string>('079201000123');
-  const [customerId] = useState<string>('c0000000-0000-0000-0000-000000000001');
+  const [driverLicense, setDriverLicense] = useState<string>('A1');
+
+  // Auto-fill customer info if logged in
+  useEffect(() => {
+    if (user) {
+      if (user.fullName) setFullName(user.fullName);
+      if (user.phone) setPhone(user.phone);
+      if (user.idNumber) setIdNumber(user.idNumber);
+      if (user.licenseClass) setDriverLicense(user.licenseClass);
+    }
+  }, [user]);
 
   // Accessories
   const [helmetQty, setHelmetQty] = useState<number>(2);
@@ -205,7 +218,7 @@ function BookingContent() {
     }
 
     const payload = {
-      customer_id: customerId,
+      customer_id: user?.id || 'c0000000-0000-0000-0000-000000000001',
       pickup_branch_id: pickupBranchId,
       return_branch_id: returnBranchId,
       expected_pickup_at: new Date(pickupAt).toISOString(),
@@ -221,7 +234,7 @@ function BookingContent() {
           ],
         },
       ],
-      note: `Khách hàng: ${fullName} - SĐT: ${phone} - CCCD: ${idNumber}`,
+      note: `Khách hàng: ${fullName} - SĐT: ${phone} - CCCD: ${idNumber} - GPLX: ${driverLicense}`,
     };
 
     const paymentQueryParams = new URLSearchParams({
@@ -249,20 +262,7 @@ function BookingContent() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800">
-      <header className="bg-slate-900 border-b border-slate-800 text-white sticky top-0 z-50">
-        <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between">
-          <Link href="/" className="text-2xl font-black bg-gradient-to-r from-indigo-400 to-cyan-400 bg-clip-text text-transparent">
-            MOTO-GO
-          </Link>
-          <nav className="flex items-center gap-6 text-sm font-medium text-slate-300">
-            <Link href="/" className="hover:text-white transition">Trang chủ</Link>
-            <Link href="/vehicles" className="hover:text-white transition">Dòng xe</Link>
-            <Link href="/my-rentals" className="text-xs bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1.5 rounded-lg transition">
-              Đơn thuê của tôi
-            </Link>
-          </nav>
-        </div>
-      </header>
+      <Navbar />
 
       <main className="max-w-5xl mx-auto py-12 px-4 space-y-8">
         <div>
@@ -346,26 +346,23 @@ function BookingContent() {
                   <label className="block text-xs font-semibold text-slate-500 mb-1">Thời gian nhận xe</label>
                   <input
                     type="datetime-local"
-                    value={pickupAt}
+                    required
                     min={minPickup}
-                    onChange={(e) => {
-                      setPickupAt(e.target.value);
-                      setErrorMsg('');
-                    }}
+                    value={pickupAt}
+                    onChange={(e) => setPickupAt(e.target.value)}
                     className="w-full p-3 rounded-xl border border-slate-200 text-sm font-medium bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
+                  <span className="text-[11px] text-slate-400 mt-1 block">Yêu cầu đặt trước tối thiểu 1 tiếng</span>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-500 mb-1">Thời gian trả xe</label>
+                  <label className="block text-xs font-semibold text-slate-500 mb-1">Thời gian trả xe dự kiến</label>
                   <input
                     type="datetime-local"
+                    required
+                    min={pickupAt}
                     value={returnAt}
-                    min={pickupAt || minPickup}
-                    onChange={(e) => {
-                      setReturnAt(e.target.value);
-                      setErrorMsg('');
-                    }}
+                    onChange={(e) => setReturnAt(e.target.value)}
                     className="w-full p-3 rounded-xl border border-slate-200 text-sm font-medium bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
@@ -374,10 +371,24 @@ function BookingContent() {
 
             {/* Customer Details */}
             <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm space-y-4">
-              <h2 className="text-base font-black text-slate-900 flex items-center gap-2">
-                <span className="w-2 h-2 rounded-full bg-indigo-600"></span>
-                2. Thông tin khách thuê xe (KYC)
-              </h2>
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-black text-slate-900 flex items-center gap-2">
+                  <span className="w-2 h-2 rounded-full bg-indigo-600"></span>
+                  2. Thông tin khách thuê xe (KYC)
+                </h2>
+                {isAuthenticated && user ? (
+                  <span className="text-xs bg-emerald-50 text-emerald-700 font-semibold px-2.5 py-1 rounded-lg border border-emerald-200">
+                    ✓ Đã liên kết tài khoản: {user.fullName}
+                  </span>
+                ) : (
+                  <Link
+                    href={`/login?redirect=${encodeURIComponent('/booking')}`}
+                    className="text-xs text-indigo-600 font-bold hover:underline"
+                  >
+                    Đăng nhập để tự động điền &rarr;
+                  </Link>
+                )}
+              </div>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div>
@@ -428,13 +439,12 @@ function BookingContent() {
                     type="checkbox"
                     checked={helmetQty > 0}
                     onChange={(e) => setHelmetQty(e.target.checked ? 2 : 0)}
-                    className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500"
+                    className="w-5 h-5 rounded text-indigo-600 focus:ring-indigo-500"
                   />
                   <div className="flex-1">
-                    <span className="font-semibold text-slate-800">Mũ bảo hiểm nửa đầu đạt chuẩn CR</span>
-                    <p className="text-xs text-slate-400">Số lượng: 2 chiếc kèm lót mũ vệ sinh dùng 1 lần</p>
+                    <span className="font-semibold text-slate-800">Mũ bảo hiểm đạt chuẩn ({helmetQty} chiếc)</span>
+                    <p className="text-xs text-slate-500">Mũ nửa đầu có kính chắn gió, được khử khuẩn trước khi giao</p>
                   </div>
-                  <span className="text-xs font-bold text-emerald-600">Miễn phí</span>
                 </label>
 
                 <label className="flex items-center gap-3 p-3 rounded-xl border border-slate-100 hover:bg-slate-50 cursor-pointer">
@@ -442,13 +452,12 @@ function BookingContent() {
                     type="checkbox"
                     checked={raincoat}
                     onChange={(e) => setRaincoat(e.target.checked)}
-                    className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500"
+                    className="w-5 h-5 rounded text-indigo-600 focus:ring-indigo-500"
                   />
                   <div className="flex-1">
-                    <span className="font-semibold text-slate-800">Áo mưa cánh dơi chuyên dụng</span>
-                    <p className="text-xs text-slate-400">Chất liệu PVC chống thấm dày dặn</p>
+                    <span className="font-semibold text-slate-800">Bộ áo mưa cánh dơi MOTO-GO</span>
+                    <p className="text-xs text-slate-500">Áo mưa chất liệu cao cấp dẻo dai</p>
                   </div>
-                  <span className="text-xs font-bold text-emerald-600">Miễn phí</span>
                 </label>
 
                 <label className="flex items-center gap-3 p-3 rounded-xl border border-slate-100 hover:bg-slate-50 cursor-pointer">
@@ -456,42 +465,59 @@ function BookingContent() {
                     type="checkbox"
                     checked={phoneHolder}
                     onChange={(e) => setPhoneHolder(e.target.checked)}
-                    className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500"
+                    className="w-5 h-5 rounded text-indigo-600 focus:ring-indigo-500"
                   />
                   <div className="flex-1">
-                    <span className="font-semibold text-slate-800">Giá đỡ điện thoại gắn chân gương</span>
-                    <p className="text-xs text-slate-400">Có chốt khóa chống cướp giật, xoay 360 độ</p>
+                    <span className="font-semibold text-slate-800">Giá đỡ điện thoại chống rung</span>
+                    <p className="text-xs text-slate-500">Gắn trực tiếp chân gương, tiện tra cứu bản đồ</p>
                   </div>
-                  <span className="text-xs font-bold text-emerald-600">Miễn phí</span>
                 </label>
               </div>
             </div>
           </div>
 
-          {/* Pricing Sidebar */}
+          {/* Pricing & Invoice Sidebar */}
           <div className="space-y-6">
-            <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm space-y-6 sticky top-24">
-              <h2 className="text-base font-black text-slate-900 pb-3 border-b border-slate-100">
+            <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm space-y-6">
+              <h3 className="text-lg font-black text-slate-900 border-b border-slate-100 pb-4">
                 Chi tiết thanh toán
-              </h2>
+              </h3>
 
-              <div className="space-y-3 text-sm text-slate-600">
-                <div className="flex justify-between">
-                  <span>Thời gian thuê:</span>
-                  <span className="font-semibold text-slate-900">{rentalDays} ngày</span>
+              {/* Itinerary Summary in Sidebar */}
+              <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-2 text-xs">
+                <div className="flex justify-between items-start">
+                  <span className="text-slate-500">Nhận:</span>
+                  <span className="font-semibold text-slate-800 text-right max-w-[180px]">
+                    {branches.find((b) => b.branch_id === pickupBranchId)?.branch_name || 'Chi nhánh nhận'}
+                  </span>
                 </div>
-                <div className="flex justify-between">
-                  <span>Đơn giá theo ngày:</span>
-                  <span>{dailyPrice.toLocaleString('vi-VN')}đ</span>
+                <div className="flex justify-between items-start">
+                  <span className="text-slate-500">Trả:</span>
+                  <span className="font-semibold text-slate-800 text-right max-w-[180px]">
+                    {branches.find((b) => b.branch_id === returnBranchId)?.branch_name || 'Chi nhánh trả'}
+                  </span>
                 </div>
-                <div className="flex justify-between">
-                  <span>Tiền thuê dự tính:</span>
-                  <span className="font-bold text-slate-900">{totalRentalAmount.toLocaleString('vi-VN')}đ</span>
+                <div className="flex justify-between items-center pt-1 border-t border-slate-200/60">
+                  <span className="text-slate-500">Lịch trình:</span>
+                  <span className="font-mono text-indigo-600 font-bold">
+                    {pickupAt ? pickupAt.replace('T', ' ') : 'N/A'} &rarr; {returnAt ? returnAt.replace('T', ' ') : 'N/A'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-3 text-sm">
+                <div className="flex justify-between text-slate-600">
+                  <span>Số ngày thuê tính:</span>
+                  <span className="font-bold text-slate-900">{rentalDays} ngày ({diffHours.toFixed(1)}h)</span>
+                </div>
+                <div className="flex justify-between text-slate-600">
+                  <span>Tiền thuê niêm yết:</span>
+                  <span className="font-semibold">{totalRentalAmount.toLocaleString('vi-VN')}đ</span>
                 </div>
 
                 {/* Voucher input */}
                 <div className="pt-2 border-t border-slate-100 space-y-2">
-                  <label className="block text-xs font-semibold text-slate-500">Mã ưu đãi (Voucher)</label>
+                  <label className="block text-xs font-semibold text-slate-500">Mã giảm giá ưu đãi</label>
                   <div className="flex gap-2">
                     <input
                       type="text"

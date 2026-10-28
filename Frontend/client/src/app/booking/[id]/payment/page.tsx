@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import Navbar from '@/components/Navbar';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { getAgreementDetails, confirmBookingDeposit } from '@/services/api';
@@ -91,16 +92,7 @@ export default function BookingPaymentPage({ params }: { params: { id: string } 
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800">
-      <header className="bg-slate-900 border-b border-slate-800 text-white sticky top-0 z-50">
-        <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between">
-          <Link href="/" className="text-2xl font-black bg-gradient-to-r from-indigo-400 to-cyan-400 bg-clip-text text-transparent">
-            MOTO-GO
-          </Link>
-          <span className="text-xs bg-amber-500/20 text-amber-300 font-semibold px-2.5 py-1 rounded-full border border-amber-400/30">
-            Khóa giữ xe 15 phút
-          </span>
-        </div>
-      </header>
+      <Navbar />
 
       <main className="max-w-xl mx-auto py-12 px-4 space-y-6">
         {/* Countdown Timer Banner */}
