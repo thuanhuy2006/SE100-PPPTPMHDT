@@ -6,7 +6,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { SupabaseService } from '../supabase/supabase.service';
-import { LoginDto, QuickLoginDto } from './dto/login.dto';
+import { LoginDto } from './dto/login.dto';
 import { RegisterCustomerDto } from './dto/register.dto';
 
 export interface AuthUser {
@@ -83,53 +83,108 @@ export class AuthService {
   }
 
   /**
-   * Đăng nhập người dùng bằng Email/Số điện thoại và Mật khẩu
+   * Đăng nhập người dùng bằng Email/Số điện thoại và Mật khẩu.
+   * Xử lý độc lập rõ ràng:
+   * 1. So khớp Seed Users / Demo Accounts
+   * 2. Nếu không có trong Seed, xác thực trực tiếp với Supabase Auth
+   * 3. Phân biệt rõ lỗi sai mật khẩu vs lỗi dữ liệu hồ sơ
    */
   async login(dto: LoginDto): Promise<{ access_token: string; user: Omit<AuthUser, 'password'> }> {
-    const ident = dto.identifier.trim().toLowerCase();
+    const ident = dto.identifier.trim();
+    const identLower = ident.toLowerCase();
     const allUsers = this.getAllUsers();
 
-    // 1. Tìm user trong danh sách seed / local
-    const user = allUsers.find(
-      (u) => u.email.toLowerCase() === ident || u.phone === ident,
+    // 1. Kiểm tra tài khoản mẫu / seed cục bộ
+    const localUser = allUsers.find(
+      (u) => u.email.toLowerCase() === identLower || u.phone === ident,
     );
 
-    if (!user) {
-      // 2. Thử kiểm tra Supabase Auth nếu có kết nối
-      try {
-        const client = this.supabaseService.getClient();
-        if (client) {
-          const { data, error } = await client.auth.signInWithPassword({
-            email: ident,
-            password: dto.password,
-          });
-
-          if (!error && data.user) {
-            const profile = await this.getCurrentUserProfile(data.user.id);
-            return {
-              access_token: data.session?.access_token || `demo-jwt-${data.user.id}`,
-              user: profile.profile,
-            };
-          }
-        }
-      } catch {
-        // Tiếp tục kiểm tra lỗi mặc định
+    if (localUser) {
+      if (localUser.password && localUser.password !== dto.password) {
+        throw new UnauthorizedException('Mật khẩu không chính xác');
       }
 
+      const { password, ...safeUser } = localUser;
+      return {
+        access_token: `demo-jwt-${localUser.id}`,
+        user: safeUser,
+      };
+    }
+
+    // 2. Nếu không thuộc seed local, gọi xác thực Supabase Auth
+    const client = this.supabaseService.getClient();
+    if (!client) {
       throw new UnauthorizedException('Tài khoản hoặc mật khẩu không chính xác');
     }
 
-    // 3. So khớp mật khẩu
-    if (user.password && user.password !== dto.password) {
-      throw new UnauthorizedException('Mật khẩu không chính xác');
+    // Xác định email đăng nhập nếu người dùng nhập số điện thoại
+    let loginEmail = ident;
+    if (!ident.includes('@')) {
+      try {
+        const { data: custByPhone } = await client
+          .from('customers')
+          .select('email')
+          .eq('phone', ident)
+          .maybeSingle();
+
+        if (custByPhone?.email) {
+          loginEmail = custByPhone.email;
+        } else {
+          const { data: staffByPhone } = await client
+            .from('staffs')
+            .select('email')
+            .eq('phone', ident)
+            .maybeSingle();
+          if (staffByPhone?.email) loginEmail = staffByPhone.email;
+        }
+      } catch (e) {
+        console.warn('Lỗi tra cứu email từ SĐT trên Supabase:', e);
+      }
     }
 
-    const { password, ...safeUser } = user;
-    const token = `demo-jwt-${user.id}`;
+    // Gửi yêu cầu đăng nhập sang Supabase Auth
+    const { data: authData, error: authError } = await client.auth.signInWithPassword({
+      email: loginEmail,
+      password: dto.password,
+    });
+
+    if (authError || !authData.user) {
+      throw new UnauthorizedException(authError?.message || 'Tài khoản hoặc mật khẩu không chính xác');
+    }
+
+    const authUser = authData.user;
+
+    // 3. Lấy thông tin Profile (không để lỗi thiếu dòng trong bảng làm hỏng đăng nhập)
+    let userProfile: any;
+    try {
+      const profileRes = await this.getCurrentUserProfile(authUser.id);
+      userProfile = profileRes.profile;
+    } catch {
+      // Nếu user được tạo trực tiếp trên Supabase Auth Dashboard (chưa có hàng trong bảng staffs/customers)
+      const inferredRole = (
+        authUser.user_metadata?.role ||
+        authUser.app_metadata?.role ||
+        (loginEmail.includes('admin') || loginEmail.includes('tester') ? 'ADMIN' : 'CUSTOMER')
+      ).toUpperCase();
+
+      const isStaff = ['ADMIN', 'MANAGER', 'STAFF'].includes(inferredRole);
+
+      userProfile = {
+        id: authUser.id,
+        fullName:
+          authUser.user_metadata?.full_name ||
+          authUser.user_metadata?.name ||
+          loginEmail.split('@')[0],
+        email: authUser.email || loginEmail,
+        phone: authUser.phone || authUser.user_metadata?.phone || '0900000000',
+        role: inferredRole,
+        type: isStaff ? 'STAFF' : 'CUSTOMER',
+      };
+    }
 
     return {
-      access_token: token,
-      user: safeUser,
+      access_token: authData.session?.access_token || `demo-jwt-${authUser.id}`,
+      user: userProfile,
     };
   }
 
@@ -249,36 +304,58 @@ export class AuthService {
     try {
       const client = this.supabaseService.getClient();
       if (client) {
+        // 1. Kiểm tra bảng staffs (tra theo user_id hoặc staff_id)
         const { data: staff } = await client
           .from('staffs')
           .select('*')
-          .eq('user_id', userId)
-          .single();
+          .or(`user_id.eq.${userId},staff_id.eq.${userId}`)
+          .maybeSingle();
 
         if (staff) {
           return {
             type: 'STAFF',
             role: staff.role,
             branch_id: staff.branch_id,
-            profile: staff,
+            profile: {
+              id: staff.staff_id || userId,
+              fullName: staff.full_name,
+              email: staff.email,
+              phone: staff.phone,
+              role: staff.role,
+              type: 'STAFF',
+              branchId: staff.branch_id,
+            },
           };
         }
 
+        // 2. Kiểm tra bảng customers (tra theo user_id hoặc customer_id)
         const { data: cust } = await client
           .from('customers')
           .select('*')
-          .eq('user_id', userId)
-          .single();
+          .or(`user_id.eq.${userId},customer_id.eq.${userId}`)
+          .maybeSingle();
 
         if (cust) {
           return {
             type: 'CUSTOMER',
             role: 'CUSTOMER',
-            profile: cust,
+            profile: {
+              id: cust.customer_id || userId,
+              fullName: cust.full_name,
+              email: cust.email,
+              phone: cust.phone,
+              role: 'CUSTOMER',
+              type: 'CUSTOMER',
+              idNumber: cust.id_number,
+              licenseNumber: cust.license_number,
+              address: cust.address,
+            },
           };
         }
       }
-    } catch {}
+    } catch (err) {
+      console.warn('Lỗi khi truy vấn Supabase profile:', err);
+    }
 
     throw new NotFoundException('Không tìm thấy thông tin người dùng');
   }
