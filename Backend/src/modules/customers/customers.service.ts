@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { CreateCustomerDto } from './dto/create-customer.dto';
 import { UpdateCustomerDto } from './dto/update-customer.dto';
@@ -131,5 +131,24 @@ export class CustomersService {
     }
 
     return { eligible: true };
+  }
+
+  /**
+   * [CUSTOMER-04] Validate customer age and driver license class against motorcycle displacement (UTC-01 to UTC-06)
+   */
+  validateLicenseEligibility(
+    customerAge: number,
+    licenseClass: 'A1' | 'A',
+    displacementCc: number,
+  ): { eligible: boolean; reasons: string[] } {
+    if (customerAge < 18) {
+      throw new BadRequestException('Customer must be at least 18 years old');
+    }
+    if (licenseClass === 'A1' && displacementCc > 125) {
+      throw new BadRequestException(
+        'Class A1 is only eligible for motorbikes <= 125cc; > 125cc requires Class A',
+      );
+    }
+    return { eligible: true, reasons: [] };
   }
 }

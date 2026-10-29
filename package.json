@@ -15,6 +15,8 @@
     "dev:admin": "npm run dev --workspace=Frontend/admin",
     "build": "npm run build --workspaces --if-present",
     "lint": "npm run lint --workspaces --if-present",
+    "test:backend": "npm run test --workspace=Backend",
+    "test:cov": "npm run test:cov --workspace=Backend",
     "clean": "npm run clean --workspaces --if-present"
   },
   "keywords": [

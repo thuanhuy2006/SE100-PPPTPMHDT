@@ -305,6 +305,16 @@ export class RentalAgreementsService {
     };
   }
 
+  /**
+   * [AGREEMENT-05] Check if booking can be canceled as No-Show based on 2-hour (120-minute) grace period (UTC-07 to UTC-08)
+   */
+  canCancelAsNoShow(elapsedMinutes: number, status: string = 'CONFIRMED'): boolean {
+    if (status !== 'CONFIRMED') {
+      return false;
+    }
+    return elapsedMinutes >= 120;
+  }
+
   async cancelBooking(agreementId: string, reason?: string): Promise<any> {
     return {
       success: true,

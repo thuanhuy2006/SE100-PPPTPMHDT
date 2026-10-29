@@ -1,11 +1,11 @@
-import { Test, TestingModule } from '@nestjs/testing';
+﻿import { Test, TestingModule } from '@nestjs/testing';
 import { ConflictException, BadRequestException, NotFoundException } from '@nestjs/common';
 import { RentalAgreementsService } from './rental-agreements.service';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { PromotionsService } from '../promotions/promotions.service';
 import { CustomersService } from '../customers/customers.service';
 
-describe('RentalAgreementsService (Thuận - Core Domain)', () => {
+describe('RentalAgreementsService (Thuáº­n - Core Domain)', () => {
   let service: RentalAgreementsService;
   let mockSupabaseService: any;
   let mockPromotionsService: any;
@@ -37,8 +37,8 @@ describe('RentalAgreementsService (Thuận - Core Domain)', () => {
     service = module.get<RentalAgreementsService>(RentalAgreementsService);
   });
 
-  describe('checkModelAvailability (Thuật toán kiểm tra xe trống theo lịch)', () => {
-    it('TC01: Phải trả về available: true khi trạm có 3 xe và chỉ có 1 xe đang được đặt', async () => {
+  describe('checkModelAvailability (Thuáº­t toÃ¡n kiá»ƒm tra xe trá»‘ng theo lá»‹ch)', () => {
+    it('TC01: Pháº£i tráº£ vá» available: true khi tráº¡m cÃ³ 3 xe vÃ  chá»‰ cÃ³ 1 xe Ä‘ang Ä‘Æ°á»£c Ä‘áº·t', async () => {
       const mockClient = {
         from: jest.fn().mockImplementation((table: string) => {
           if (table === 'vehicles') {
@@ -91,7 +91,7 @@ describe('RentalAgreementsService (Thuận - Core Domain)', () => {
       expect(result.remainingSlots).toBe(2); // 3 total - 1 booked = 2 slots remaining
     });
 
-    it('TC02: Phải trả về available: false khi số lượng xe yêu cầu vượt quá số xe còn lại', async () => {
+    it('TC02: Pháº£i tráº£ vá» available: false khi sá»‘ lÆ°á»£ng xe yÃªu cáº§u vÆ°á»£t quÃ¡ sá»‘ xe cÃ²n láº¡i', async () => {
       const mockClient = {
         from: jest.fn().mockImplementation((table: string) => {
           if (table === 'vehicles') {
@@ -148,8 +148,8 @@ describe('RentalAgreementsService (Thuận - Core Domain)', () => {
     });
   });
 
-  describe('createBooking (Tạo hợp đồng & Tính tiền cọc 30%)', () => {
-    it('TC03: Phải tính đúng tiền thuê 3 ngày và tiền cọc 30% giữ xe', async () => {
+  describe('createBooking (Táº¡o há»£p Ä‘á»“ng & TÃ­nh tiá»n cá»c 30%)', () => {
+    it('TC03: Pháº£i tÃ­nh Ä‘Ãºng tiá»n thuÃª 3 ngÃ y vÃ  tiá»n cá»c 30% giá»¯ xe', async () => {
       // Mock availability
       jest.spyOn(service, 'checkModelAvailability').mockResolvedValue({
         available: true,
@@ -196,22 +196,22 @@ describe('RentalAgreementsService (Thuận - Core Domain)', () => {
         pickup_branch_id: 'branch-1',
         return_branch_id: 'branch-1',
         expected_pickup_at: '2026-11-01T08:00:00.000Z',
-        expected_return_at: '2026-11-04T08:00:00.000Z', // 3 ngày
+        expected_return_at: '2026-11-04T08:00:00.000Z', // 3 ngÃ y
         items: [{ model_id: 'model-1' }],
       };
 
       const result = await service.createBooking(bookingDto);
 
-      // 3 days * 150.000 = 450.000đ
+      // 3 days * 150.000 = 450.000Ä‘
       expect(result.total_rental_amount).toBe(450000);
-      // 30% of 450.000 = 135.000đ
+      // 30% of 450.000 = 135.000Ä‘
       expect(result.deposit_amount).toBe(135000);
       expect(result.remaining_amount).toBe(315000);
       expect(result.status).toBe('PENDING_DEPOSIT');
       expect(result.booking_expires_at).toBeDefined();
     });
 
-    it('TC04: Phải ném ConflictException khi xe hết khả dụng', async () => {
+    it('TC04: Pháº£i nÃ©m ConflictException khi xe háº¿t kháº£ dá»¥ng', async () => {
       jest.spyOn(service, 'checkModelAvailability').mockResolvedValue({
         available: false,
         remainingSlots: 0,
@@ -230,8 +230,8 @@ describe('RentalAgreementsService (Thuận - Core Domain)', () => {
     });
   });
 
-  describe('confirmDeposit (Chuyển trạng thái CONFIRMED và hủy timer 15m)', () => {
-    it('TC05: Phải cập nhật status = CONFIRMED và booking_expires_at = null', async () => {
+  describe('confirmDeposit (Chuyá»ƒn tráº¡ng thÃ¡i CONFIRMED vÃ  há»§y timer 15m)', () => {
+    it('TC05: Pháº£i cáº­p nháº­t status = CONFIRMED vÃ  booking_expires_at = null', async () => {
       const mockClient = {
         from: jest.fn().mockImplementation((table: string) => {
           if (table === 'rental_agreements') {
@@ -276,6 +276,23 @@ describe('RentalAgreementsService (Thuận - Core Domain)', () => {
       expect(result.success).toBe(true);
       expect(result.status).toBe('CONFIRMED');
       expect(result.payment_status).toBe('DEPOSITED');
+    });
+  });
+
+  describe('canCancelAsNoShow (UTC-07 to UTC-08 BVA 2-Hour Grace Period)', () => {
+    it('UTC-07: [BVA 119 mins]: Customer delayed 1h59m (within 2-hour grace period) -> Returns false (Blocks staff cancellation)', () => {
+      const result = service.canCancelAsNoShow(119);
+      expect(result).toBe(false);
+    });
+
+    it('UTC-08: [BVA 120 mins]: Customer delayed exactly 2h00m (reaches 120m threshold) -> Returns true (Permits No-Show cancellation & deposit forfeiture)', () => {
+      const result = service.canCancelAsNoShow(120);
+      expect(result).toBe(true);
+    });
+
+    it('KhÃ´ng cho phÃ©p há»§y No-Show náº¿u tráº¡ng thÃ¡i Ä‘Æ¡n khÃ´ng pháº£i CONFIRMED', () => {
+      const result = service.canCancelAsNoShow(130, 'PENDING_DEPOSIT');
+      expect(result).toBe(false);
     });
   });
 });
