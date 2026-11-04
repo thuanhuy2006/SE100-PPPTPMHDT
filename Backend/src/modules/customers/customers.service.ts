@@ -109,7 +109,7 @@ export class CustomersService {
       const client = this.supabaseService.getClient();
       const { data: customer, error: custError } = await client
         .from('customers')
-        .select('*')
+        .select('*, receivable_debts(*)')
         .eq('customer_id', customerId)
         .single();
 
@@ -120,6 +120,18 @@ export class CustomersService {
             reason: 'Tài khoản khách hàng đang bị tạm khóa do vi phạm chính sách trước đây',
           };
         }
+
+        const unpaidDebts = (customer.receivable_debts || []).filter(
+          (d: any) => d.status === 'UNPAID' || d.status === 'OVERDUE',
+        );
+        if (unpaidDebts.length > 0) {
+          return {
+            eligible: false,
+            reason: 'Khách hàng có khoản nợ bồi thường vi phạm chưa thanh toán',
+            debts: unpaidDebts,
+          };
+        }
+
         return { eligible: true };
       }
     } catch {}

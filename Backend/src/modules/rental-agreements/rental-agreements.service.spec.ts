@@ -195,8 +195,8 @@ describe('RentalAgreementsService (Thuáº­n - Core Domain)', () => {
         customer_id: 'cust-1',
         pickup_branch_id: 'branch-1',
         return_branch_id: 'branch-1',
-        expected_pickup_at: '2026-11-01T08:00:00.000Z',
-        expected_return_at: '2026-11-04T08:00:00.000Z', // 3 ngÃ y
+        expected_pickup_at: new Date(Date.now() + 86400000).toISOString(),
+        expected_return_at: new Date(Date.now() + 4 * 86400000).toISOString(), // 3 ngÃ y
         items: [{ model_id: 'model-1' }],
       };
 
@@ -221,8 +221,8 @@ describe('RentalAgreementsService (Thuáº­n - Core Domain)', () => {
         customer_id: 'cust-1',
         pickup_branch_id: 'branch-1',
         return_branch_id: 'branch-1',
-        expected_pickup_at: '2026-11-01T08:00:00.000Z',
-        expected_return_at: '2026-11-02T08:00:00.000Z',
+        expected_pickup_at: new Date(Date.now() + 86400000).toISOString(),
+        expected_return_at: new Date(Date.now() + 2 * 86400000).toISOString(),
         items: [{ model_id: 'model-1' }],
       };
 
