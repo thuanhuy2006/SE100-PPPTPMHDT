@@ -115,7 +115,8 @@ export type VehicleStatus =
   | 'MAINTENANCE'
   | 'IN_TRANSIT'
   | 'CLEANING'
-  | 'DECOMMISSIONED';
+  | 'DECOMMISSIONED'
+  | 'LOST';
 
 export interface Vehicle {
   vehicle_id: string;
@@ -124,6 +125,8 @@ export interface Vehicle {
   license_plate: string;
   odometer: number;
   insurance_expiry_date?: string;
+  maintenance_interval_km?: number;
+  last_maintenance_odo?: number;
   status: VehicleStatus;
   created_at: string;
   model?: VehicleModel;
@@ -136,6 +139,8 @@ export interface CreateVehicleDto {
   license_plate: string;
   odometer?: number;
   insurance_expiry_date?: string;
+  maintenance_interval_km?: number;
+  last_maintenance_odo?: number;
   status?: VehicleStatus;
 }
 
@@ -151,6 +156,9 @@ export interface QueryVehicleDto {
 // ----------------------------------------------------------------------------
 // CUSTOMERS & KYC
 // ----------------------------------------------------------------------------
+export type LicenseClass = 'A1' | 'A' | 'A2' | 'INTERNATIONAL';
+export type KycStatus = 'PENDING' | 'PRE_VERIFIED' | 'ORIGINAL_VERIFIED';
+
 export interface Customer {
   customer_id: string;
   user_id?: string | null;
@@ -158,12 +166,19 @@ export interface Customer {
   phone: string;
   email?: string;
   address?: string;
+  date_of_birth?: string | null;
+  nationality?: string;
   id_type: 'CCCD' | 'PASSPORT';
   id_number: string;
   id_front_image_url?: string;
   id_back_image_url?: string;
   license_number?: string;
+  license_class?: LicenseClass;
+  license_issue_date?: string | null;
+  license_expiry_date?: string | null;
   license_image_url?: string;
+  kyc_status?: KycStatus;
+  refund_bank_account?: string | null;
   is_restricted: boolean;
   created_at: string;
 }
@@ -174,12 +189,19 @@ export interface CreateCustomerDto {
   phone: string;
   email?: string;
   address?: string;
+  date_of_birth?: string;
+  nationality?: string;
   id_type: 'CCCD' | 'PASSPORT';
   id_number: string;
   id_front_image_url?: string;
   id_back_image_url?: string;
   license_number?: string;
+  license_class?: LicenseClass;
+  license_issue_date?: string;
+  license_expiry_date?: string;
   license_image_url?: string;
+  kyc_status?: KycStatus;
+  refund_bank_account?: string;
 }
 
 export interface UpdateCustomerDto extends Partial<CreateCustomerDto> {
@@ -229,6 +251,9 @@ export interface Promotion {
   discount_value: number;
   max_discount_amount?: number;
   min_rental_amount?: number;
+  min_rental_days?: number;
+  applicable_model_ids?: string[] | null;
+  applicable_branch_ids?: string[] | null;
   usage_limit?: number;
   used_count: number;
   start_date: string;
@@ -242,6 +267,9 @@ export interface CreatePromotionDto {
   discount_value: number;
   max_discount_amount?: number;
   min_rental_amount?: number;
+  min_rental_days?: number;
+  applicable_model_ids?: string[];
+  applicable_branch_ids?: string[];
   usage_limit?: number;
   start_date: string;
   end_date: string;
@@ -250,6 +278,9 @@ export interface CreatePromotionDto {
 export interface ApplyPromotionDto {
   code: string;
   total_rental_amount: number;
+  rental_days?: number;
+  branch_id?: string;
+  model_ids?: string[];
 }
 
 export interface PromotionCalculationResponse {
@@ -266,10 +297,18 @@ export type AgreementStatus =
   | 'PENDING_DEPOSIT'
   | 'CONFIRMED'
   | 'CHECKED_OUT'
+  | 'INCIDENT_PROCESSING'
   | 'COMPLETED'
   | 'CANCELLED';
 
 export type PaymentStatus = 'UNPAID' | 'DEPOSITED' | 'FULLY_PAID';
+export type RentalChannel = 'ONLINE' | 'WALK_IN';
+export type CancelReason =
+  | 'CUSTOMER_CANCELLED'
+  | 'NO_SHOW'
+  | 'PAYMENT_FAILED'
+  | 'CUSTOMER_FAULT'
+  | 'COMPANY_FAULT';
 
 export interface RentalAgreementItem {
   item_id: string;
@@ -302,14 +341,20 @@ export interface RentalAgreement {
   pickup_branch_id: string;
   return_branch_id: string;
   promotion_id?: string | null;
+  rental_channel?: RentalChannel;
   expected_pickup_at: string;
   expected_return_at: string;
   total_rental_amount: number;
   discount_amount: number;
   deposit_amount: number;
   remaining_amount: number;
+  refund_amount?: number;
   payment_status: PaymentStatus;
   status: AgreementStatus;
+  is_overdue?: boolean;
+  overdue_flagged_at?: string | null;
+  cancel_reason?: CancelReason | string | null;
+  buffer_days?: number;
   booking_expires_at?: string | null;
   note?: string | null;
   created_at: string;
@@ -321,6 +366,7 @@ export interface RentalAgreement {
 
 export interface BookingItemDto {
   model_id: string;
+  vehicle_id?: string;
   accessories?: { name: string; quantity: number }[];
 }
 
@@ -331,8 +377,38 @@ export interface CreateBookingDto {
   expected_pickup_at: string;
   expected_return_at: string;
   promotion_code?: string;
+  rental_channel?: RentalChannel;
+  immediate_checkout?: boolean;
+  buffer_days?: number;
   items: BookingItemDto[];
   note?: string;
+}
+
+export interface ModifyBookingDto {
+  pickup_branch_id?: string;
+  return_branch_id?: string;
+  expected_pickup_at?: string;
+  expected_return_at?: string;
+  promotion_code?: string;
+  items?: BookingItemDto[];
+  note?: string;
+}
+
+export interface ExtendRentalDto {
+  new_expected_return_at: string;
+  note?: string;
+}
+
+export interface SwapVehicleDto {
+  item_id: string;
+  new_vehicle_id: string;
+  reason?: string;
+  mark_old_vehicle_maintenance?: boolean;
+}
+
+export interface CancelBookingDto {
+  reason?: string;
+  cancel_reason?: CancelReason;
 }
 
 export interface AssignVehicleDto {
@@ -348,18 +424,41 @@ export interface QueryAgreementDto {
   paymentStatus?: PaymentStatus;
 }
 
+export interface AlternativeSuggestion {
+  alternativeModels: {
+    model_id: string;
+    model_name: string;
+    brand: string;
+    vehicle_type: VehicleType;
+    displacement?: number;
+    daily_rent_price: number;
+    remainingSlots: number;
+  }[];
+  alternativeBranches: {
+    branch_id: string;
+    branch_name: string;
+    address: string;
+    remainingSlots: number;
+  }[];
+}
+
 export interface AvailabilityCheckResponse {
   available: boolean;
   remainingSlots: number;
+  physicalSupply?: number;
+  unassignedDemand?: number;
+  alternatives?: AlternativeSuggestion;
 }
 
 export interface BookingResponse {
   message: string;
   agreement_id: string;
+  rental_channel?: RentalChannel;
   total_rental_amount: number;
+  discount_amount?: number;
   deposit_amount: number;
   remaining_amount: number;
-  booking_expires_at: string;
+  booking_expires_at: string | null;
 }
 
 // ----------------------------------------------------------------------------
@@ -511,7 +610,8 @@ export interface TransferOrderItem {
   vehicle_id: string;
   odometer_at_dispatch?: number | null;
   odometer_at_receipt?: number | null;
-  status: 'PLANNED' | 'DISPATCHED' | 'RECEIVED' | 'CANCELLED';
+  status: 'PLANNED' | 'DISPATCHED' | 'RECEIVED' | 'DAMAGED' | 'MISSING' | 'CANCELLED';
+  condition_note?: string | null;
   dispatched_at?: string | null;
   received_at?: string | null;
   vehicle?: Vehicle;
@@ -523,6 +623,11 @@ export interface TransferOrder {
   to_branch_id: string;
   created_by: string;
   approved_by?: string | null;
+  truck_license_plate?: string | null;
+  driver_name?: string | null;
+  driver_phone?: string | null;
+  expected_departure_at?: string | null;
+  expected_arrival_at?: string | null;
   status: TransferOrderStatus;
   note?: string | null;
   created_at: string;
@@ -537,6 +642,11 @@ export interface CreateTransferOrderDto {
   from_branch_id: string;
   to_branch_id: string;
   vehicle_ids: string[];
+  truck_license_plate?: string;
+  driver_name?: string;
+  driver_phone?: string;
+  expected_departure_at?: string;
+  expected_arrival_at?: string;
   note?: string;
 }
 
@@ -552,10 +662,25 @@ export interface DispatchTransferOrderDto {
 export interface ReceiveTransferItemDto {
   vehicle_id: string;
   odometer_at_receipt: number;
+  is_damaged?: boolean;
+  condition_note?: string;
 }
 
 export interface ReceiveTransferOrderDto {
   items: ReceiveTransferItemDto[];
+}
+
+export interface BranchAlertItem {
+  branch_id: string;
+  branch_name: string;
+  alert_type: 'NEAR_FULL' | 'MODEL_SHORTAGE';
+  message: string;
+  current_count?: number;
+  max_capacity?: number;
+  occupancy_rate?: number;
+  model_id?: string;
+  model_name?: string;
+  remaining_slots?: number;
 }
 
 // ----------------------------------------------------------------------------
