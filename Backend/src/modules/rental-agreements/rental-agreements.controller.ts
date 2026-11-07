@@ -1,9 +1,13 @@
 import { Controller, Get, Post, Put, Body, Param, Query, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
+import { CancelReason } from '@shared/types';
 import { RentalAgreementsService } from './rental-agreements.service';
 import { CreateBookingDto } from './dto/create-booking.dto';
 import { AssignVehicleDto } from './dto/assign-vehicle.dto';
 import { QueryAgreementDto } from './dto/query-agreement.dto';
+import { ModifyBookingDto } from './dto/modify-booking.dto';
+import { ExtendRentalDto } from './dto/extend-rental.dto';
+import { SwapVehicleDto } from './dto/swap-vehicle.dto';
 import { JwtAuthGuard } from '../../core/auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../../core/auth/guards/roles.guard';
 import { Roles } from '../../core/auth/decorators/roles.decorator';
@@ -14,7 +18,10 @@ export class RentalAgreementsController {
   constructor(private readonly rentalAgreementsService: RentalAgreementsService) {}
 
   @Get('check-availability')
-  @ApiOperation({ summary: 'Kiểm tra tồn khả dụng của Dòng xe theo khoảng thời gian tại trạm nhận' })
+  @ApiOperation({
+    summary:
+      'Kiểm tra suất trống của Dòng xe theo vị trí dự kiến, ngày đệm và đề xuất dòng xe/chi nhánh thay thế',
+  })
   @ApiQuery({ name: 'branchId', required: true })
   @ApiQuery({ name: 'modelId', required: true })
   @ApiQuery({ name: 'pickupAt', required: true })
@@ -53,9 +60,25 @@ export class RentalAgreementsController {
   }
 
   @Post('booking')
-  @ApiOperation({ summary: 'Tạo đơn đặt xe mới (Khách hàng / Nhân viên)' })
+  @ApiOperation({ summary: 'Tạo đơn đặt xe mới (Trực tuyến giữ chỗ 15p hoặc Walk-in nhận xe ngay tại quầy)' })
   async createBooking(@Body() dto: CreateBookingDto) {
     return this.rentalAgreementsService.createBooking(dto);
+  }
+
+  @Put(':id/modify')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Sửa đặt chỗ trước ngày nhận xe (cập nhật ngày, dòng xe, trạm nhận/trả và tính lại cọc)' })
+  async modifyBooking(@Param('id') id: string, @Body() dto: ModifyBookingDto) {
+    return this.rentalAgreementsService.modifyBooking(id, dto);
+  }
+
+  @Put(':id/extend')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Gia hạn thêm ngày thuê khi đang thuê (kiểm tra bảo hiểm TNDS, ngưỡng ODO bảo dưỡng & cảnh báo hụt suất)' })
+  async extendRental(@Param('id') id: string, @Body() dto: ExtendRentalDto) {
+    return this.rentalAgreementsService.extendRental(id, dto);
   }
 
   @Post('assign-vehicle')
@@ -67,11 +90,37 @@ export class RentalAgreementsController {
     return this.rentalAgreementsService.assignPhysicalVehicle(dto);
   }
 
+  @Post(':id/swap-vehicle')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'MANAGER', 'STAFF')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Đổi xe tương đương hoặc phân khúc cao hơn trên hợp đồng (giữ nguyên đơn giá thuê)' })
+  async swapVehicle(@Param('id') id: string, @Body() dto: SwapVehicleDto) {
+    return this.rentalAgreementsService.swapVehicle(id, dto);
+  }
+
+  @Post('evaluate-overdue')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'MANAGER', 'STAFF')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Quét đánh dấu hợp đồng Quá hạn (sau 20:00 + ân hạn) và chuyển Xử lý sự cố / Thất lạc sau 24h' })
+  async evaluateOverdue() {
+    return this.rentalAgreementsService.evaluateOverdueAndIncidents();
+  }
+
   @Put(':id/cancel')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Hủy hợp đồng thuê xe' })
-  async cancel(@Param('id') id: string, @Body('reason') reason?: string) {
-    return this.rentalAgreementsService.cancelBooking(id, reason);
+  @ApiOperation({ summary: 'Hủy hợp đồng thuê xe và tính toán hoàn 100% cọc hoặc mất cọc theo lý do' })
+  async cancel(
+    @Param('id') id: string,
+    @Body('reason') reason?: string,
+    @Body('cancel_reason') cancelReason?: CancelReason,
+  ) {
+    return this.rentalAgreementsService.cancelBooking(
+      id,
+      reason,
+      cancelReason || 'CUSTOMER_CANCELLED',
+    );
   }
 }
