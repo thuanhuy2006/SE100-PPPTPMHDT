@@ -747,7 +747,7 @@ paths:
     put:
       tags: [Rental Agreements]
       summary: Cancel rental agreement
-      description: Releases any reserved physical vehicles back to AVAILABLE status.
+      description: Releases any reserved physical vehicles back to AVAILABLE status and computes deposit refund/forfeiture.
       operationId: cancelBooking
       security:
         - bearerAuth: []
@@ -762,12 +762,113 @@ paths:
               properties:
                 reason:
                   type: string
+                cancel_reason:
+                  type: string
+                  enum: [CUSTOMER_CANCELLED, NO_SHOW, PAYMENT_FAILED, CUSTOMER_FAULT, COMPANY_FAULT]
       responses:
         '200':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/StandardActionResponse'
+
+  /rental-agreements/{id}/modify:
+    put:
+      tags: [Rental Agreements]
+      summary: Modify booking before pickup date (branches, dates, models)
+      operationId: modifyBooking
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Booking modified with updated pricing and deposit calculation
+
+  /rental-agreements/{id}/extend:
+    put:
+      tags: [Rental Agreements]
+      summary: Extend active rental duration (validates insurance & maintenance ODO)
+      operationId: extendRental
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                new_expected_return_at:
+                  type: string
+                  format: date-time
+                note:
+                  type: string
+              required: [new_expected_return_at]
+      responses:
+        '200':
+          description: Rental extended successfully
+
+  /rental-agreements/{id}/swap-vehicle:
+    post:
+      tags: [Rental Agreements]
+      summary: Swap equivalent or higher-tier vehicle on agreement without price increase
+      operationId: swapVehicle
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                item_id:
+                  type: string
+                  format: uuid
+                new_vehicle_id:
+                  type: string
+                  format: uuid
+                reason:
+                  type: string
+                mark_old_vehicle_maintenance:
+                  type: boolean
+              required: [item_id, new_vehicle_id]
+      responses:
+        '200':
+          description: Vehicle swapped successfully
+
+  /rental-agreements/evaluate-overdue:
+    post:
+      tags: [Rental Agreements]
+      summary: Evaluate overdue agreements (past 20:00 + grace) and >24h unrecovered incidents
+      operationId: evaluateOverdueAndIncidents
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Overdue and incident evaluation summary
+
+  /transfer-orders/alerts:
+    get:
+      tags: [Transfer Orders]
+      summary: Get branch capacity (near 85% full) and upcoming model shortage alerts
+      operationId: getBranchBalancingAlerts
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: List of branch balancing alerts
 
   # ============================================================================
   # OPERATIONS (CHECKOUT & CHECKIN)

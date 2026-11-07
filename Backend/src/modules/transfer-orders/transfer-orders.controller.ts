@@ -15,6 +15,16 @@ import { CurrentUser } from '../../core/auth/decorators/current-user.decorator';
 export class TransferOrdersController {
   constructor(private readonly transferOrdersService: TransferOrdersService) {}
 
+  @Get('alerts')
+  @Roles('ADMIN', 'MANAGER', 'STAFF')
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Cảnh báo trạm chạm ngưỡng báo động gần đầy (>=85%) hoặc dòng xe sắp hết suất (FR-21)',
+  })
+  async getBalancingAlerts() {
+    return this.transferOrdersService.getBranchBalancingAlerts();
+  }
+
   @Get()
   @Roles('ADMIN', 'MANAGER', 'STAFF')
   @ApiBearerAuth()
@@ -41,7 +51,10 @@ export class TransferOrdersController {
   @Post()
   @Roles('ADMIN', 'MANAGER', 'STAFF')
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Khởi tạo lệnh điều chuyển xe mới (Trạm nguồn)' })
+  @ApiOperation({
+    summary:
+      'Khởi tạo lệnh điều chuyển bằng xe tải (kiểm tra không làm hụt suất đặt trước trạm nguồn & sức chứa trạm đích)',
+  })
   async create(@Body() dto: CreateTransferOrderDto, @CurrentUser() user: any) {
     return this.transferOrdersService.createTransferOrder(dto, user.id);
   }
@@ -49,7 +62,7 @@ export class TransferOrdersController {
   @Put(':id/approve')
   @Roles('ADMIN', 'MANAGER')
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Phê duyệt lệnh điều chuyển và kiểm tra sức chứa trạm đích (Admin / Quản lý)' })
+  @ApiOperation({ summary: 'Phê duyệt lệnh điều chuyển và kiểm tra cứng sức chứa trạm đích (Admin / Quản lý)' })
   async approve(@Param('id') id: string, @CurrentUser() user: any) {
     return this.transferOrdersService.approveTransferOrder(id, user.id);
   }
@@ -57,7 +70,7 @@ export class TransferOrdersController {
   @Put(':id/dispatch')
   @Roles('ADMIN', 'MANAGER', 'STAFF')
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Ghi nhận ODO và xác nhận xe xuất bến đi (Trạm nguồn)' })
+  @ApiOperation({ summary: 'Ghi nhận ODO và xác nhận bốc xe lên xe tải xuất bến (Trạm nguồn)' })
   async dispatch(@Param('id') id: string, @Body() dto: DispatchTransferOrderDto) {
     return this.transferOrdersService.dispatchTransfer(id, dto);
   }
@@ -65,7 +78,9 @@ export class TransferOrdersController {
   @Put(':id/receive')
   @Roles('ADMIN', 'MANAGER', 'STAFF')
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Ghi nhận ODO và hoàn tất tiếp nhận xe vào bãi (Trạm đích)' })
+  @ApiOperation({
+    summary: 'Kiểm đếm, ghi nhận ODO/hiện trạng và hoàn tất tiếp nhận xe vào bãi (Trạm đích)',
+  })
   async receive(@Param('id') id: string, @Body() dto: ReceiveTransferOrderDto) {
     return this.transferOrdersService.receiveTransfer(id, dto);
   }

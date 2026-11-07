@@ -1,0 +1,459 @@
+import { VehicleType } from '@shared/types';
+
+export interface ScheduleInterval {
+  vehicle_id: string;
+  start_at: string;
+  end_at: string;
+  from_branch_id: string;
+  to_branch_id: string;
+  source: 'AGREEMENT' | 'TRANSFER' | 'MAINTENANCE';
+}
+
+export interface UnassignedBookingDemand {
+  agreement_id: string;
+  model_id: string;
+  pickup_branch_id: string;
+  return_branch_id: string;
+  expected_pickup_at: string;
+  expected_return_at: string;
+  buffer_days: number;
+}
+
+const DAY_MS = 86_400_000;
+
+/**
+ * Determines whether a physical vehicle is free during [targetPickupIso, targetReturnIso]
+ * (respecting bufferDays around each busy interval) and what its expected branch location
+ * is at targetPickupIso.
+ */
+export function computeExpectedVehicleBranch(
+  vehicle: {
+    vehicle_id: string;
+    current_branch_id: string;
+    status: string;
+    odometer?: number;
+    last_maintenance_odo?: number;
+    maintenance_interval_km?: number;
+    insurance_expiry_date?: string | null;
+  },
+  intervals: ScheduleInterval[],
+  targetPickupIso: string,
+  targetReturnIso: string,
+  bufferDays = 1,
+): { availableForWindow: boolean; expectedBranchId: string | null } {
+  // Hard-blocked vehicle statuses
+  if (['DECOMMISSIONED', 'LOST', 'MAINTENANCE'].includes(vehicle.status)) {
+    return { availableForWindow: false, expectedBranchId: null };
+  }
+
+  // Maintenance threshold check
+  const intervalKm = vehicle.maintenance_interval_km ?? 5000;
+  const lastOdo = vehicle.last_maintenance_odo ?? 0;
+  const currentOdo = vehicle.odometer ?? 0;
+  if (intervalKm > 0 && currentOdo >= lastOdo + intervalKm) {
+    return { availableForWindow: false, expectedBranchId: null };
+  }
+
+  const pickupMs = new Date(targetPickupIso).getTime();
+  const returnMs = new Date(targetReturnIso).getTime();
+  const bufferMs = Math.max(0, bufferDays) * DAY_MS;
+
+  // Mandatory civil liability insurance check (> targetReturnIso date)
+  if (vehicle.insurance_expiry_date) {
+    const expiryMs = new Date(`${vehicle.insurance_expiry_date.slice(0, 10)}T23:59:59Z`).getTime();
+    if (expiryMs <= returnMs) {
+      return { availableForWindow: false, expectedBranchId: null };
+    }
+  }
+
+  const vehicleIntervals = intervals
+    .filter((i) => i.vehicle_id === vehicle.vehicle_id)
+    .sort((a, b) => new Date(a.end_at).getTime() - new Date(b.end_at).getTime());
+
+  let lastIntervalBeforePickup: ScheduleInterval | null = null;
+
+  for (const interval of vehicleIntervals) {
+    const startMs = new Date(interval.start_at).getTime();
+    const endMs = new Date(interval.end_at).getTime();
+
+    // Check overlap including buffer days on both ends of the busy interval
+    const bufferedStartMs = startMs - bufferMs;
+    const bufferedEndMs = endMs + bufferMs;
+
+    if (bufferedStartMs < returnMs && bufferedEndMs > pickupMs) {
+      return { availableForWindow: false, expectedBranchId: null };
+    }
+
+    if (bufferedEndMs <= pickupMs) {
+      lastIntervalBeforePickup = interval;
+    }
+  }
+
+  if (lastIntervalBeforePickup) {
+    return {
+      availableForWindow: true,
+      expectedBranchId: lastIntervalBeforePickup.to_branch_id,
+    };
+  }
+
+  // If currently IN_TRANSIT with no known schedule completing before pickup, cannot rely on it
+  if (vehicle.status === 'IN_TRANSIT') {
+    return { availableForWindow: false, expectedBranchId: null };
+  }
+
+  return {
+    availableForWindow: true,
+    expectedBranchId: vehicle.current_branch_id,
+  };
+}
+
+/**
+ * [AGREEMENT-ALGO-01] Real-time Model Slot Availability Algorithm
+ * Combines expected vehicle location, buffer days, insurance/maintenance checks,
+ * and unassigned booking demands (both overlapping and prior one-way outbound).
+ */
+export function calculateModelSlotAvailability(params: {
+  branchId: string;
+  modelId: string;
+  pickupAt: string;
+  returnAt: string;
+  requestedQuantity: number;
+  bufferDays?: number;
+  vehicles: any[];
+  intervals: ScheduleInterval[];
+  unassignedDemands: UnassignedBookingDemand[];
+}): {
+  available: boolean;
+  remainingSlots: number;
+  physicalSupply: number;
+  unassignedDemand: number;
+  candidateVehicleIds: string[];
+} {
+  const bufferDays = params.bufferDays ?? 1;
+  const pickupMs = new Date(params.pickupAt).getTime();
+  const returnMs = new Date(params.returnAt).getTime();
+  const bufferMs = Math.max(0, bufferDays) * DAY_MS;
+
+  const modelVehicles = params.vehicles.filter((v) => v.model_id === params.modelId);
+  const candidateVehicleIds: string[] = [];
+
+  for (const v of modelVehicles) {
+    const check = computeExpectedVehicleBranch(
+      v,
+      params.intervals,
+      params.pickupAt,
+      params.returnAt,
+      bufferDays,
+    );
+    if (check.availableForWindow && check.expectedBranchId === params.branchId) {
+      candidateVehicleIds.push(v.vehicle_id);
+    }
+  }
+
+  const physicalSupply = candidateVehicleIds.length;
+
+  let unassignedDemand = 0;
+  for (const d of params.unassignedDemands) {
+    if (d.model_id !== params.modelId || d.pickup_branch_id !== params.branchId) {
+      continue;
+    }
+
+    const dBufferMs = Math.max(0, d.buffer_days ?? bufferDays) * DAY_MS;
+    const dStartMs = new Date(d.expected_pickup_at).getTime();
+    const dEndMs = new Date(d.expected_return_at).getTime();
+
+    const overlapsWithBuffer =
+      dStartMs - dBufferMs < returnMs && dEndMs + dBufferMs > pickupMs;
+
+    const isPriorOneWayOutbound =
+      d.return_branch_id !== params.branchId && dStartMs <= pickupMs;
+
+    if (overlapsWithBuffer || isPriorOneWayOutbound) {
+      unassignedDemand += 1;
+    }
+  }
+
+  const remainingSlots = Math.max(0, physicalSupply - unassignedDemand);
+  return {
+    available: remainingSlots >= params.requestedQuantity,
+    remainingSlots,
+    physicalSupply,
+    unassignedDemand,
+    candidateVehicleIds,
+  };
+}
+
+/**
+ * Validates customer legal profile, unpaid debts, age >= 18, license expiry > returnAt,
+ * and 2025 Driver License Class A1/A displacement rules (Section 7.3).
+ */
+export function validateCustomerLegalAndLicenseEligibility(params: {
+  customer: any;
+  unpaidDebts: any[];
+  models: { model_name?: string; displacement?: number | null; vehicle_type?: VehicleType | string }[];
+  pickupAt: string;
+  returnAt: string;
+}): { eligible: boolean; reason?: string } {
+  const { customer, unpaidDebts, models, pickupAt, returnAt } = params;
+
+  if (!customer) {
+    return { eligible: false, reason: 'Customer profile not found' };
+  }
+
+  if (customer.is_restricted) {
+    return {
+      eligible: false,
+      reason: 'Customer account is restricted due to previous violations or overdue debts',
+    };
+  }
+
+  if (unpaidDebts && unpaidDebts.length > 0) {
+    return {
+      eligible: false,
+      reason: 'Customer has unresolved receivable debts that must be settled before booking',
+    };
+  }
+
+  // Age >= 18 at pickup date
+  if (customer.date_of_birth) {
+    const dob = new Date(customer.date_of_birth);
+    const pickupDate = new Date(pickupAt);
+    let age = pickupDate.getUTCFullYear() - dob.getUTCFullYear();
+    const m = pickupDate.getUTCMonth() - dob.getUTCMonth();
+    if (m < 0 || (m === 0 && pickupDate.getUTCDate() < dob.getUTCDate())) {
+      age -= 1;
+    }
+    if (age < 18) {
+      return { eligible: false, reason: 'Customer must be at least 18 years old to rent a vehicle' };
+    }
+  }
+
+  // Driver license expiry > expected return date
+  if (customer.license_expiry_date) {
+    const licenseExpiryMs = new Date(`${customer.license_expiry_date.slice(0, 10)}T23:59:59Z`).getTime();
+    const returnMs = new Date(returnAt).getTime();
+    if (licenseExpiryMs <= returnMs) {
+      return {
+        eligible: false,
+        reason: 'Driver license expires before the expected rental return date',
+      };
+    }
+  }
+
+  // 2025 Driver License Class vs Displacement check
+  const licenseClass = (customer.license_class || 'A1').toUpperCase();
+  const issueDateStr = customer.license_issue_date
+    ? String(customer.license_issue_date).slice(0, 10)
+    : null;
+  const issuedBefore2025 = issueDateStr ? issueDateStr < '2025-01-01' : false;
+
+  for (const model of models) {
+    const displacement = model.displacement ?? 110;
+    const isElectric = model.vehicle_type === 'ELECTRIC';
+
+    if (isElectric || displacement <= 50) {
+      continue;
+    }
+
+    if (licenseClass === 'A1') {
+      if (issuedBefore2025) {
+        if (displacement >= 175) {
+          return {
+            eligible: false,
+            reason: `Driver license class A1 (issued before 2025-01-01) only permits vehicles under 175cc (requested ${model.model_name || 'model'}: ${displacement}cc)`,
+          };
+        }
+      } else {
+        if (displacement > 125) {
+          return {
+            eligible: false,
+            reason: `Driver license class A1 (issued from 2025-01-01) only permits vehicles up to 125cc (requested ${model.model_name || 'model'}: ${displacement}cc)`,
+          };
+        }
+      }
+    }
+  }
+
+  return { eligible: true };
+}
+
+/**
+ * Computes discount for a single promotion if applicable, or returns null if ineligible.
+ */
+export function evaluateSinglePromotion(params: {
+  promo: any;
+  totalRentalAmount: number;
+  rentalDays: number;
+  branchId: string;
+  modelIds: string[];
+  nowIso?: string;
+  ignoreDateRange?: boolean;
+}): { promotion_id: string; code: string; discount_amount: number; final_amount: number } | null {
+  const { promo, totalRentalAmount, rentalDays, branchId, modelIds, ignoreDateRange } = params;
+  if (!promo || promo.status !== 'ACTIVE') {
+    return null;
+  }
+
+  if (!ignoreDateRange) {
+    const nowDate = (params.nowIso ? new Date(params.nowIso) : new Date()).toISOString().slice(0, 10);
+    const startDate = String(promo.start_date).slice(0, 10);
+    const endDate = String(promo.end_date).slice(0, 10);
+    if (nowDate < startDate || nowDate > endDate) {
+      return null;
+    }
+  }
+
+  if (promo.usage_limit != null && Number(promo.used_count || 0) >= Number(promo.usage_limit)) {
+    return null;
+  }
+
+  if (promo.min_rental_amount != null && totalRentalAmount < Number(promo.min_rental_amount)) {
+    return null;
+  }
+
+  if (promo.min_rental_days != null && rentalDays < Number(promo.min_rental_days)) {
+    return null;
+  }
+
+  if (
+    Array.isArray(promo.applicable_branch_ids) &&
+    promo.applicable_branch_ids.length > 0 &&
+    !promo.applicable_branch_ids.includes(branchId)
+  ) {
+    return null;
+  }
+
+  if (
+    Array.isArray(promo.applicable_model_ids) &&
+    promo.applicable_model_ids.length > 0 &&
+    !modelIds.every((id) => promo.applicable_model_ids.includes(id))
+  ) {
+    return null;
+  }
+
+  let discount = 0;
+  const val = Number(promo.discount_value || 0);
+  if (promo.discount_type === 'PERCENTAGE') {
+    discount = (totalRentalAmount * val) / 100;
+    if (promo.max_discount_amount != null) {
+      discount = Math.min(discount, Number(promo.max_discount_amount));
+    }
+  } else {
+    discount = Math.min(val, totalRentalAmount);
+  }
+
+  discount = Math.round(Math.max(0, Math.min(discount, totalRentalAmount)));
+  return {
+    promotion_id: promo.promotion_id,
+    code: promo.code,
+    discount_amount: discount,
+    final_amount: totalRentalAmount - discount,
+  };
+}
+
+/**
+ * [FR-28] Evaluates either a requested promotion code or auto-selects the valid active
+ * promotion campaign yielding the highest discount amount.
+ */
+export function selectBestPromotion(params: {
+  promotions: any[];
+  totalRentalAmount: number;
+  rentalDays: number;
+  branchId: string;
+  modelIds: string[];
+  requestedCode?: string;
+  nowIso?: string;
+}): {
+  promotion_id: string | null;
+  code: string | null;
+  discount_amount: number;
+  final_amount: number;
+} {
+  const { promotions, totalRentalAmount, rentalDays, branchId, modelIds, requestedCode, nowIso } =
+    params;
+
+  if (requestedCode) {
+    const target = promotions.find(
+      (p) => String(p.code).toUpperCase() === requestedCode.trim().toUpperCase(),
+    );
+    const evaluated = target
+      ? evaluateSinglePromotion({
+          promo: target,
+          totalRentalAmount,
+          rentalDays,
+          branchId,
+          modelIds,
+          nowIso,
+        })
+      : null;
+
+    if (!evaluated) {
+      throw new Error(`Promotion code '${requestedCode}' is invalid or not applicable`);
+    }
+    return evaluated;
+  }
+
+  let best: {
+    promotion_id: string | null;
+    code: string | null;
+    discount_amount: number;
+    final_amount: number;
+  } = {
+    promotion_id: null,
+    code: null,
+    discount_amount: 0,
+    final_amount: totalRentalAmount,
+  };
+
+  for (const promo of promotions || []) {
+    const res = evaluateSinglePromotion({
+      promo,
+      totalRentalAmount,
+      rentalDays,
+      branchId,
+      modelIds,
+      nowIso,
+    });
+    if (res && res.discount_amount > best.discount_amount) {
+      best = res;
+    }
+  }
+
+  return best;
+}
+
+/**
+ * [FR-08 / Section 6.6] Computes deposit and remaining balance when modifying a booking:
+ * - If net rental increases: require additional deposit difference.
+ * - If net rental decreases or stays equal: retain already-paid deposit to deduct at Check-out.
+ */
+export function computeModificationDeposit(params: {
+  oldNetAmount: number;
+  newNetAmount: number;
+  paidDeposit: number;
+  depositRate?: number;
+}): {
+  deposit_amount: number;
+  additional_deposit_required: number;
+  remaining_amount: number;
+} {
+  const rate = params.depositRate ?? 0.3;
+  const standardNewDeposit = Math.round(params.newNetAmount * rate);
+
+  if (params.newNetAmount > params.oldNetAmount) {
+    const additional = Math.max(0, standardNewDeposit - params.paidDeposit);
+    const depositAmount = Math.max(params.paidDeposit, standardNewDeposit);
+    return {
+      deposit_amount: depositAmount,
+      additional_deposit_required: additional,
+      remaining_amount: Math.max(0, params.newNetAmount - depositAmount),
+    };
+  }
+
+  const retainedDeposit = params.paidDeposit > 0 ? params.paidDeposit : standardNewDeposit;
+  return {
+    deposit_amount: retainedDeposit,
+    additional_deposit_required: 0,
+    remaining_amount: Math.max(0, params.newNetAmount - retainedDeposit),
+  };
+}
