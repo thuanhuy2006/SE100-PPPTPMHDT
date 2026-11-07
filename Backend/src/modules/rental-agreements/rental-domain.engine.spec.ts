@@ -1,0 +1,219 @@
+import { describe, it } from 'node:test';
+import * as assert from 'node:assert/strict';
+import {
+  calculateModelSlotAvailability,
+  validateCustomerLegalAndLicenseEligibility,
+  selectBestPromotion,
+  computeModificationDeposit,
+} from './rental-domain.engine';
+
+describe('rental-domain.engine', () => {
+  it('computes expected vehicle branch from prior one-way rental and enforces buffer days', () => {
+    const vehicles = [
+      {
+        vehicle_id: 'v1',
+        model_id: 'm1',
+        current_branch_id: 'bA',
+        status: 'AVAILABLE',
+        odometer: 1000,
+        last_maintenance_odo: 0,
+        maintenance_interval_km: 5000,
+        insurance_expiry_date: '2027-12-31',
+      },
+      {
+        vehicle_id: 'v2',
+        model_id: 'm1',
+        current_branch_id: 'bB',
+        status: 'RENTED',
+        odometer: 1200,
+        last_maintenance_odo: 0,
+        maintenance_interval_km: 5000,
+        insurance_expiry_date: '2027-12-31',
+      },
+    ];
+    // v2 is currently at bB but has a schedule returning to bA on Nov 3 (with 1 buffer day -> ready Nov 5)
+    const intervals = [
+      {
+        vehicle_id: 'v2',
+        start_at: '2026-11-01T08:00:00Z',
+        end_at: '2026-11-03T18:00:00Z',
+        from_branch_id: 'bB',
+        to_branch_id: 'bA',
+        source: 'AGREEMENT' as const,
+      },
+    ];
+    const resReady = calculateModelSlotAvailability({
+      branchId: 'bA',
+      modelId: 'm1',
+      pickupAt: '2026-11-05T08:00:00Z',
+      returnAt: '2026-11-07T18:00:00Z',
+      requestedQuantity: 2,
+      bufferDays: 1,
+      vehicles,
+      intervals,
+      unassignedDemands: [],
+    });
+    assert.equal(resReady.physicalSupply, 2);
+    assert.equal(resReady.remainingSlots, 2);
+    assert.equal(resReady.available, true);
+
+    // Querying Nov 4 (violates 1-day buffer after Nov 3 18:00Z for v2) -> only v1 is ready
+    const resBufferBlocked = calculateModelSlotAvailability({
+      branchId: 'bA',
+      modelId: 'm1',
+      pickupAt: '2026-11-04T08:00:00Z',
+      returnAt: '2026-11-06T18:00:00Z',
+      requestedQuantity: 2,
+      bufferDays: 1,
+      vehicles,
+      intervals,
+      unassignedDemands: [],
+    });
+    assert.equal(resBufferBlocked.remainingSlots, 1);
+    assert.equal(resBufferBlocked.available, false);
+  });
+
+  it('deducts prior one-way unassigned booking from source branch but not round-trip unassigned booking after buffer', () => {
+    const vehicles = [
+      {
+        vehicle_id: 'v1',
+        model_id: 'm1',
+        current_branch_id: 'bA',
+        status: 'AVAILABLE',
+        odometer: 500,
+        last_maintenance_odo: 0,
+        maintenance_interval_km: 5000,
+        insurance_expiry_date: '2027-12-31',
+      },
+      {
+        vehicle_id: 'v2',
+        model_id: 'm1',
+        current_branch_id: 'bA',
+        status: 'AVAILABLE',
+        odometer: 500,
+        last_maintenance_odo: 0,
+        maintenance_interval_km: 5000,
+        insurance_expiry_date: '2027-12-31',
+      },
+    ];
+    const unassignedDemands = [
+      // One-way unassigned booking leaving bA -> bB on Nov 1..Nov 2 (drains 1 vehicle from bA!)
+      {
+        agreement_id: 'ag-oneway',
+        model_id: 'm1',
+        pickup_branch_id: 'bA',
+        return_branch_id: 'bB',
+        expected_pickup_at: '2026-11-01T08:00:00Z',
+        expected_return_at: '2026-11-02T18:00:00Z',
+        buffer_days: 1,
+      },
+      // Round-trip unassigned booking bA -> bA on Nov 1..Nov 2 (returns to bA, ready after 1 buffer day)
+      {
+        agreement_id: 'ag-round',
+        model_id: 'm1',
+        pickup_branch_id: 'bA',
+        return_branch_id: 'bA',
+        expected_pickup_at: '2026-11-01T08:00:00Z',
+        expected_return_at: '2026-11-02T18:00:00Z',
+        buffer_days: 1,
+      },
+    ];
+    const res = calculateModelSlotAvailability({
+      branchId: 'bA',
+      modelId: 'm1',
+      pickupAt: '2026-11-05T08:00:00Z',
+      returnAt: '2026-11-06T18:00:00Z',
+      requestedQuantity: 2,
+      bufferDays: 1,
+      vehicles,
+      intervals: [],
+      unassignedDemands,
+    });
+    assert.equal(res.physicalSupply, 2);
+    assert.equal(res.unassignedDemand, 1);
+    assert.equal(res.remainingSlots, 1);
+  });
+
+  it('enforces 2025 driver license A1 displacement rules (2024-12-31 allows 155cc, 2025-01-01 blocks 155cc)', () => {
+    const model155 = [{ model_name: 'Exciter 155', displacement: 155, vehicle_type: 'MANUAL_CLUTCH' }];
+    const pre2025 = validateCustomerLegalAndLicenseEligibility({
+      customer: {
+        is_restricted: false,
+        date_of_birth: '2000-01-01',
+        license_number: '790123',
+        license_class: 'A1',
+        license_issue_date: '2024-12-31',
+        license_expiry_date: '2030-01-01',
+      },
+      unpaidDebts: [],
+      models: model155,
+      pickupAt: '2026-11-10T08:00:00Z',
+      returnAt: '2026-11-12T18:00:00Z',
+    });
+    assert.equal(pre2025.eligible, true);
+
+    const post2025 = validateCustomerLegalAndLicenseEligibility({
+      customer: {
+        is_restricted: false,
+        date_of_birth: '2000-01-01',
+        license_number: '790124',
+        license_class: 'A1',
+        license_issue_date: '2025-01-01',
+        license_expiry_date: '2030-01-01',
+      },
+      unpaidDebts: [],
+      models: model155,
+      pickupAt: '2026-11-10T08:00:00Z',
+      returnAt: '2026-11-12T18:00:00Z',
+    });
+    assert.equal(post2025.eligible, false);
+    assert.match(post2025.reason || '', /125/);
+  });
+
+  it('auto-selects highest discount promotion and retains deposit when modification price decreases', () => {
+    const best = selectBestPromotion({
+      promotions: [
+        {
+          promotion_id: 'p1',
+          code: 'FIXED50K',
+          discount_type: 'FIXED_AMOUNT',
+          discount_value: 50000,
+          min_rental_amount: 200000,
+          status: 'ACTIVE',
+          start_date: '2026-11-01',
+          end_date: '2026-11-30',
+          used_count: 0,
+        },
+        {
+          promotion_id: 'p2',
+          code: 'PERC20',
+          discount_type: 'PERCENTAGE',
+          discount_value: 20,
+          max_discount_amount: 120000,
+          min_rental_amount: 200000,
+          status: 'ACTIVE',
+          start_date: '2026-11-01',
+          end_date: '2026-11-30',
+          used_count: 0,
+        },
+      ],
+      totalRentalAmount: 500000,
+      rentalDays: 2,
+      branchId: 'bA',
+      modelIds: ['m1'],
+      nowIso: '2026-11-07T00:00:00Z',
+    });
+    assert.equal(best.promotion_id, 'p2');
+    assert.equal(best.discount_amount, 100000);
+
+    const modDecrease = computeModificationDeposit({
+      oldNetAmount: 500000,
+      newNetAmount: 400000,
+      paidDeposit: 150000,
+      depositRate: 0.3,
+    });
+    assert.equal(modDecrease.deposit_amount, 150000);
+    assert.equal(modDecrease.additional_deposit_required, 0);
+    assert.equal(modDecrease.remaining_amount, 250000);
+  });
+});
