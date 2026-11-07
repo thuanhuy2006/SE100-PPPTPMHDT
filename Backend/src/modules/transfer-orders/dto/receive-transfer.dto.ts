@@ -1,5 +1,15 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsNotEmpty, IsUUID, IsArray, ValidateNested, IsInt, Min } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  IsNotEmpty,
+  IsUUID,
+  IsArray,
+  ValidateNested,
+  IsInt,
+  Min,
+  IsOptional,
+  IsBoolean,
+  IsString,
+} from 'class-validator';
 import { Type } from 'class-transformer';
 
 export class ReceiveItemDto {
@@ -13,10 +23,20 @@ export class ReceiveItemDto {
   @IsInt()
   @Min(0)
   odometer_at_receipt: number;
+
+  @ApiPropertyOptional({ description: 'Đánh dấu xe bị hư hỏng trong quá trình vận chuyển để chuyển sang MAINTENANCE' })
+  @IsOptional()
+  @IsBoolean()
+  is_damaged?: boolean;
+
+  @ApiPropertyOptional({ description: 'Ghi chú tình trạng khi tiếp nhận tại trạm đích' })
+  @IsOptional()
+  @IsString()
+  condition_note?: string;
 }
 
 export class ReceiveTransferOrderDto {
-  @ApiProperty({ description: 'Danh sách ghi nhận ODO từng xe lúc trạm đích tiếp nhận', type: [ReceiveItemDto] })
+  @ApiProperty({ description: 'Danh sách ghi nhận ODO và hiện trạng từng xe lúc trạm đích tiếp nhận', type: [ReceiveItemDto] })
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => ReceiveItemDto)
