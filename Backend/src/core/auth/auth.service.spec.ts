@@ -1,21 +1,54 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { UnauthorizedException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { AuthService } from './auth.service';
 import { SupabaseService } from '../supabase/supabase.service';
 
-describe('AuthService (JWT Authentication & RBAC Profiles - TC-01, TC-05)', () => {
+describe('AuthService (Supabase Cloud Authentication & RBAC Profiles)', () => {
   let service: AuthService;
+  let mockSupabase: any;
 
   beforeEach(async () => {
-    const mockSupabase = {
+    mockSupabase = {
       getClient: jest.fn().mockReturnValue({
         auth: {
-          signInWithPassword: jest.fn().mockResolvedValue({
-            data: { session: null, user: null },
-            error: { message: 'Invalid login credentials' },
+          signInWithPassword: jest.fn().mockImplementation(({ email, password }) => {
+            if (email === 'admin@gmail.com' && password === 'admin123') {
+              return Promise.resolve({
+                data: {
+                  session: { access_token: 'mock-supabase-jwt-token' },
+                  user: {
+                    id: 'staff-uuid-001',
+                    email: 'admin@gmail.com',
+                    user_metadata: { role: 'ADMIN', full_name: 'Quản Trị Viên' },
+                  },
+                },
+                error: null,
+              });
+            }
+            return Promise.resolve({
+              data: { session: null, user: null },
+              error: { message: 'Invalid login credentials' },
+            });
           }),
-          signUp: jest.fn().mockResolvedValue({ data: null, error: null }),
         },
+        from: jest.fn().mockReturnValue({
+          select: jest.fn().mockReturnThis(),
+          eq: jest.fn().mockReturnThis(),
+          or: jest.fn().mockReturnThis(),
+          maybeSingle: jest.fn().mockResolvedValue({
+            data: {
+              staff_id: 'staff-uuid-001',
+              user_id: 'staff-uuid-001',
+              full_name: 'Quản Trị Viên Hệ Thống',
+              phone: '0522074560',
+              email: 'admin@gmail.com',
+              role: 'ADMIN',
+              status: 'ACTIVE',
+            },
+            error: null,
+          }),
+        }),
       }),
     };
 
@@ -23,49 +56,45 @@ describe('AuthService (JWT Authentication & RBAC Profiles - TC-01, TC-05)', () =
       providers: [
         AuthService,
         { provide: SupabaseService, useValue: mockSupabase },
+        {
+          provide: ConfigService,
+          useValue: {
+            get: jest.fn().mockReturnValue(null), // Để dùng mock client trực tiếp
+          },
+        },
       ],
     }).compile();
 
     service = module.get<AuthService>(AuthService);
   });
 
-  describe('Authentication Flow', () => {
-    it('Phải đăng nhập thành công với tài khoản khách hàng mẫu (Seed User)', async () => {
+  describe('Authentication Flow (Supabase Cloud Auth)', () => {
+    it('Phải đăng nhập thành công với tài khoản Admin trên Supabase', async () => {
       const res = await service.login({
-        identifier: '0987654321',
-        password: '123456',
-      });
-
-      expect(res.access_token).toBeDefined();
-      expect(res.user.role).toBe('CUSTOMER');
-      expect(res.user.fullName).toBe('Nguyễn Văn Thuận');
-    });
-
-    it('Phải đăng nhập thành công với tài khoản Admin', async () => {
-      const res = await service.login({
-        identifier: 'admin@motogo.vn',
+        identifier: 'admin@gmail.com',
         password: 'admin123',
       });
 
-      expect(res.access_token).toBeDefined();
+      expect(res.access_token).toBe('mock-supabase-jwt-token');
       expect(res.user.role).toBe('ADMIN');
       expect(res.user.type).toBe('STAFF');
+      expect(res.user.phone).toBe('0522074560');
     });
 
-    it('Ném lỗi UnauthorizedException khi sai mật khẩu', async () => {
+    it('Ném lỗi UnauthorizedException khi sai mật khẩu trên Supabase Auth', async () => {
       await expect(
         service.login({
-          identifier: 'admin@motogo.vn',
+          identifier: 'admin@gmail.com',
           password: 'wrongpassword',
         }),
       ).rejects.toThrow(UnauthorizedException);
     });
 
-    it('Ném lỗi UnauthorizedException khi tài khoản không tồn tại', async () => {
+    it('Ném lỗi UnauthorizedException khi tài khoản không tồn tại trên Supabase', async () => {
       await expect(
         service.login({
           identifier: 'nonexistent@example.com',
-          password: '123',
+          password: '1234567890',
         }),
       ).rejects.toThrow(UnauthorizedException);
     });

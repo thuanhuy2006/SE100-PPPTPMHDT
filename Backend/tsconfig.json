@@ -17,9 +17,10 @@
     "strictBindCallApply": false,
     "forceConsistentCasingInFileNames": false,
     "noFallthroughCasesInSwitch": false,
+    "rootDir": "./src",
     "paths": {
-      "@shared/types": ["../Shared/types/src/index.ts"],
-      "@shared/types/*": ["../Shared/types/src/*"]
+      "@shared/types": ["../Shared/types/dist"],
+      "@shared/types/*": ["../Shared/types/dist/*"]
     }
   }
 }

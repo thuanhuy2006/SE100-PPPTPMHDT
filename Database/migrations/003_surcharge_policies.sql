@@ -34,12 +34,3 @@ ALTER TABLE "surcharge_policies" ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "Public read active surcharge policies" ON "surcharge_policies"
     FOR SELECT USING ("is_active" = true);
 
--- Seed initial standard policies (National baseline)
-INSERT INTO "surcharge_policies" ("policy_code", "policy_name", "charge_type", "amount", "description")
-VALUES
-    ('HELMET_LOST', 'Bồi thường mất mũ bảo hiểm tiêu chuẩn', 'FIXED_AMOUNT', 150000, 'Đơn giá niêm yết khi khách làm mất hoặc hư hỏng nặng mũ bảo hiểm'),
-    ('RAINCOAT_LOST', 'Bồi thường mất áo mưa', 'FIXED_AMOUNT', 50000, 'Đơn giá niêm yết khi khách làm mất hoặc làm rách áo mưa trạm cấp'),
-    ('PHONE_HOLDER_LOST', 'Bồi thường mất giá đỡ điện thoại xe máy', 'FIXED_AMOUNT', 80000, 'Đơn giá niêm yết khi làm mất hoặc gãy giá đỡ điện thoại gắn xe'),
-    ('HEAVY_DIRT_CLEANING', 'Phụ phí vệ sinh xe bùn đất đặc biệt', 'FIXED_AMOUNT', 30000, 'Áp dụng cho xe đi cung đường đất đỏ / offroad bị bám bùn đất dày cần vệ sinh kỹ thuật')
-ON CONFLICT ("policy_code") DO NOTHING;
-
