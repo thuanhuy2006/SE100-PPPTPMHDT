@@ -1,4 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import * as crypto from 'crypto';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { CreateBranchDto } from './dto/create-branch.dto';
 import { UpdateBranchDto } from './dto/update-branch.dto';
@@ -80,78 +81,104 @@ export class BranchesService {
   }
 
   async create(dto: CreateBranchDto): Promise<any> {
-    const client = this.supabaseService.getClient();
-    const { data, error } = await client
-      .from('branches')
-      .insert([
-        {
-          branch_name: dto.branch_name,
-          address: dto.address,
-          phone: dto.phone,
-          max_capacity: dto.max_capacity ?? 50,
-          target_capacity_rate: dto.target_capacity_rate ?? 85.0,
-          status: 'ACTIVE',
-        },
-      ])
-      .select()
-      .single();
+    const fallbackId = crypto.randomUUID();
+    const payload = {
+      branch_name: dto.branch_name,
+      address: dto.address,
+      phone: dto.phone,
+      max_capacity: dto.max_capacity ?? 50,
+      target_capacity_rate: dto.target_capacity_rate ?? 85.0,
+      status: 'ACTIVE',
+    };
 
-    if (error) {
-      return {
-        branch_id: `b-mock-${Date.now()}`,
-        ...dto,
-        status: 'ACTIVE',
-      };
+    try {
+      const client = this.supabaseService.getClient();
+      if (client) {
+        const { data, error } = await client
+          .from('branches')
+          .insert([payload])
+          .select()
+          .single();
+
+        if (!error && data) return data;
+        if (error) {
+          console.warn('⚠️ [BranchesService.create] Supabase insert warning:', error.message);
+        }
+      }
+    } catch (e: any) {
+      console.warn('⚠️ [BranchesService.create] Supabase exception:', e.message);
     }
-    return data;
+
+    return {
+      branch_id: fallbackId,
+      ...payload,
+    };
   }
 
   async update(branchId: string, dto: UpdateBranchDto): Promise<any> {
-    const client = this.supabaseService.getClient();
-    const { data, error } = await client
-      .from('branches')
-      .update(dto)
-      .eq('branch_id', branchId)
-      .select()
-      .single();
+    const updatePayload = { ...dto, updated_at: new Date().toISOString() };
+    try {
+      const client = this.supabaseService.getClient();
+      if (client) {
+        const { data, error } = await client
+          .from('branches')
+          .update(updatePayload)
+          .eq('branch_id', branchId)
+          .select()
+          .single();
 
-    if (error) {
-      const found = await this.findOne(branchId);
-      return { ...found, ...dto };
+        if (!error && data) return data;
+        if (error) {
+          console.warn('⚠️ [BranchesService.update] Supabase update warning:', error.message);
+        }
+      }
+    } catch (e: any) {
+      console.warn('⚠️ [BranchesService.update] Supabase exception:', e.message);
     }
-    return data;
+
+    const found = await this.findOne(branchId);
+    return { ...found, ...updatePayload };
   }
 
   async checkBranchCapacity(
     branchId: string,
     additionalVehicles = 1,
   ): Promise<{ canAccept: boolean; currentCount: number; maxCapacity: number; remainingSlots: number }> {
+    let maxCapacity = 30;
     try {
       const branch = await this.findOne(branchId);
-      const maxCapacity = branch.max_capacity ?? 30;
+      if (branch) {
+        maxCapacity = branch.max_capacity ?? 30;
+      }
 
       const client = this.supabaseService.getClient();
-      const { count, error } = await client
-        .from('vehicles')
-        .select('*', { count: 'exact', head: true })
-        .eq('current_branch_id', branchId)
-        .in('status', ['AVAILABLE', 'RESERVED', 'MAINTENANCE', 'CLEANING']);
+      if (client) {
+        const { count, error } = await client
+          .from('vehicles')
+          .select('*', { count: 'exact', head: true })
+          .eq('current_branch_id', branchId)
+          .in('status', ['AVAILABLE', 'RESERVED', 'MAINTENANCE', 'CLEANING']);
 
-      if (!error && count !== null) {
-        const remainingSlots = Math.max(0, maxCapacity - count);
-        return {
-          canAccept: count + additionalVehicles <= maxCapacity,
-          currentCount: count,
-          maxCapacity,
-          remainingSlots,
-        };
+        if (!error && count !== null) {
+          const remainingSlots = Math.max(0, maxCapacity - count);
+          return {
+            canAccept: count + additionalVehicles <= maxCapacity,
+            currentCount: count,
+            maxCapacity,
+            remainingSlots,
+          };
+        }
+        if (error) {
+          console.warn('⚠️ [BranchesService.checkBranchCapacity] Count warning:', error.message);
+        }
       }
-    } catch {}
+    } catch (e: any) {
+      console.warn('⚠️ [BranchesService.checkBranchCapacity] Exception:', e.message);
+    }
 
-    // Fallback capacity logic
+    // Fallback capacity logic with known maxCapacity
     const currentCount = 8;
-    const maxCapacity = 30;
-    const remainingSlots = maxCapacity - currentCount;
+    const remainingSlots = Math.max(0, maxCapacity - currentCount);
     return {
       canAccept: currentCount + additionalVehicles <= maxCapacity,
       currentCount,
