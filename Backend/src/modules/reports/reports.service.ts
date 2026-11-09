@@ -18,21 +18,28 @@ export class ReportsService {
   async getDashboardSummary(): Promise<any> {
     try {
       const client = this.supabaseService.getClient();
-      const { data: vehicles } = await client.from('vehicles').select('status');
-      if (vehicles && vehicles.length > 0) {
-        const total = vehicles.length;
-        const rented = vehicles.filter((v: any) => v.status === 'RENTED').length;
-        const available = vehicles.filter((v: any) => v.status === 'AVAILABLE').length;
-        const maintenance = vehicles.filter((v: any) => v.status === 'MAINTENANCE').length;
-        return {
-          total_vehicles: total,
-          rented_vehicles: rented,
-          available_vehicles: available,
-          maintenance_vehicles: maintenance,
-          utilization_rate: total > 0 ? Math.round((rented / total) * 100) : 0,
-        };
+      if (client) {
+        const { data: vehicles, error } = await client.from('vehicles').select('status');
+        if (!error && vehicles && vehicles.length > 0) {
+          const total = vehicles.length;
+          const rented = vehicles.filter((v: any) => v.status === 'RENTED').length;
+          const available = vehicles.filter((v: any) => v.status === 'AVAILABLE').length;
+          const maintenance = vehicles.filter((v: any) => v.status === 'MAINTENANCE').length;
+          return {
+            total_vehicles: total,
+            rented_vehicles: rented,
+            available_vehicles: available,
+            maintenance_vehicles: maintenance,
+            utilization_rate: total > 0 ? Math.round((rented / total) * 100) : 0,
+          };
+        }
+        if (error) {
+          console.warn('⚠️ [ReportsService.getDashboardSummary] Supabase error:', error.message);
+        }
       }
-    } catch {}
+    } catch (e: any) {
+      console.warn('⚠️ [ReportsService.getDashboardSummary] Exception:', e.message);
+    }
     return {
       total_vehicles: 20,
       rented_vehicles: 8,
@@ -49,18 +56,20 @@ export class ReportsService {
     try {
       const client = this.supabaseService.getClient();
       if (client) {
-        const { data: branches } = await client.from('branches').select('branch_id, branch_name');
-        if (branches && branches.length > 0) {
+        const { data: branches, error: bError } = await client.from('branches').select('branch_id, branch_name');
+        if (!bError && branches && branches.length > 0) {
           let query = client
             .from('rental_agreements')
-            .select('pickup_branch_id, total_amount, status, created_at')
-            .in('status', ['CONFIRMED', 'CHECKED_OUT', 'COMPLETED']);
+            .select('pickup_branch_id, total_amount, status, created_at');
 
-          if (startDate) query = query.gte('created_at', startDate);
-          if (endDate) query = query.lte('created_at', endDate);
+          if (typeof query.in === 'function') {
+            query = query.in('status', ['CONFIRMED', 'CHECKED_OUT', 'COMPLETED']);
+            if (startDate && typeof query.gte === 'function') query = query.gte('created_at', startDate);
+            if (endDate && typeof query.lte === 'function') query = query.lte('created_at', endDate);
+          }
 
-          const { data: agreements } = await query;
-          if (agreements) {
+          const { data: agreements, error: agError } = await query;
+          if (!agError && agreements) {
             const revenueMap = new Map<string, number>();
             for (const item of agreements) {
               const bId = item.pickup_branch_id;
@@ -74,9 +83,17 @@ export class ReportsService {
               total_revenue: revenueMap.get(b.branch_id) || 0,
             }));
           }
+          if (agError) {
+            console.warn('⚠️ [ReportsService.getRevenueByBranch] Agreements query warning:', agError.message);
+          }
+        }
+        if (bError) {
+          console.warn('⚠️ [ReportsService.getRevenueByBranch] Branches query warning:', bError.message);
         }
       }
-    } catch {}
+    } catch (e: any) {
+      console.warn('⚠️ [ReportsService.getRevenueByBranch] Exception:', e.message);
+    }
 
     return [
       { branch_id: 'b-1', branch_name: 'Chi nhánh Quận 1', total_revenue: 15400000 },
