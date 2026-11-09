@@ -2,8 +2,11 @@ import { Injectable, NotFoundException, BadRequestException } from '@nestjs/comm
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { CheckoutAgreementDto } from './dto/checkout.dto';
 import { CheckinAgreementDto } from './dto/checkin.dto';
+import { CalculateSurchargeDto } from './dto/calculate-surcharge.dto';
 import { VehiclesService } from '../vehicles/vehicles.service';
 import { DebtsService } from '../debts/debts.service';
+import { SurchargePoliciesService } from '../surcharge-policies/surcharge-policies.service';
+import { SurchargeCalculationResult } from '@shared/types';
 
 /**
  * ============================================================================
@@ -19,6 +22,7 @@ export class OperationsService {
     private supabaseService: SupabaseService,
     private vehiclesService: VehiclesService,
     private debtsService: DebtsService,
+    private surchargePoliciesService: SurchargePoliciesService,
   ) {}
 
   /**
@@ -316,44 +320,102 @@ export class OperationsService {
   }
 
   /**
-   * [OPERATIONS-03] Calculate Check-in Surcharge (UTC-09 to UTC-12 Decision Table Rules 1-4)
+   * [OPERATIONS-03] Calculate Check-in Surcharge & Penalty Quotation
+   *
+   * Business Rules:
+   * 1. Late return fee (Option B - % of daily rent price):
+   *    - <= 2 hours: Free (grace period for bad weather/traffic)
+   *    - 2 to 6 hours: 50% of 1 day rent price (dailyPrice * 0.5)
+   *    - > 6 hours: Full extra day(s) charged (dailyPrice * ceil(hoursLate / 24))
+   * 2. New damage / accident: Mandatory approved Garage Repair Quote from workshop.
+   * 3. Missing accessories & dirty vehicle: Configured dynamically via SurchargePolicy table (Admin managed).
+   * 4. Motorbikes: NO fuel deduction penalty (customers self-refuel).
+   * 5. Strict adherence: NO counter discounts or manager exemptions.
    */
-  calculateCheckinSurcharge(params: {
-    hoursLate?: number;
-    missingFuelLiters?: number;
-    missingHelmets?: number;
-    missingRaincoats?: number;
-    hasNewDamage?: boolean;
-    garageRepairQuoteAmount?: number | null;
-    discountPercent?: number;
-    managerId?: string;
-    reason?: string;
-  }): { totalSurcharge: number; subtotal: number; discountAmount: number } {
-    if (
-      params.hasNewDamage &&
-      (params.garageRepairQuoteAmount === null || params.garageRepairQuoteAmount === undefined)
-    ) {
-      throw new BadRequestException('New damage requires an approved Garage Repair Quote');
-    }
+  async calculateCheckinSurcharge(
+    dto: CalculateSurchargeDto,
+    branchId?: string,
+  ): Promise<SurchargeCalculationResult> {
+    const dailyPrice = Math.max(0, Number(dto.dailyPrice) || 0);
+    const hoursLate = Math.max(0, Number(dto.hoursLate) || 0);
 
-    const lateFee = (params.hoursLate || 0) * 30000;
-    const fuelFee = (params.missingFuelLiters || 0) * 30000;
-    const accessoryFee =
-      (params.missingHelmets || 0) * 150000 + (params.missingRaincoats || 0) * 50000;
-    const damageFee = params.hasNewDamage ? params.garageRepairQuoteAmount || 0 : 0;
-
-    const subtotal = lateFee + fuelFee + accessoryFee + damageFee;
-
-    let discountAmount = 0;
-    if (params.discountPercent && params.discountPercent > 0) {
-      if (!params.managerId || !params.reason) {
-        throw new BadRequestException('Manager approval and reason are mandatory for discounts');
+    // 1. Mandatory garage repair quote verification when new damage is reported
+    if (dto.hasNewDamage) {
+      if (
+        dto.garageRepairQuoteAmount === undefined ||
+        dto.garageRepairQuoteAmount === null ||
+        Number(dto.garageRepairQuoteAmount) <= 0
+      ) {
+        throw new BadRequestException(
+          'New damage requires an approved Garage Repair Quote from repair workshop',
+        );
       }
-      discountAmount = Math.round((subtotal * params.discountPercent) / 100);
     }
 
-    const totalSurcharge = Math.max(0, subtotal - discountAmount);
-    return { totalSurcharge, subtotal, discountAmount };
+    // 2. Compute late return fee according to Option B
+    let lateFee = 0;
+    if (hoursLate > 2) {
+      if (hoursLate <= 6) {
+        lateFee = Math.round(dailyPrice * 0.5);
+      } else {
+        const extraDays = Math.ceil(hoursLate / 24);
+        lateFee = Math.round(dailyPrice * extraDays);
+      }
+    }
+
+    // 3. Load active surcharge policies for branch (or fallback to defaults)
+    let policyMap: Record<string, number> = {};
+    try {
+      if (this.surchargePoliciesService?.getActivePolicyMap) {
+        policyMap = await this.surchargePoliciesService.getActivePolicyMap(branchId);
+      }
+    } catch {
+      policyMap = {};
+    }
+
+    const helmetRate = policyMap['HELMET_LOST'] ?? 150000;
+    const raincoatRate = policyMap['RAINCOAT_LOST'] ?? 50000;
+    const phoneHolderRate = policyMap['PHONE_HOLDER_LOST'] ?? 100000;
+    const cleaningRate = policyMap['HEAVY_DIRT_CLEANING'] ?? 70000;
+
+    // 4. Missing accessories surcharge
+    const missingHelmets = Math.max(0, Number(dto.missingHelmets) || 0);
+    const missingRaincoats = Math.max(0, Number(dto.missingRaincoats) || 0);
+    const missingPhoneHolders = Math.max(0, Number(dto.missingPhoneHolders) || 0);
+
+    const helmetFee = missingHelmets * helmetRate;
+    const raincoatFee = missingRaincoats * raincoatRate;
+    const phoneHolderFee = missingPhoneHolders * phoneHolderRate;
+    const accessoryFee = helmetFee + raincoatFee + phoneHolderFee;
+
+    // 5. Deep cleaning fee for heavy mud/dirt
+    const cleaningFee = dto.isHeavyDirt ? cleaningRate : 0;
+
+    // 6. Damage compensation fee
+    const damageFee = dto.hasNewDamage ? Math.max(0, Number(dto.garageRepairQuoteAmount) || 0) : 0;
+
+    // Total surcharge
+    const totalSurcharge = lateFee + damageFee + accessoryFee + cleaningFee;
+
+    return {
+      lateFee,
+      damageFee,
+      accessoryFee,
+      cleaningFee,
+      totalSurcharge,
+      breakdown: {
+        lateHours: Math.round(hoursLate * 10) / 10,
+        lateFee,
+        damageFee,
+        missingHelmets,
+        helmetFee,
+        missingRaincoats,
+        raincoatFee,
+        missingPhoneHolders,
+        phoneHolderFee,
+        cleaningFee,
+      },
+    };
   }
 
   /**

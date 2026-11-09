@@ -20,6 +20,7 @@ import { PaymentsModule } from './modules/payments/payments.module';
 import { DebtsModule } from './modules/debts/debts.module';
 import { TransferOrdersModule } from './modules/transfer-orders/transfer-orders.module';
 import { ReportsModule } from './modules/reports/reports.module';
+import { SurchargePoliciesModule } from './modules/surcharge-policies/surcharge-policies.module';
 
 // Background Jobs
 import { SchedulerModule } from './jobs/scheduler/scheduler.module';
@@ -44,6 +45,7 @@ import { SchedulerModule } from './jobs/scheduler/scheduler.module';
     DebtsModule,
     TransferOrdersModule,
     ReportsModule,
+    SurchargePoliciesModule,
     SchedulerModule,
   ],
   controllers: [AppController],

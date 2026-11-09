@@ -3,6 +3,7 @@ import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { OperationsService } from './operations.service';
 import { CheckoutAgreementDto } from './dto/checkout.dto';
 import { CheckinAgreementDto } from './dto/checkin.dto';
+import { CalculateSurchargeDto } from './dto/calculate-surcharge.dto';
 import { JwtAuthGuard } from '../../core/auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../../core/auth/guards/roles.guard';
 import { Roles } from '../../core/auth/decorators/roles.decorator';
@@ -13,6 +14,12 @@ import { CurrentUser } from '../../core/auth/decorators/current-user.decorator';
 @UseGuards(JwtAuthGuard, RolesGuard)
 export class OperationsController {
   constructor(private readonly operationsService: OperationsService) {}
+
+  @Post('calculate-surcharge')
+  @ApiOperation({ summary: 'Báo giá phụ thu và phí phạt khi nhận lại xe' })
+  async calculateSurcharge(@Body() dto: CalculateSurchargeDto) {
+    return this.operationsService.calculateCheckinSurcharge(dto);
+  }
 
   @Post('checkout')
   @Roles('ADMIN', 'MANAGER', 'STAFF')

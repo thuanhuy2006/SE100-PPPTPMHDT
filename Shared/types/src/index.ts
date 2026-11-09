@@ -692,3 +692,62 @@ export interface RevenueByBranchResponse {
   branch_name: string;
   total_revenue: number;
 }
+
+// ----------------------------------------------------------------------------
+// SURCHARGE POLICIES & PENALTY CALCULATION
+// ----------------------------------------------------------------------------
+export interface SurchargePolicy {
+  policy_id: string;
+  policy_code: string;
+  policy_name: string;
+  charge_type: 'FIXED_AMOUNT' | 'PERCENT_DAILY_PRICE';
+  amount: number;
+  branch_id?: string | null;
+  is_active: boolean;
+  description?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateSurchargePolicyDto {
+  policy_code: string;
+  policy_name: string;
+  charge_type?: 'FIXED_AMOUNT' | 'PERCENT_DAILY_PRICE';
+  amount: number;
+  branch_id?: string | null;
+  is_active?: boolean;
+  description?: string;
+}
+
+export interface UpdateSurchargePolicyDto extends Partial<CreateSurchargePolicyDto> {}
+
+export interface CalculateSurchargeDto {
+  dailyPrice: number;
+  hoursLate?: number;
+  hasNewDamage?: boolean;
+  garageRepairQuoteAmount?: number | null;
+  missingHelmets?: number;
+  missingRaincoats?: number;
+  missingPhoneHolders?: number;
+  isHeavyDirt?: boolean;
+}
+
+export interface SurchargeCalculationResult {
+  lateFee: number;
+  damageFee: number;
+  accessoryFee: number;
+  cleaningFee: number;
+  totalSurcharge: number;
+  breakdown: {
+    lateHours: number;
+    lateFee: number;
+    damageFee: number;
+    missingHelmets: number;
+    helmetFee: number;
+    missingRaincoats: number;
+    raincoatFee: number;
+    missingPhoneHolders: number;
+    phoneHolderFee: number;
+    cleaningFee: number;
+  };
+}

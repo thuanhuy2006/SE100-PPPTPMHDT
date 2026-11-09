@@ -920,6 +920,95 @@ paths:
               schema:
                 $ref: '#/components/schemas/InspectionResponse'
 
+  /operations/calculate-surcharge:
+    post:
+      tags: [Operations]
+      summary: Calculate check-in penalty and surcharge quotation
+      description: |
+        Calculates quote for late return (grace <=2h free, 2-6h 50% daily price, >6h full day),
+        missing accessories from policies, and verifies mandatory garage repair quote.
+      operationId: calculateCheckinSurcharge
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CalculateSurchargeDto'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SurchargeCalculationResult'
+
+  # ============================================================================
+  # SURCHARGE POLICIES & PENALTY RATES
+  # ============================================================================
+  /surcharge-policies:
+    get:
+      tags: [Surcharge Policies]
+      summary: List all active surcharge policies and rates
+      operationId: listSurchargePolicies
+      parameters:
+        - name: branchId
+          in: query
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SurchargePolicy'
+    post:
+      tags: [Surcharge Policies]
+      summary: Create new surcharge policy (Admin)
+      operationId: createSurchargePolicy
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSurchargePolicyDto'
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SurchargePolicy'
+
+  /surcharge-policies/{id}:
+    put:
+      tags: [Surcharge Policies]
+      summary: Update surcharge policy rate and description (Admin)
+      operationId: updateSurchargePolicy
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateSurchargePolicyDto'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SurchargePolicy'
+
   # ============================================================================
   # PAYMENTS & VNPAY GATEWAY
   # ============================================================================
@@ -2451,3 +2540,188 @@ components:
           type: number
           example: 45000000
       required: [branch_id, branch_name, total_revenue]
+
+    # Surcharge Policies
+    SurchargePolicy:
+      type: object
+      properties:
+        policy_id:
+          type: string
+          format: uuid
+        policy_code:
+          type: string
+          example: HELMET_LOST
+        policy_name:
+          type: string
+          example: Phí bồi thường mất mũ bảo hiểm
+        charge_type:
+          type: string
+          enum: [FIXED_AMOUNT, PERCENT_DAILY_PRICE]
+          example: FIXED_AMOUNT
+        amount:
+          type: number
+          example: 150000
+        branch_id:
+          type: string
+          format: uuid
+          nullable: true
+        is_active:
+          type: boolean
+          example: true
+        description:
+          type: string
+          nullable: true
+          example: Phụ thu khi khách làm mất hoặc hư hỏng mũ bảo hiểm
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required: [policy_id, policy_code, policy_name, charge_type, amount, is_active, created_at, updated_at]
+
+    CreateSurchargePolicyDto:
+      type: object
+      properties:
+        policy_code:
+          type: string
+          example: HELMET_LOST
+        policy_name:
+          type: string
+          example: Phí bồi thường mất mũ bảo hiểm
+        charge_type:
+          type: string
+          enum: [FIXED_AMOUNT, PERCENT_DAILY_PRICE]
+          default: FIXED_AMOUNT
+        amount:
+          type: number
+          minimum: 0
+          example: 150000
+        branch_id:
+          type: string
+          format: uuid
+          nullable: true
+        is_active:
+          type: boolean
+          default: true
+        description:
+          type: string
+          nullable: true
+      required: [policy_code, policy_name, amount]
+
+    UpdateSurchargePolicyDto:
+      type: object
+      properties:
+        policy_code:
+          type: string
+        policy_name:
+          type: string
+        charge_type:
+          type: string
+          enum: [FIXED_AMOUNT, PERCENT_DAILY_PRICE]
+        amount:
+          type: number
+          minimum: 0
+        branch_id:
+          type: string
+          format: uuid
+          nullable: true
+        is_active:
+          type: boolean
+        description:
+          type: string
+          nullable: true
+
+    CalculateSurchargeDto:
+      type: object
+      properties:
+        dailyPrice:
+          type: number
+          minimum: 0
+          example: 150000
+        hoursLate:
+          type: number
+          minimum: 0
+          default: 0
+          example: 3.5
+        hasNewDamage:
+          type: boolean
+          default: false
+        garageRepairQuoteAmount:
+          type: number
+          minimum: 0
+          nullable: true
+          example: 350000
+        missingHelmets:
+          type: integer
+          minimum: 0
+          default: 0
+          example: 1
+        missingRaincoats:
+          type: integer
+          minimum: 0
+          default: 0
+          example: 0
+        missingPhoneHolders:
+          type: integer
+          minimum: 0
+          default: 0
+          example: 0
+        isHeavyDirt:
+          type: boolean
+          default: false
+      required: [dailyPrice]
+
+    SurchargeCalculationResult:
+      type: object
+      properties:
+        lateFee:
+          type: number
+          example: 75000
+        damageFee:
+          type: number
+          example: 350000
+        accessoryFee:
+          type: number
+          example: 150000
+        cleaningFee:
+          type: number
+          example: 0
+        totalSurcharge:
+          type: number
+          example: 575000
+        breakdown:
+          type: object
+          properties:
+            lateHours:
+              type: number
+              example: 3.5
+            lateFee:
+              type: number
+              example: 75000
+            damageFee:
+              type: number
+              example: 350000
+            missingHelmets:
+              type: integer
+              example: 1
+            helmetFee:
+              type: number
+              example: 150000
+            missingRaincoats:
+              type: integer
+              example: 0
+            raincoatFee:
+              type: number
+              example: 0
+            missingPhoneHolders:
+              type: integer
+              example: 0
+            phoneHolderFee:
+              type: number
+              example: 0
+            cleaningFee:
+              type: number
+              example: 0
+          required: [lateHours, lateFee, damageFee, missingHelmets, helmetFee, missingRaincoats, raincoatFee, missingPhoneHolders, phoneHolderFee, cleaningFee]
+      required: [lateFee, damageFee, accessoryFee, cleaningFee, totalSurcharge, breakdown]
