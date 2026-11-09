@@ -140,6 +140,15 @@ npm --prefix Frontend/admin run build
 npm run build
 ```
 
+### Kiểm thử & Đo độ bao phủ mã nguồn (Testing & Coverage)
+```bash
+# Chạy Unit Tests Backend
+npm run test:backend
+
+# Chạy kiểm thử và xuất báo cáo độ bao phủ Code Coverage
+npm run test:cov
+```
+
 ### Kiểm tra cú pháp & Dọn dẹp (Lint & Clean)
 ```bash
 # Lint toàn bộ dự án

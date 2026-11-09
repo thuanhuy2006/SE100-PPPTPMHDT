@@ -3,6 +3,7 @@
  * API CLIENT FOR CLIENT WEB (PORT 3000)
  * ============================================================================
  * Base HTTP wrapper configured to call the NestJS backend at /api/v1.
+ * Automatically attaches the Bearer JWT token if available in localStorage.
  * ============================================================================
  */
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api/v1';
@@ -18,7 +19,13 @@ export async function apiClient<T>(
     headers.set('Content-Type', 'application/json');
   }
 
-  // TODO [CLIENT-API-01]: Attach Supabase Auth Bearer JWT token if user is signed in
+  // Attach JWT Bearer token if user is signed in
+  if (typeof window !== 'undefined') {
+    const token = localStorage.getItem('auth_token');
+    if (token && !headers.has('Authorization')) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+  }
 
   const response = await fetch(url, {
     ...options,

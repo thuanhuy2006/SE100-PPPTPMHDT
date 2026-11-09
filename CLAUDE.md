@@ -140,6 +140,15 @@ npm --prefix Frontend/admin run build
 npm run build
 ```
 
+### Unit Testing & Code Coverage
+```bash
+# Run NestJS Backend unit tests
+npm run test:backend
+
+# Run tests and generate code coverage report
+npm run test:cov
+```
+
 ### Linting & Formatting
 ```bash
 # Lint all workspaces
