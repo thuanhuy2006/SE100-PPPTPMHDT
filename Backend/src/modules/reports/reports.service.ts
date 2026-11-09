@@ -10,7 +10,7 @@ import { SupabaseService } from '../../core/supabase/supabase.service';
  */
 @Injectable()
 export class ReportsService {
-  constructor(private supabaseService: SupabaseService) {}
+  constructor(private supabaseService: SupabaseService) { }
 
   /**
    * [REPORT-01] Get high-level KPI dashboard metrics
@@ -60,7 +60,7 @@ export class ReportsService {
         if (!bError && branches && branches.length > 0) {
           let query = client
             .from('rental_agreements')
-            .select('pickup_branch_id, total_amount, status, created_at');
+            .select('pickup_branch_id, total_rental_amount, status, created_at');
 
           if (typeof query.in === 'function') {
             query = query.in('status', ['CONFIRMED', 'CHECKED_OUT', 'COMPLETED']);
@@ -73,7 +73,7 @@ export class ReportsService {
             const revenueMap = new Map<string, number>();
             for (const item of agreements) {
               const bId = item.pickup_branch_id;
-              const amount = Number(item.total_amount) || 0;
+              const amount = Number(item.total_rental_amount) || 0;
               revenueMap.set(bId, (revenueMap.get(bId) || 0) + amount);
             }
 
