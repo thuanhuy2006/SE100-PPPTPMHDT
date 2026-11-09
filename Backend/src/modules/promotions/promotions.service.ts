@@ -71,6 +71,9 @@ export class PromotionsService {
     final_amount: number;
   }> {
     const client = this.supabaseService.getClient();
+    if (!client) {
+      throw new BadRequestException('Database connection not available');
+    }
     const normalizedCode = dto.code.trim().toUpperCase();
 
     const { data: promo, error } = await client
@@ -87,8 +90,10 @@ export class PromotionsService {
       throw new BadRequestException(`Mã khuyến mãi "${dto.code}" không còn hiệu lực`);
     }
 
-    const todayStr = new Date().toISOString().split('T')[0];
-    if (todayStr < promo.start_date || todayStr > promo.end_date) {
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const startDateStr = String(promo.start_date).slice(0, 10);
+    const endDateStr = String(promo.end_date).slice(0, 10);
+    if (todayStr < startDateStr || todayStr > endDateStr) {
       throw new BadRequestException(`Mã khuyến mãi đã hết hạn hoặc chưa tới ngày áp dụng`);
     }
 
