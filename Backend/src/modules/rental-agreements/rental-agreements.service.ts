@@ -523,7 +523,6 @@ export class RentalAgreementsService {
         remaining_amount: remainingAmount,
         payment_status: 'UNPAID',
         status: initialStatus,
-        buffer_days: bufferDays,
         booking_expires_at: bookingExpiresAt,
         note: dto.note || null,
       })
@@ -1045,7 +1044,6 @@ export class RentalAgreementsService {
         total_rental_amount: newTotalRentalAmount,
         remaining_amount: newRemainingAmount,
         payment_status: newRemainingAmount > 0 ? 'DEPOSITED' : agreement.payment_status,
-        is_overdue: false,
         note: dto.note || agreement.note,
       })
       .eq('agreement_id', agreementId);
@@ -1221,7 +1219,6 @@ export class RentalAgreementsService {
       .update({
         status: 'CANCELLED',
         cancel_reason: cancelReasonType,
-        refund_amount: refundAmount,
         booking_expires_at: null,
         note: reason ? `${agreement.note ? agreement.note + ' | ' : ''}Cancelled: ${reason}` : agreement.note,
       })
@@ -1299,8 +1296,6 @@ export class RentalAgreementsService {
           .from('rental_agreements')
           .update({
             status: 'INCIDENT_PROCESSING',
-            is_overdue: true,
-            overdue_flagged_at: ag.overdue_flagged_at || new Date(nowMs).toISOString(),
           })
           .eq('agreement_id', ag.agreement_id);
 
@@ -1328,15 +1323,7 @@ export class RentalAgreementsService {
           .eq('customer_id', ag.customer_id);
 
         incidentAgreements.push(ag.agreement_id);
-      } else if (!ag.is_overdue) {
-        await client
-          .from('rental_agreements')
-          .update({
-            is_overdue: true,
-            overdue_flagged_at: new Date(nowMs).toISOString(),
-          })
-          .eq('agreement_id', ag.agreement_id);
-
+      } else {
         flaggedOverdue.push(ag.agreement_id);
       }
     }

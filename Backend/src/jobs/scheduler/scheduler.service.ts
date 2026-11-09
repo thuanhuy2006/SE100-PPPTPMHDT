@@ -50,7 +50,8 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
    *    - Call `this.rentalAgreementsService.cancelBooking(ag.agreement_id, 'Auto-canceled: 15-minute deposit window expired')`.
    *    - Log warning message with `agreement_id`.
    */
-  async handleAutoCancelExpiredBookings(): Promise<void> {
+  async handleAutoCancelExpiredBookings(): Promise<number> {
+    let canceledCount = 0;
     try {
       const now = new Date().toISOString();
       const { data: expiredAgreements, error } = await this.supabaseService
@@ -62,11 +63,11 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
 
       if (error) {
         this.logger.error(`Error querying expired agreements: ${error.message}`);
-        return;
+        return 0;
       }
 
       if (!expiredAgreements || expiredAgreements.length === 0) {
-        return;
+        return 0;
       }
 
       this.logger.log(`Found ${expiredAgreements.length} expired booking(s) pending deposit.`);
@@ -75,6 +76,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
         const cancelReason = 'Auto-canceled: 15-minute deposit window expired';
         try {
           await this.rentalAgreementsService.cancelBooking(ag.agreement_id, cancelReason);
+          canceledCount++;
         } catch (err: any) {
           if (err instanceof NotImplementedException) {
             // Fallback direct cancellation if RentalAgreementsService.cancelBooking is not yet implemented
@@ -103,6 +105,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
                 .update({ status: 'AVAILABLE', updated_at: new Date().toISOString() })
                 .in('vehicle_id', vehicleIds);
             }
+            canceledCount++;
           } else {
             this.logger.error(`Failed to cancel agreement ${ag.agreement_id}: ${err.message}`);
             continue;
@@ -113,6 +116,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
     } catch (err: any) {
       this.logger.error(`Unexpected error during handleAutoCancelExpiredBookings: ${err.message}`);
     }
+    return canceledCount;
   }
 
   /**

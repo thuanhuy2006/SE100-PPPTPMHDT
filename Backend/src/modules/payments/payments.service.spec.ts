@@ -1,18 +1,55 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { ConfigService } from '@nestjs/config';
+import * as crypto from 'crypto';
 import { PaymentsService } from './payments.service';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { RentalAgreementsService } from '../rental-agreements/rental-agreements.service';
+import { DebtsService } from '../debts/debts.service';
 
 describe('PaymentsService (Cash, Transfer & VNPAY Flow)', () => {
   let service: PaymentsService;
   let mockSupabaseService: any;
   let mockRentalService: any;
+  let mockDebtsService: any;
+  let mockConfigService: any;
 
   beforeEach(async () => {
     mockSupabaseService = {
       getClient: jest.fn().mockReturnValue({
-        from: jest.fn().mockReturnValue({
-          insert: jest.fn().mockResolvedValue({ error: null }),
+        from: jest.fn().mockImplementation((table: string) => {
+          return {
+            insert: jest.fn().mockImplementation((insertData: any) => ({
+              select: jest.fn().mockReturnValue({
+                single: jest.fn().mockImplementation(() =>
+                  Promise.resolve({
+                    data: {
+                      transaction_id: 'txn-123',
+                      status: insertData.status || 'SUCCESS',
+                      amount: insertData.amount || 300000,
+                    },
+                    error: null,
+                  }),
+                ),
+              }),
+            })),
+            update: jest.fn().mockReturnValue({
+              eq: jest.fn().mockResolvedValue({ error: null }),
+            }),
+            select: jest.fn().mockReturnValue({
+              eq: jest.fn().mockReturnValue({
+                single: jest.fn().mockResolvedValue({
+                  data: {
+                    transaction_id: 'txn-123',
+                    agreement_id: 'agr-1',
+                    transaction_type: 'DEPOSIT',
+                    amount: 150000,
+                    status: 'PENDING',
+                  },
+                  error: null,
+                }),
+              }),
+            }),
+          };
         }),
       }),
     };
@@ -22,11 +59,28 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow)', () => {
       confirmRentalPayment: jest.fn(),
     };
 
+    mockDebtsService = {
+      create: jest.fn(),
+      findAll: jest.fn(),
+    };
+
+    mockConfigService = {
+      get: jest.fn().mockImplementation((key: string) => {
+        if (key === 'VNP_TMN_CODE') return 'TEST_CODE';
+        if (key === 'VNP_HASH_SECRET') return 'TEST_SECRET';
+        if (key === 'VNP_URL') return 'https://sandbox.vnpayment.vn/paymentv2/vpcpay.html';
+        if (key === 'VNP_RETURN_URL') return 'http://localhost:3000/payments/vnpay-return';
+        return null;
+      }),
+    };
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         PaymentsService,
         { provide: SupabaseService, useValue: mockSupabaseService },
         { provide: RentalAgreementsService, useValue: mockRentalService },
+        { provide: DebtsService, useValue: mockDebtsService },
+        { provide: ConfigService, useValue: mockConfigService },
       ],
     }).compile();
 
@@ -62,24 +116,34 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow)', () => {
     });
 
     it('Phải xử lý callback VNPAY thành công khi responseCode = 00', async () => {
-      const callback = await service.handleVnPayCallback({
+      const params: Record<string, string> = {
+        vnp_Amount: '15000000',
         vnp_ResponseCode: '00',
         vnp_TxnRef: 'txn-123',
-        vnp_Amount: '15000000',
-      } as any);
+      };
+      const signData = `vnp_Amount=15000000&vnp_ResponseCode=00&vnp_TxnRef=txn-123`;
+      const hash = crypto.createHmac('sha512', 'TEST_SECRET').update(Buffer.from(signData, 'utf-8')).digest('hex');
+      params.vnp_SecureHash = hash;
+
+      const callback = await service.handleVnPayCallback(params as any);
 
       expect(callback.success).toBe(true);
-      expect(callback.message).toContain('thành công');
+      expect(callback.message).toContain('successfully');
     });
 
     it('Phải xử lý callback VNPAY thất bại khi responseCode != 00', async () => {
-      const callback = await service.handleVnPayCallback({
+      const params: Record<string, string> = {
         vnp_ResponseCode: '24', // Khách hủy giao dịch
         vnp_TxnRef: 'txn-123',
-      } as any);
+      };
+      const signData = `vnp_ResponseCode=24&vnp_TxnRef=txn-123`;
+      const hash = crypto.createHmac('sha512', 'TEST_SECRET').update(Buffer.from(signData, 'utf-8')).digest('hex');
+      params.vnp_SecureHash = hash;
+
+      const callback = await service.handleVnPayCallback(params as any);
 
       expect(callback.success).toBe(false);
-      expect(callback.message).toContain('thất bại');
+      expect(callback.message).toContain('failed');
     });
   });
 });

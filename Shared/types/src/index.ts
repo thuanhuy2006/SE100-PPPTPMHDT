@@ -178,7 +178,6 @@ export interface Customer {
   license_expiry_date?: string | null;
   license_image_url?: string;
   kyc_status?: KycStatus;
-  refund_bank_account?: string | null;
   is_restricted: boolean;
   created_at: string;
 }
@@ -201,7 +200,6 @@ export interface CreateCustomerDto {
   license_expiry_date?: string;
   license_image_url?: string;
   kyc_status?: KycStatus;
-  refund_bank_account?: string;
 }
 
 export interface UpdateCustomerDto extends Partial<CreateCustomerDto> {
@@ -348,13 +346,9 @@ export interface RentalAgreement {
   discount_amount: number;
   deposit_amount: number;
   remaining_amount: number;
-  refund_amount?: number;
   payment_status: PaymentStatus;
   status: AgreementStatus;
-  is_overdue?: boolean;
-  overdue_flagged_at?: string | null;
   cancel_reason?: CancelReason | string | null;
-  buffer_days?: number;
   booking_expires_at?: string | null;
   note?: string | null;
   created_at: string;

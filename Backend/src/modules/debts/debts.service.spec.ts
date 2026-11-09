@@ -7,21 +7,50 @@ describe('DebtsService (Receivable Debts & Restriction Toggle)', () => {
   let mockSupabaseService: any;
 
   beforeEach(async () => {
+    const createSelectChain = () => {
+      const chain: any = {
+        single: jest.fn().mockResolvedValue({
+          data: { debt_id: 'd-1', customer_id: 'c-1', amount: 500000, status: 'UNPAID' },
+          error: null,
+        }),
+        eq: jest.fn().mockImplementation(() => chain),
+        then: (resolve: any) => resolve({ data: [], count: 0, error: null }),
+      };
+      return chain;
+    };
+
     mockSupabaseService = {
       getClient: jest.fn().mockReturnValue({
         from: jest.fn().mockReturnValue({
-          select: jest.fn().mockReturnValue({
-            eq: jest.fn().mockReturnValue({
+          select: jest.fn().mockImplementation(() => createSelectChain()),
+          insert: jest.fn().mockImplementation((payload: any) => ({
+            select: jest.fn().mockReturnValue({
               single: jest.fn().mockResolvedValue({
-                data: { debt_id: 'd-1', customer_id: 'c-1', amount: 500000, status: 'UNPAID' },
+                data: {
+                  debt_id: 'd-1',
+                  customer_id: payload.customer_id || 'c-1',
+                  amount: payload.amount || 800000,
+                  status: payload.status || 'UNPAID',
+                },
                 error: null,
               }),
             }),
-          }),
-          insert: jest.fn().mockResolvedValue({ error: null }),
-          update: jest.fn().mockReturnValue({
-            eq: jest.fn().mockResolvedValue({ error: null }),
-          }),
+          })),
+          update: jest.fn().mockImplementation((payload: any) => ({
+            eq: jest.fn().mockReturnValue({
+              select: jest.fn().mockReturnValue({
+                single: jest.fn().mockResolvedValue({
+                  data: {
+                    debt_id: 'd-1',
+                    customer_id: 'c-1',
+                    amount: 800000,
+                    status: payload.status || 'PAID',
+                  },
+                  error: null,
+                }),
+              }),
+            }),
+          })),
         }),
       }),
     };

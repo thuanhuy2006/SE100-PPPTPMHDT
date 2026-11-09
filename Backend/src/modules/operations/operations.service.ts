@@ -59,17 +59,15 @@ export class OperationsService {
       );
 
       if (!dbItem) {
-        throw tropicalError(
-          new NotFoundException(`Item with ID ${item.item_id} not found in this agreement`),
-        );
+        throw new NotFoundException(`Item with ID ${item.item_id} not found in this agreement`);
       }
 
-      const vehicleId = item.vehicle_id || dbItem.vehicle_id;
+      const vehicleId = item.vehicle_id !== undefined ? item.vehicle_id : dbItem.vehicle_id;
       if (!vehicleId) {
         throw new BadRequestException(`No physical vehicle assigned for item ${item.item_id}`);
       }
 
-      // Verify current vehicle odometer
+      // Verify current vehicle odometer and availability
       const { data: vehicle, error: vError } = await this.supabaseService
         .getClient()
         .from('vehicles')
@@ -79,6 +77,12 @@ export class OperationsService {
 
       if (vError || !vehicle) {
         throw new NotFoundException(`Vehicle with ID ${vehicleId} not found`);
+      }
+
+      if (!['AVAILABLE', 'RESERVED'].includes(vehicle.status)) {
+        throw new BadRequestException(
+          `Vehicle with ID ${vehicleId} is currently in '${vehicle.status}' status and cannot be checked out`,
+        );
       }
 
       if (item.checkout_odometer < vehicle.odometer) {
@@ -143,6 +147,7 @@ export class OperationsService {
     return {
       success: true,
       message: 'Vehicle checkout completed successfully',
+      agreement_id: dto.agreement_id,
       agreement: updatedAgreement,
     };
   }
@@ -171,8 +176,8 @@ export class OperationsService {
       throw new NotFoundException(`Rental agreement with ID ${dto.agreement_id} not found`);
     }
 
-    if (agreement.status !== 'CHECKED_OUT') {
-      throw new BadRequestException('Agreement must be in CHECKED_OUT status to checkin');
+    if (!['CHECKED_OUT', 'INCIDENT_PROCESSING'].includes(agreement.status)) {
+      throw new BadRequestException('Rental agreement must be in CHECKED_OUT or INCIDENT_PROCESSING status to check in');
     }
 
     const actualStaffId = await this.resolveStaffId(staffId);
@@ -239,21 +244,22 @@ export class OperationsService {
         throw new BadRequestException(`Failed to update item ${item.item_id}: ${updateItemError.message}`);
       }
 
-      // Update vehicle location to return branch and state to CLEANING
+      // Update vehicle location to return branch; route damaged vehicle to MAINTENANCE, healthy to CLEANING
       if (dbItem.vehicle_id) {
+        const targetVehicleStatus = damageFee > 0 ? 'MAINTENANCE' : 'CLEANING';
         await this.supabaseService
           .getClient()
           .from('vehicles')
           .update({
             current_branch_id: agreement.return_branch_id,
-            status: 'CLEANING',
+            status: targetVehicleStatus,
             odometer: item.checkin_odometer,
             updated_at: nowIso,
           })
           .eq('vehicle_id', dbItem.vehicle_id);
       }
 
-      // Create penalty debts if damage or overtime occurred
+      // Create penalty debts if damage or overtime occurred (Standard English descriptions)
       if (damageFee > 0) {
         await this.debtsService.create({
           customer_id: agreement.customer_id,
@@ -261,7 +267,7 @@ export class OperationsService {
           item_id: dbItem.item_id,
           debt_type: 'DAMAGE_COMPENSATION',
           amount: damageFee,
-          description: item.penalty_reason || 'Bồi thường hư hỏng / mất phụ kiện xe khi nhận lại',
+          description: item.penalty_reason || 'Compensation for vehicle damage or missing accessories upon return',
         });
       }
 
@@ -272,7 +278,7 @@ export class OperationsService {
           item_id: dbItem.item_id,
           debt_type: 'LATE_RETURN',
           amount: itemLateFee,
-          description: `Phụ phí trễ hạn trả xe (${lateHours.toFixed(1)} giờ quá hạn)`,
+          description: `Late return surcharge (${lateHours.toFixed(1)} hours overdue)`,
         });
       }
     }
@@ -303,9 +309,51 @@ export class OperationsService {
       message: isCompleted
         ? 'All vehicles checked in and agreement marked COMPLETED'
         : 'Vehicle checked in successfully',
+      agreement_id: dto.agreement_id,
       status: isCompleted ? 'COMPLETED' : 'CHECKED_OUT',
       lateHours: Math.round(lateHours * 10) / 10,
     };
+  }
+
+  /**
+   * [OPERATIONS-03] Calculate Check-in Surcharge (UTC-09 to UTC-12 Decision Table Rules 1-4)
+   */
+  calculateCheckinSurcharge(params: {
+    hoursLate?: number;
+    missingFuelLiters?: number;
+    missingHelmets?: number;
+    missingRaincoats?: number;
+    hasNewDamage?: boolean;
+    garageRepairQuoteAmount?: number | null;
+    discountPercent?: number;
+    managerId?: string;
+    reason?: string;
+  }): { totalSurcharge: number; subtotal: number; discountAmount: number } {
+    if (
+      params.hasNewDamage &&
+      (params.garageRepairQuoteAmount === null || params.garageRepairQuoteAmount === undefined)
+    ) {
+      throw new BadRequestException('New damage requires an approved Garage Repair Quote');
+    }
+
+    const lateFee = (params.hoursLate || 0) * 30000;
+    const fuelFee = (params.missingFuelLiters || 0) * 30000;
+    const accessoryFee =
+      (params.missingHelmets || 0) * 150000 + (params.missingRaincoats || 0) * 50000;
+    const damageFee = params.hasNewDamage ? params.garageRepairQuoteAmount || 0 : 0;
+
+    const subtotal = lateFee + fuelFee + accessoryFee + damageFee;
+
+    let discountAmount = 0;
+    if (params.discountPercent && params.discountPercent > 0) {
+      if (!params.managerId || !params.reason) {
+        throw new BadRequestException('Manager approval and reason are mandatory for discounts');
+      }
+      discountAmount = Math.round((subtotal * params.discountPercent) / 100);
+    }
+
+    const totalSurcharge = Math.max(0, subtotal - discountAmount);
+    return { totalSurcharge, subtotal, discountAmount };
   }
 
   /**
@@ -338,8 +386,4 @@ export class OperationsService {
 
     return null;
   }
-}
-
-function tropicalError(err: any): any {
-  return err;
 }
