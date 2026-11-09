@@ -5,15 +5,14 @@
 -- with existing modules (Trạng & Sang).
 -- ============================================================================
 
--- 1. CUSTOMERS: Legal Profile (KYC), 2025 Driver License Class & Issue Date, Refund Bank Account
+-- 1. CUSTOMERS: Legal Profile (KYC), 2025 Driver License Class & Issue Date
 ALTER TABLE "customers"
   ADD COLUMN IF NOT EXISTS "date_of_birth" date,
   ADD COLUMN IF NOT EXISTS "nationality" varchar(80) NOT NULL DEFAULT 'VN',
   ADD COLUMN IF NOT EXISTS "license_class" varchar(20) NOT NULL DEFAULT 'A1',
   ADD COLUMN IF NOT EXISTS "license_issue_date" date,
   ADD COLUMN IF NOT EXISTS "license_expiry_date" date,
-  ADD COLUMN IF NOT EXISTS "kyc_status" varchar(30) NOT NULL DEFAULT 'PRE_VERIFIED',
-  ADD COLUMN IF NOT EXISTS "refund_bank_account" text;
+  ADD COLUMN IF NOT EXISTS "kyc_status" varchar(30) NOT NULL DEFAULT 'PRE_VERIFIED';
 
 ALTER TABLE "customers" DROP CONSTRAINT IF EXISTS "customers_license_class_check";
 ALTER TABLE "customers" ADD CONSTRAINT "customers_license_class_check"
@@ -38,14 +37,10 @@ ALTER TABLE "promotions"
   ADD COLUMN IF NOT EXISTS "applicable_model_ids" uuid[],
   ADD COLUMN IF NOT EXISTS "applicable_branch_ids" uuid[];
 
--- 4. RENTAL AGREEMENTS: Walk-in vs Online Channel, Overdue Flag, Incident Processing, Cancellation & Buffer Days
+-- 4. RENTAL AGREEMENTS: Walk-in vs Online Channel, Incident Processing & Cancellation Reason
 ALTER TABLE "rental_agreements"
   ADD COLUMN IF NOT EXISTS "rental_channel" varchar(20) NOT NULL DEFAULT 'ONLINE',
-  ADD COLUMN IF NOT EXISTS "is_overdue" boolean NOT NULL DEFAULT false,
-  ADD COLUMN IF NOT EXISTS "overdue_flagged_at" timestamptz,
-  ADD COLUMN IF NOT EXISTS "cancel_reason" varchar(40),
-  ADD COLUMN IF NOT EXISTS "refund_amount" numeric(12,2) NOT NULL DEFAULT 0,
-  ADD COLUMN IF NOT EXISTS "buffer_days" int NOT NULL DEFAULT 1;
+  ADD COLUMN IF NOT EXISTS "cancel_reason" varchar(40);
 
 ALTER TABLE "rental_agreements" DROP CONSTRAINT IF EXISTS "rental_agreements_status_check";
 ALTER TABLE "rental_agreements" ADD CONSTRAINT "rental_agreements_status_check"
