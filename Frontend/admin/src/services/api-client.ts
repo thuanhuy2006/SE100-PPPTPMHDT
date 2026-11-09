@@ -3,9 +3,47 @@
  * API CLIENT FOR ADMIN & OPERATIONS PORTAL (PORT 3001)
  * ============================================================================
  * Base HTTP client configured to call NestJS backend with Bearer token.
+ * Automatically injects JWT token from localStorage or session.
  * ============================================================================
  */
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api/v1';
+
+const API_BASE_URL =
+  process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api/v1';
+
+export const AUTH_TOKEN_KEY = 'motorental_admin_token';
+export const AUTH_USER_KEY = 'motorental_admin_user';
+
+export function getAdminToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  return localStorage.getItem(AUTH_TOKEN_KEY);
+}
+
+export function setAdminToken(token: string): void {
+  if (typeof window === 'undefined') return;
+  localStorage.setItem(AUTH_TOKEN_KEY, token);
+}
+
+export function getAdminUser(): any | null {
+  if (typeof window === 'undefined') return null;
+  const raw = localStorage.getItem(AUTH_USER_KEY);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+export function setAdminUser(user: any): void {
+  if (typeof window === 'undefined') return;
+  localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user));
+}
+
+export function clearAdminAuth(): void {
+  if (typeof window === 'undefined') return;
+  localStorage.removeItem(AUTH_TOKEN_KEY);
+  localStorage.removeItem(AUTH_USER_KEY);
+}
 
 export async function adminApiClient<T>(
   endpoint: string,
@@ -18,18 +56,38 @@ export async function adminApiClient<T>(
     headers.set('Content-Type', 'application/json');
   }
 
-  // TODO [ADMIN-API-01]: Retrieve staff session token from Supabase Auth and attach:
-  // headers.set('Authorization', `Bearer ${staffToken}`);
-
-  const response = await fetch(url, {
-    ...options,
-    headers,
-  });
-
-  if (!response.ok) {
-    const errorBody = await response.json().catch(() => null);
-    throw new Error(errorBody?.message || `Admin API error with status ${response.status}`);
+  // Inject Bearer token if user is signed in
+  const token = getAdminToken();
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
   }
 
-  return response.json();
+  try {
+    const response = await fetch(url, {
+      ...options,
+      headers,
+    });
+
+    if (response.status === 401) {
+      // Unauthorized or token expired
+      console.warn('Admin API 401 Unauthorized on:', endpoint);
+    }
+
+    if (!response.ok) {
+      const errorBody = await response.json().catch(() => null);
+      throw new Error(
+        errorBody?.message || `Lỗi API (${response.status}): ${response.statusText}`,
+      );
+    }
+
+    return response.json();
+  } catch (err: any) {
+    // If backend connection refused
+    if (err.name === 'TypeError' && err.message?.includes('fetch')) {
+      throw new Error(
+        'Không thể kết nối đến máy chủ Backend (Port 5000). Vui lòng kiểm tra lại dịch vụ Backend.',
+      );
+    }
+    throw err;
+  }
 }

@@ -1,59 +1,314 @@
-/**
- * ============================================================================
- * ROUTE: /transfers/create (CREATE TRANSFER ORDER WITH CAPACITY CHECK)
- * ============================================================================
- * Objective: Select source/target branches, pick AVAILABLE vehicles, and verify
- * that destination capacity will not overflow max_capacity.
- *
- * TODO [ADMIN-PAGE-TRANSFER-CREATE]:
- * 1. Select source branch (from_branch_id) & target branch (to_branch_id).
- * 2. Real-time Capacity Preview:
- *    - Call GET /api/v1/branches/{to_branch_id}/capacity.
- *    - Display warning / block if target remainingSlots < selected vehicles count.
- * 3. Vehicle selection table:
- *    - Query GET /api/v1/vehicles?branchId={from_branch_id}&status=AVAILABLE.
- *    - Checkboxes to pick vehicles.
- * 4. Submit: Call POST /api/v1/transfer-orders.
- * ============================================================================
- */
+'use client';
+
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import {
+  Truck,
+  ArrowRight,
+  RefreshCw,
+  AlertTriangle,
+  CheckCircle2,
+  Bike,
+} from 'lucide-react';
+import { createTransferOrder } from '@/services/transfer.service';
+import { fetchBranches, fetchBranchCapacity } from '@/services/branch.service';
+import { fetchVehicles } from '@/services/fleet.service';
+import type { Branch, BranchCapacityResponse, Vehicle } from '@shared/types';
 
 export default function CreateTransferPage() {
+  const router = useRouter();
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  // Form states
+  const [fromBranchId, setFromBranchId] = useState<string>('');
+  const [toBranchId, setToBranchId] = useState<string>('');
+  const [availableVehicles, setAvailableVehicles] = useState<Vehicle[]>([]);
+  const [selectedVehicleIds, setSelectedVehicleIds] = useState<string[]>([]);
+  const [targetCapacity, setTargetCapacity] = useState<BranchCapacityResponse | null>(null);
+
+  const [truckPlate, setTruckPlate] = useState('29C-889.99');
+  const [driverName, setDriverName] = useState('Trần Văn Hùng');
+  const [driverPhone, setDriverPhone] = useState('0988112233');
+  const [note, setNote] = useState('Điều chuyển cân bằng đội xe theo nhu cầu trạm.');
+
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetchBranches().then((list) => {
+      setBranches(list || []);
+      if (list && list.length >= 2) {
+        setFromBranchId(list[0].branch_id);
+        setToBranchId(list[1].branch_id);
+      }
+      setLoading(false);
+    });
+  }, []);
+
+  // When source branch changes, fetch available vehicles
+  useEffect(() => {
+    if (!fromBranchId) return;
+    fetchVehicles({ branchId: fromBranchId, status: 'AVAILABLE' })
+      .then((vList) => {
+        setAvailableVehicles(vList || []);
+        setSelectedVehicleIds([]);
+      })
+      .catch(() => setAvailableVehicles([]));
+  }, [fromBranchId]);
+
+  // When target branch changes, check capacity
+  useEffect(() => {
+    if (!toBranchId) return;
+    fetchBranchCapacity(toBranchId)
+      .then((cap) => setTargetCapacity(cap))
+      .catch(() => setTargetCapacity(null));
+  }, [toBranchId]);
+
+  const handleToggleVehicle = (id: string) => {
+    setSelectedVehicleIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
+
+  const remainingSlots = targetCapacity?.remainingSlots ?? 50;
+  const isOverflow = selectedVehicleIds.length > remainingSlots;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+
+    if (!fromBranchId || !toBranchId) {
+      setErrorMsg('Vui lòng chọn trạm xuất phát và trạm đích.');
+      return;
+    }
+
+    if (fromBranchId === toBranchId) {
+      setErrorMsg('Trạm xuất phát và trạm đích không được trùng nhau.');
+      return;
+    }
+
+    if (selectedVehicleIds.length === 0) {
+      setErrorMsg('Vui lòng chọn ít nhất 1 xe vật lý để chuyển.');
+      return;
+    }
+
+    if (isOverflow) {
+      setErrorMsg('Trạm đích không đủ sức chứa để tiếp nhận số lượng xe này!');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      await createTransferOrder({
+        from_branch_id: fromBranchId,
+        to_branch_id: toBranchId,
+        vehicle_ids: selectedVehicleIds,
+        truck_license_plate: truckPlate,
+        driver_name: driverName,
+        driver_phone: driverPhone,
+        note,
+      });
+
+      router.push('/transfers');
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Lỗi khi khởi tạo lệnh điều chuyển');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   return (
-    <div className="max-w-4xl mx-auto space-y-8">
-      <Link href="/transfers" className="text-sm font-semibold text-indigo-600 hover:underline">
+    <div className="max-w-4xl mx-auto space-y-6 font-sans">
+      <Link href="/transfers" className="text-xs font-medium text-link hover:text-link-active inline-flex items-center gap-1">
         &larr; Quay lại danh sách điều chuyển
       </Link>
 
       <div>
-        <h1 className="text-2xl font-bold text-slate-900">Khởi tạo lệnh điều chuyển xe</h1>
-        <p className="text-slate-500 text-sm">Chọn chi nhánh nguồn, chi nhánh đích và danh sách xe cần chuyển</p>
+        <h1 className="text-2xl font-medium text-ink tracking-tight">
+          Khởi tạo lệnh điều chuyển xe
+        </h1>
+        <p className="text-sm text-muted mt-0.5">
+          Dữ liệu trực tiếp: tự động kiểm tra sức chứa bãi xe đích theo thời gian thực để ngăn quá tải
+        </p>
       </div>
 
-      <div className="bg-white p-8 rounded-2xl border border-slate-200 shadow-sm space-y-6">
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <div>
-            <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Trạm xuất phát (Nguồn)</label>
-            <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-700">
-              Chi nhánh Quận 1 (Trạm A)
-            </div>
+      <form onSubmit={handleSubmit} className="bg-canvas p-6 sm:p-8 rounded-md border border-hairline shadow-subtle space-y-6">
+        {errorMsg && (
+          <div className="p-3 bg-danger-bg border border-danger-border text-danger text-xs rounded-sm flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{errorMsg}</span>
           </div>
-          <div>
-            <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Trạm tiếp nhận (Đích)</label>
-            <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-700">
-              Chi nhánh Thủ Đức (Còn 25/50 chỗ trống)
-            </div>
+        )}
+
+        {/* Source and Target Branch Select */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="space-y-1.5">
+            <label className="block text-xs font-medium text-muted">
+              Trạm xuất phát (Nguồn) <span className="text-danger">*</span>
+            </label>
+            <select
+              value={fromBranchId}
+              onChange={(e) => setFromBranchId(e.target.value)}
+              className="w-full h-10 px-3 text-xs bg-canvas border border-hairline rounded-sm text-ink focus:border-info-border"
+            >
+              {branches.map((b) => (
+                <option key={b.branch_id} value={b.branch_id}>
+                  {b.branch_name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block text-xs font-medium text-muted">
+              Trạm tiếp nhận (Đích) <span className="text-danger">*</span>
+            </label>
+            <select
+              value={toBranchId}
+              onChange={(e) => setToBranchId(e.target.value)}
+              className="w-full h-10 px-3 text-xs bg-canvas border border-hairline rounded-sm text-ink focus:border-info-border"
+            >
+              {branches.map((b) => (
+                <option key={b.branch_id} value={b.branch_id} disabled={b.branch_id === fromBranchId}>
+                  {b.branch_name}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 
-        <div className="p-4 bg-emerald-50 text-emerald-800 text-xs rounded-xl border border-emerald-200">
-          ✓ Trạm đích đủ sức chứa để tiếp nhận thêm xe.
+        {/* Live Target Capacity Indicator */}
+        {targetCapacity && (
+          <div
+            className={`p-3.5 rounded-sm border text-xs flex items-center justify-between ${
+              isOverflow
+                ? 'bg-danger-bg text-danger border-danger-border'
+                : 'bg-success-bg text-success border-success-border'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {isOverflow ? <AlertTriangle className="w-4 h-4" /> : <CheckCircle2 className="w-4 h-4" />}
+              <span>
+                {isOverflow
+                  ? `Quá tải: Trạm đích chỉ còn ${remainingSlots} chỗ trống, không thể nhận thêm ${selectedVehicleIds.length} xe!`
+                  : `Trạm đích còn trống ${remainingSlots} chỗ đỗ xe. Đủ điều kiện tiếp nhận.`}
+              </span>
+            </div>
+            <span className="font-mono tabular-nums font-medium">
+              Đang chọn: {selectedVehicleIds.length} xe
+            </span>
+          </div>
+        )}
+
+        {/* Vehicle Selection List from Source Branch */}
+        <div className="space-y-2 pt-2 border-t border-hairline">
+          <div className="flex justify-between items-center">
+            <label className="text-xs font-medium text-muted">
+              Chọn danh sách xe sẵn sàng (`AVAILABLE`) tại trạm xuất phát:
+            </label>
+            <span className="text-xs text-subtle font-mono">
+              Tổng số xe trống: {availableVehicles.length}
+            </span>
+          </div>
+
+          {availableVehicles.length === 0 ? (
+            <div className="p-6 text-center text-xs text-subtle bg-surface-soft border border-hairline rounded-sm">
+              Không có xe nào đang sẵn sàng ở trạm nguồn này.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto p-1 border border-hairline rounded-sm">
+              {availableVehicles.map((v) => {
+                const isSelected = selectedVehicleIds.includes(v.vehicle_id);
+                return (
+                  <label
+                    key={v.vehicle_id}
+                    className={`flex items-center gap-2.5 p-2.5 rounded-sm border cursor-pointer text-xs transition-colors ${
+                      isSelected
+                        ? 'bg-info-bg border-info-border text-ink'
+                        : 'bg-canvas border-hairline text-body hover:bg-surface-soft'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onChange={() => handleToggleVehicle(v.vehicle_id)}
+                      className="w-4 h-4 text-primary rounded-xs"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <span className="font-mono font-medium block truncate">
+                        {v.license_plate}
+                      </span>
+                      <span className="text-[11px] text-subtle block truncate">
+                        {v.model?.model_name || 'Xe máy'} &middot; {Number(v.odometer).toLocaleString('vi-VN')} km
+                      </span>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+          )}
         </div>
 
-        <button className="w-full py-3.5 bg-indigo-600 text-white font-bold rounded-xl hover:bg-indigo-700 transition">
-          Gửi yêu cầu điều chuyển (Chờ Quản lý duyệt)
-        </button>
-      </div>
+        {/* Transportation Logistics Inputs */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-hairline">
+          <div className="space-y-1">
+            <label className="block text-xs font-medium text-muted">Biển số xe tải chở:</label>
+            <input
+              type="text"
+              value={truckPlate}
+              onChange={(e) => setTruckPlate(e.target.value)}
+              className="w-full h-9 px-3 text-xs bg-canvas border border-hairline rounded-sm text-ink font-mono"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="block text-xs font-medium text-muted">Họ tên tài xế:</label>
+            <input
+              type="text"
+              value={driverName}
+              onChange={(e) => setDriverName(e.target.value)}
+              className="w-full h-9 px-3 text-xs bg-canvas border border-hairline rounded-sm text-ink"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="block text-xs font-medium text-muted">Số điện thoại tài xế:</label>
+            <input
+              type="text"
+              value={driverPhone}
+              onChange={(e) => setDriverPhone(e.target.value)}
+              className="w-full h-9 px-3 text-xs bg-canvas border border-hairline rounded-sm text-ink font-mono"
+            />
+          </div>
+        </div>
+
+        <div className="space-y-1">
+          <label className="block text-xs font-medium text-muted">Ghi chú điều chuyển:</label>
+          <input
+            type="text"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            className="w-full h-9 px-3 text-xs bg-canvas border border-hairline rounded-sm text-ink"
+          />
+        </div>
+
+        {/* Submit */}
+        <div className="pt-3 border-t border-hairline flex justify-end gap-3">
+          <Link
+            href="/transfers"
+            className="h-10 px-4 rounded-md border border-hairline text-ink text-xs font-medium hover:bg-surface-soft inline-flex items-center"
+          >
+            Hủy bỏ
+          </Link>
+          <button
+            type="submit"
+            disabled={submitting || isOverflow || selectedVehicleIds.length === 0}
+            className="h-10 px-6 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 shadow-sm"
+          >
+            {submitting ? 'Đang gửi Backend...' : 'Gửi lệnh điều chuyển (Chờ duyệt)'}
+          </button>
+        </div>
+      </form>
     </div>
   );
 }
