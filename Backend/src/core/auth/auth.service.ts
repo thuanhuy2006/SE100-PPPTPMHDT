@@ -5,6 +5,7 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
+import * as crypto from 'crypto';
 import { SupabaseService } from '../supabase/supabase.service';
 import { LoginDto } from './dto/login.dto';
 import { RegisterCustomerDto } from './dto/register.dto';
@@ -205,7 +206,7 @@ export class AuthService {
       throw new ConflictException('Địa chỉ Email này đã được đăng ký');
     }
 
-    const newCustomerId = `c0000000-0000-0000-0000-${Date.now().toString().slice(-12).padStart(12, '0')}`;
+    const newCustomerId = crypto.randomUUID();
     const newUser: AuthUser = {
       id: newCustomerId,
       fullName: dto.fullName.trim(),
