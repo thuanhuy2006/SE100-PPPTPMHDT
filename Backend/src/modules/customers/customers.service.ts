@@ -1,4 +1,5 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import * as crypto from 'crypto';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { CreateCustomerDto } from './dto/create-customer.dto';
 import { UpdateCustomerDto } from './dto/update-customer.dto';
@@ -53,18 +54,20 @@ export class CustomersService {
   async findOne(customerId: string): Promise<any> {
     try {
       const client = this.supabaseService.getClient();
-      const { data, error } = await client
-        .from('customers')
-        .select('*, receivable_debts(*)')
-        .eq('customer_id', customerId)
-        .single();
+      if (client) {
+        const { data, error } = await client
+          .from('customers')
+          .select('*, receivable_debts(*)')
+          .eq('customer_id', customerId)
+          .single();
 
-      if (!error && data) return data;
+        if (!error && data) return data;
+      }
     } catch {}
 
     const found = SEED_CUSTOMERS.find((c) => c.customer_id === customerId);
     if (!found) {
-      return SEED_CUSTOMERS[0];
+      throw new NotFoundException(`Customer with ID ${customerId} not found`);
     }
     return found;
   }
@@ -72,21 +75,56 @@ export class CustomersService {
   async findByUserId(userId: string): Promise<any> {
     try {
       const client = this.supabaseService.getClient();
-      const { data, error } = await client
-        .from('customers')
-        .select('*')
-        .eq('user_id', userId)
-        .maybeSingle();
+      if (client) {
+        const { data, error } = await client
+          .from('customers')
+          .select('*')
+          .eq('user_id', userId)
+          .maybeSingle();
 
-      if (!error && data) return data;
+        if (!error && data) return data;
+      }
     } catch {}
 
-    return SEED_CUSTOMERS[0];
+    const found = SEED_CUSTOMERS.find((c) => (c as any).user_id === userId);
+    return found || null;
   }
 
   async create(dto: CreateCustomerDto): Promise<any> {
+    try {
+      const client = this.supabaseService.getClient();
+      if (client) {
+        const { data, error } = await client
+          .from('customers')
+          .insert([
+            {
+              full_name: dto.full_name,
+              phone: dto.phone,
+              email: dto.email,
+              address: dto.address,
+              id_type: dto.id_type || 'CCCD',
+              id_number: dto.id_number,
+              license_number: dto.license_number,
+              is_restricted: false,
+            },
+          ])
+          .select()
+          .single();
+
+        if (!error && data) {
+          return data;
+        }
+        if (error) {
+          console.warn('⚠️ [CustomersService.create] Supabase insert warning:', error.message);
+        }
+      }
+    } catch (e: any) {
+      console.warn('⚠️ [CustomersService.create] Supabase exception:', e.message);
+    }
+
+    // In-memory fallback with standard UUID
     const newCust = {
-      customer_id: `c-mock-${Date.now()}`,
+      customer_id: crypto.randomUUID(),
       full_name: dto.full_name,
       phone: dto.phone,
       email: dto.email,
@@ -101,7 +139,36 @@ export class CustomersService {
   }
 
   async update(customerId: string, dto: UpdateCustomerDto, callerUser?: any): Promise<any> {
-    return { ...SEED_CUSTOMERS[0], ...dto };
+    const updatePayload: Record<string, any> = { ...dto };
+    // Authorization check: If caller is CUSTOMER, strip is_restricted to prevent self-unblocking
+    if (callerUser && callerUser.role === 'CUSTOMER') {
+      delete updatePayload.is_restricted;
+    }
+    updatePayload.updated_at = new Date().toISOString();
+
+    try {
+      const client = this.supabaseService.getClient();
+      if (client) {
+        const { data, error } = await client
+          .from('customers')
+          .update(updatePayload)
+          .eq('customer_id', customerId)
+          .select()
+          .single();
+
+        if (!error && data) {
+          return data;
+        }
+        if (error) {
+          console.warn('⚠️ [CustomersService.update] Supabase update warning:', error.message);
+        }
+      }
+    } catch (e: any) {
+      console.warn('⚠️ [CustomersService.update] Supabase exception:', e.message);
+    }
+
+    const found = await this.findOne(customerId);
+    return { ...found, ...updatePayload };
   }
 
   async checkEligibility(customerId: string): Promise<{ eligible: boolean; reason?: string; debts?: any[] }> {
