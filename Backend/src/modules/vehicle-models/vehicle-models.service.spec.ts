@@ -1,6 +1,45 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { VehicleModelsService, SEED_VEHICLE_MODELS } from './vehicle-models.service';
+import { VehicleModelsService } from './vehicle-models.service';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+
+const mockVehicleModels = [
+  {
+    model_id: 'm0000000-0000-0000-0000-000000000001',
+    model_name: 'Honda Vision 2024 Smartkey',
+    brand: 'Honda',
+    vehicle_type: 'SCOOTER',
+    displacement: 110,
+    daily_rent_price: 150000,
+    status: 'ACTIVE',
+  },
+  {
+    model_id: 'm0000000-0000-0000-0000-000000000002',
+    model_name: 'Honda Air Blade 125cc',
+    brand: 'Honda',
+    vehicle_type: 'SCOOTER',
+    displacement: 125,
+    daily_rent_price: 180000,
+    status: 'ACTIVE',
+  },
+  {
+    model_id: 'm0000000-0000-0000-0000-000000000003',
+    model_name: 'Yamaha Exciter 155 VVA',
+    brand: 'Yamaha',
+    vehicle_type: 'MANUAL_CLUTCH',
+    displacement: 155,
+    daily_rent_price: 200000,
+    status: 'ACTIVE',
+  },
+  {
+    model_id: 'm0000000-0000-0000-0000-000000000004',
+    model_name: 'Honda Wave Alpha 110',
+    brand: 'Honda',
+    vehicle_type: 'SEMI_AUTOMATIC',
+    displacement: 110,
+    daily_rent_price: 100000,
+    status: 'ACTIVE',
+  },
+];
 
 describe('VehicleModelsService (Catalog & Model Management)', () => {
   let service: VehicleModelsService;
@@ -27,7 +66,7 @@ describe('VehicleModelsService (Catalog & Model Management)', () => {
         from: jest.fn().mockReturnValue({
           select: jest.fn().mockReturnValue({
             eq: jest.fn().mockReturnValue({
-              order: jest.fn().mockResolvedValue({ data: SEED_VEHICLE_MODELS, error: null }),
+              order: jest.fn().mockResolvedValue({ data: mockVehicleModels, error: null }),
             }),
           }),
         }),
@@ -46,7 +85,7 @@ describe('VehicleModelsService (Catalog & Model Management)', () => {
           select: jest.fn().mockReturnValue({
             eq: jest.fn().mockReturnValue({
               single: jest.fn().mockResolvedValue({
-                data: SEED_VEHICLE_MODELS[0],
+                data: mockVehicleModels[0],
                 error: null,
               }),
             }),
@@ -54,8 +93,8 @@ describe('VehicleModelsService (Catalog & Model Management)', () => {
         }),
       });
 
-      const model = await service.findOne(SEED_VEHICLE_MODELS[0].model_id);
-      expect(model.model_name).toBe(SEED_VEHICLE_MODELS[0].model_name);
+      const model = await service.findOne(mockVehicleModels[0].model_id);
+      expect(model.model_name).toBe(mockVehicleModels[0].model_name);
       expect(model.displacement).toBe(110);
     });
 

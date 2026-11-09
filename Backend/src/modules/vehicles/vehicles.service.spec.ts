@@ -1,7 +1,18 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException } from '@nestjs/common';
-import { VehiclesService, SEED_VEHICLES } from './vehicles.service';
+import { VehiclesService } from './vehicles.service';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+
+const mockVehicles = [
+  {
+    vehicle_id: 'v0000000-0000-0000-0000-000000000001',
+    model_id: 'm0000000-0000-0000-0000-000000000001',
+    current_branch_id: 'b0000000-0000-0000-0000-000000000001',
+    license_plate: '59-B1 111.11',
+    odometer: 12500,
+    status: 'AVAILABLE',
+  },
+];
 
 describe('VehiclesService (Physical Fleet Management)', () => {
   let service: VehiclesService;
@@ -13,12 +24,35 @@ describe('VehiclesService (Physical Fleet Management)', () => {
         from: jest.fn().mockReturnValue({
           select: jest.fn().mockReturnValue({
             eq: jest.fn().mockReturnValue({
-              single: jest.fn().mockResolvedValue({ data: SEED_VEHICLES[0], error: null }),
+              single: jest.fn().mockResolvedValue({ data: mockVehicles[0], error: null }),
+            }),
+            order: jest.fn().mockResolvedValue({ data: mockVehicles, error: null }),
+          }),
+          insert: jest.fn().mockReturnValue({
+            select: jest.fn().mockReturnValue({
+              single: jest.fn().mockResolvedValue({
+                data: {
+                  vehicle_id: 'v-new',
+                  license_plate: '59-S1 888.88',
+                  status: 'AVAILABLE',
+                },
+                error: null,
+              }),
             }),
           }),
-          insert: jest.fn().mockResolvedValue({ error: null }),
           update: jest.fn().mockReturnValue({
-            eq: jest.fn().mockResolvedValue({ error: null }),
+            eq: jest.fn().mockReturnValue({
+              select: jest.fn().mockReturnValue({
+                single: jest.fn().mockResolvedValue({
+                  data: {
+                    vehicle_id: 'v-1',
+                    odometer: 15000,
+                    status: 'MAINTENANCE',
+                  },
+                  error: null,
+                }),
+              }),
+            }),
           }),
         }),
       }),
@@ -42,8 +76,8 @@ describe('VehiclesService (Physical Fleet Management)', () => {
     });
 
     it('Phải tìm được thông tin xe theo ID (findOne)', async () => {
-      const veh = await service.findOne(SEED_VEHICLES[0].vehicle_id);
-      expect(veh.vehicle_id).toBe(SEED_VEHICLES[0].vehicle_id);
+      const veh = await service.findOne(mockVehicles[0].vehicle_id);
+      expect(veh.vehicle_id).toBe(mockVehicles[0].vehicle_id);
     });
 
     it('Ném lỗi NotFoundException khi không tìm thấy xe', async () => {

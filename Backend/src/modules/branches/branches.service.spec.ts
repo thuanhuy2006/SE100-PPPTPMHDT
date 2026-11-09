@@ -1,6 +1,18 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { BranchesService, SEED_BRANCHES } from './branches.service';
+import { BranchesService } from './branches.service';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+
+const mockBranches = [
+  {
+    branch_id: 'b0000000-0000-0000-0000-000000000001',
+    branch_name: 'Chi nhánh Bến Thành - Quận 1 (TP.HCM)',
+    address: '120 Lê Lợi, Phường Bến Thành, Quận 1, TP. Hồ Chí Minh',
+    phone: '02838221122',
+    max_capacity: 30,
+    target_capacity_rate: 85.0,
+    status: 'ACTIVE',
+  },
+];
 
 describe('BranchesService (Fleet Capacity & Depot Management)', () => {
   let service: BranchesService;
@@ -98,7 +110,7 @@ describe('BranchesService (Fleet Capacity & Depot Management)', () => {
         from: jest.fn().mockReturnValue({
           select: jest.fn().mockReturnValue({
             eq: jest.fn().mockReturnValue({
-              order: jest.fn().mockResolvedValue({ data: SEED_BRANCHES, error: null }),
+              order: jest.fn().mockResolvedValue({ data: mockBranches, error: null }),
             }),
           }),
         }),
@@ -114,7 +126,7 @@ describe('BranchesService (Fleet Capacity & Depot Management)', () => {
           select: jest.fn().mockReturnValue({
             eq: jest.fn().mockReturnValue({
               single: jest.fn().mockResolvedValue({
-                data: SEED_BRANCHES[0],
+                data: mockBranches[0],
                 error: null,
               }),
             }),
@@ -122,8 +134,8 @@ describe('BranchesService (Fleet Capacity & Depot Management)', () => {
         }),
       });
 
-      const branch = await service.findOne(SEED_BRANCHES[0].branch_id);
-      expect(branch.branch_name).toBe(SEED_BRANCHES[0].branch_name);
+      const branch = await service.findOne(mockBranches[0].branch_id);
+      expect(branch.branch_name).toBe(mockBranches[0].branch_name);
     });
 
     it('Phải tạo chi nhánh mới thành công', async () => {
