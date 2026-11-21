@@ -1,7 +1,16 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException } from '@nestjs/common';
-import { CustomersService, SEED_CUSTOMERS } from './customers.service';
+import { CustomersService } from './customers.service';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+
+const mockCustomers = [
+  {
+    customer_id: 'c0000000-0000-0000-0000-000000000001',
+    full_name: 'Nguyễn Văn Thuận',
+    phone: '0987654321',
+    email: 'thuan.nguyen@example.com',
+  },
+];
 
 describe('CustomersService (UTC-01 to UTC-06 & Customer Eligibility)', () => {
   let service: CustomersService;
@@ -104,7 +113,7 @@ describe('CustomersService (UTC-01 to UTC-06 & Customer Eligibility)', () => {
       mockSupabaseService.getClient.mockReturnValue({
         from: jest.fn().mockReturnValue({
           select: jest.fn().mockReturnValue({
-            order: jest.fn().mockResolvedValue({ data: SEED_CUSTOMERS, error: null }),
+            order: jest.fn().mockResolvedValue({ data: mockCustomers, error: null }),
           }),
         }),
       });
@@ -122,6 +131,18 @@ describe('CustomersService (UTC-01 to UTC-06 & Customer Eligibility)', () => {
         id_type: 'CCCD' as const,
         id_number: '079201009999',
       };
+      mockSupabaseService.getClient.mockReturnValue({
+        from: jest.fn().mockReturnValue({
+          insert: jest.fn().mockReturnValue({
+            select: jest.fn().mockReturnValue({
+              single: jest.fn().mockResolvedValue({
+                data: { customer_id: 'c-new', ...dto },
+                error: null,
+              }),
+            }),
+          }),
+        }),
+      });
       const created = await service.create(dto);
       expect(created.full_name).toBe(dto.full_name);
       expect(created.customer_id).toBeDefined();

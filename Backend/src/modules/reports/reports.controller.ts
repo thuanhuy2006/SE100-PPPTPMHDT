@@ -12,7 +12,7 @@ export class ReportsController {
   constructor(private readonly reportsService: ReportsService) {}
 
   @Get('dashboard')
-  @Roles('ADMIN', 'MANAGER')
+  @Roles('ADMIN', 'MANAGER', 'STAFF')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Lấy các chỉ số KPI tóm tắt cho Admin Dashboard' })
   async getDashboard() {
