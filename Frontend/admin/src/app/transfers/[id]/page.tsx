@@ -3,16 +3,26 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
-  Truck,
   ArrowRight,
   RefreshCw,
   CheckCircle2,
-  Clock,
-  AlertTriangle,
-  Bike,
+  XCircle,
+  Truck,
 } from 'lucide-react';
-import { adminApiClient } from '@/services/api-client';
-import { approveTransferOrder } from '@/services/transfer.service';
+import {
+  fetchTransferOrderById,
+  approveTransferOrder,
+  dispatchTransferOrder,
+  receiveTransferOrder,
+  cancelTransferOrder,
+} from '@/services/transfer.service';
+import { getAdminUser } from '@/services/api-client';
+import {
+  TRANSFER_STATUS_META,
+  TRANSFER_ITEM_STATUS_META,
+  StatusBadge,
+} from '@/lib/labels';
+import ConfirmModal from '@/components/ConfirmModal';
 import type { TransferOrder } from '@shared/types';
 
 export default function TransferDetailPage({ params }: { params: { id: string } }) {
@@ -21,13 +31,30 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [processing, setProcessing] = useState(false);
+  const [canApprove, setCanApprove] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<'APPROVE' | 'DISPATCH' | 'RECEIVE' | 'CANCEL' | null>(null);
+
+  useEffect(() => {
+    const role = getAdminUser()?.role;
+    setCanApprove(role === 'ADMIN' || role === 'MANAGER');
+  }, []);
+
+  // Per-vehicle ODO inputs for dispatch & receipt
+  const [odoInputs, setOdoInputs] = useState<Record<string, number>>({});
+  const [damagedMap, setDamagedMap] = useState<Record<string, boolean>>({});
 
   const loadOrder = async () => {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const data = await adminApiClient<TransferOrder>(`/transfer-orders/${params.id}`);
+      const data = await fetchTransferOrderById(params.id);
       setOrder(data);
+      const initialOdos: Record<string, number> = {};
+      for (const item of data.items || []) {
+        initialOdos[item.vehicle_id] =
+          item.odometer_at_dispatch ?? item.vehicle?.odometer ?? 1000;
+      }
+      setOdoInputs(initialOdos);
     } catch (err: any) {
       setErrorMsg(err.message || 'Không thể tải thông tin lệnh điều chuyển.');
     } finally {
@@ -39,16 +66,75 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
     loadOrder();
   }, [params.id]);
 
+  const showSuccess = (msg: string) => {
+    setActionSuccess(msg);
+    setTimeout(() => setActionSuccess(null), 4000);
+    loadOrder();
+  };
+
   const handleApprove = async () => {
     if (!order) return;
     setProcessing(true);
     try {
       await approveTransferOrder(order.transfer_order_id);
-      setActionSuccess('Lệnh điều chuyển đã được phê duyệt thành công!');
-      setTimeout(() => setActionSuccess(null), 4000);
-      loadOrder();
+      showSuccess('Lệnh điều chuyển đã được phê duyệt thành công!');
     } catch (err: any) {
       alert(err.message || 'Lỗi phê duyệt lệnh');
+    } finally {
+      setProcessing(false);
+    }
+  };
+
+  const handleDispatch = async () => {
+    if (!order) return;
+    setProcessing(true);
+    try {
+      await dispatchTransferOrder(order.transfer_order_id, {
+        items: (order.items || []).map((item) => ({
+          vehicle_id: item.vehicle_id,
+          odometer_at_dispatch: Number(odoInputs[item.vehicle_id] ?? item.vehicle?.odometer ?? 0),
+        })),
+      });
+      showSuccess('Đã ghi nhận ODO xuất bến! Xe đã chuyển sang trạng thái IN_TRANSIT.');
+    } catch (err: any) {
+      alert(err.message || 'Lỗi xuất bến');
+    } finally {
+      setProcessing(false);
+    }
+  };
+
+  const handleReceive = async () => {
+    if (!order) return;
+    setProcessing(true);
+    try {
+      await receiveTransferOrder(order.transfer_order_id, {
+        items: (order.items || []).map((item) => ({
+          vehicle_id: item.vehicle_id,
+          odometer_at_receipt: Number(
+            odoInputs[item.vehicle_id] ?? item.odometer_at_dispatch ?? item.vehicle?.odometer ?? 0,
+          ),
+          is_damaged: !!damagedMap[item.vehicle_id],
+          condition_note: damagedMap[item.vehicle_id]
+            ? 'Phát sinh trầy xước khi vận chuyển, chuyển bảo dưỡng'
+            : 'Xe nguyên vẹn khi nhập trạm đích',
+        })),
+      });
+      showSuccess('Đã nhập bến thành công! Xe đã cập nhật về trạm đích.');
+    } catch (err: any) {
+      alert(err.message || 'Lỗi nhập bến');
+    } finally {
+      setProcessing(false);
+    }
+  };
+
+  const handleCancel = async () => {
+    if (!order) return;
+    setProcessing(true);
+    try {
+      await cancelTransferOrder(order.transfer_order_id);
+      showSuccess('Đã hủy lệnh điều chuyển.');
+    } catch (err: any) {
+      alert(err.message || 'Lỗi hủy lệnh');
     } finally {
       setProcessing(false);
     }
@@ -60,7 +146,6 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
         &larr; Quay lại danh sách điều chuyển
       </Link>
 
-      {/* Action Success Alert */}
       {actionSuccess && (
         <div className="p-3 bg-success-bg border border-success-border text-success text-xs rounded-sm flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4" />
@@ -71,7 +156,7 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
       {loading ? (
         <div className="p-12 text-center text-xs text-subtle bg-canvas border border-hairline rounded-md">
           <RefreshCw className="w-5 h-5 text-muted animate-spin mx-auto mb-2" />
-          <span>Đang tải chi tiết lệnh điều chuyển từ Backend...</span>
+          <span>Đang tải chi tiết lệnh điều chuyển...</span>
         </div>
       ) : errorMsg || !order ? (
         <div className="p-8 text-center text-xs text-danger bg-danger-bg border border-danger-border rounded-md">
@@ -91,9 +176,7 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
               </p>
             </div>
             <div>
-              <span className="px-3 py-1 rounded-sm text-xs font-medium bg-info-bg text-info border border-info-border">
-                {order.status}
-              </span>
+              <StatusBadge meta={TRANSFER_STATUS_META[order.status]} fallback={order.status} />
             </div>
           </div>
 
@@ -132,32 +215,82 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
               <table className="w-full text-left text-xs">
                 <thead className="bg-surface-soft border-b border-hairline text-muted">
                   <tr>
-                    <th className="px-3 py-2">Biển số</th>
-                    <th className="px-3 py-2">Dòng xe</th>
-                    <th className="px-3 py-2 text-right">ODO xuất bến</th>
-                    <th className="px-3 py-2 text-right">ODO nhập bến</th>
-                    <th className="px-3 py-2">Trạng thái xe</th>
+                    <th className="px-3 py-2 text-left whitespace-nowrap">Biển số</th>
+                    <th className="px-3 py-2 text-left whitespace-nowrap">Dòng xe</th>
+                    <th className="px-3 py-2 text-right whitespace-nowrap">ODO xuất bến</th>
+                    <th className="px-3 py-2 text-right whitespace-nowrap">ODO nhập bến</th>
+                    <th className="px-3 py-2 text-center whitespace-nowrap">Trạng thái</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-hairline">
                   {order.items?.map((item) => (
                     <tr key={item.transfer_item_id} className="hover:bg-surface-soft/60">
-                      <td className="px-3 py-2.5 font-mono font-medium text-ink">
-                        {item.vehicle?.license_plate || item.vehicle_id.slice(0, 8)}
+                      <td className="px-3 py-2.5 text-left whitespace-nowrap">
+                        <span className="inline-block font-mono font-semibold text-ink px-2 py-0.5 rounded-xs bg-surface-soft border border-border-strong">
+                          {item.vehicle?.license_plate || item.vehicle_id.slice(0, 8)}
+                        </span>
                       </td>
-                      <td className="px-3 py-2.5 text-body">
+                      <td className="px-3 py-2.5 text-left text-body">
                         {item.vehicle?.model?.model_name || 'Xe máy'}
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono tabular-nums text-subtle">
-                        {item.odometer_at_dispatch ? `${Number(item.odometer_at_dispatch).toLocaleString('vi-VN')} km` : '--'}
+                        {order.status === 'APPROVED' ? (
+                          <input
+                            type="number"
+                            value={odoInputs[item.vehicle_id] ?? 0}
+                            onChange={(e) =>
+                              setOdoInputs((prev) => ({
+                                ...prev,
+                                [item.vehicle_id]: Number(e.target.value),
+                              }))
+                            }
+                            className="w-24 h-7 px-2 border border-hairline rounded-xs text-right text-ink bg-canvas"
+                          />
+                        ) : item.odometer_at_dispatch ? (
+                          `${Number(item.odometer_at_dispatch).toLocaleString('vi-VN')} km`
+                        ) : (
+                          '--'
+                        )}
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono tabular-nums text-subtle">
-                        {item.odometer_at_receipt ? `${Number(item.odometer_at_receipt).toLocaleString('vi-VN')} km` : '--'}
+                        {order.status === 'IN_TRANSIT' ? (
+                          <div className="inline-flex items-center gap-2">
+                            <input
+                              type="number"
+                              value={odoInputs[item.vehicle_id] ?? 0}
+                              onChange={(e) =>
+                                setOdoInputs((prev) => ({
+                                  ...prev,
+                                  [item.vehicle_id]: Number(e.target.value),
+                                }))
+                              }
+                              className="w-24 h-7 px-2 border border-hairline rounded-xs text-right text-ink bg-canvas"
+                            />
+                            <label className="inline-flex items-center gap-1 text-[11px] text-danger cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={!!damagedMap[item.vehicle_id]}
+                                onChange={(e) =>
+                                  setDamagedMap((prev) => ({
+                                    ...prev,
+                                    [item.vehicle_id]: e.target.checked,
+                                  }))
+                                }
+                              />
+                              Hư hỏng
+                            </label>
+                          </div>
+                        ) : item.odometer_at_receipt ? (
+                          `${Number(item.odometer_at_receipt).toLocaleString('vi-VN')} km`
+                        ) : (
+                          '--'
+                        )}
                       </td>
-                      <td className="px-3 py-2.5">
-                        <span className="px-1.5 py-0.5 rounded-xs bg-surface-strong text-body text-[11px]">
-                          {item.status}
-                        </span>
+                      <td className="px-3 py-2.5 text-center whitespace-nowrap">
+                        <StatusBadge
+                          meta={TRANSFER_ITEM_STATUS_META[item.status]}
+                          fallback={item.status}
+                        />
                       </td>
                     </tr>
                   ))}
@@ -166,23 +299,114 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
             </div>
           </div>
 
-          {/* Actions for Manager/Admin */}
+          {/* Workflow Action Bars */}
           {order.status === 'PENDING' && (
-            <div className="p-4 bg-surface-soft border border-hairline rounded-sm flex items-center justify-between">
+            <div className="p-4 bg-surface-soft border border-hairline rounded-sm flex flex-wrap items-center justify-between gap-3">
               <div className="text-xs text-muted">
-                Lệnh đang chờ Quản lý chi nhánh hoặc Admin phê duyệt sức chứa bãi xe.
+                {canApprove
+                  ? 'Lệnh đang chờ Quản lý chi nhánh hoặc Admin phê duyệt sức chứa bãi xe.'
+                  : 'Lệnh đang chờ Quản lý chi nhánh hoặc Admin phê duyệt (Nhân viên không có quyền duyệt).'}
+              </div>
+              {canApprove && (
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setConfirmAction('CANCEL')}
+                    disabled={processing}
+                    className="h-9 px-3 rounded-md border border-danger-border text-danger hover:bg-danger-bg text-xs font-medium inline-flex items-center gap-1"
+                  >
+                    <XCircle className="w-3.5 h-3.5" />
+                    Hủy lệnh
+                  </button>
+                  <button
+                    onClick={() => setConfirmAction('APPROVE')}
+                    disabled={processing}
+                    className="h-9 px-4 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium disabled:opacity-50 transition-colors"
+                  >
+                    {processing ? 'Đang duyệt...' : 'Phê duyệt lệnh'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {order.status === 'APPROVED' && (
+            <div className="p-4 bg-info-bg/50 border border-info-border rounded-sm flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-info">
+                Nhập ODO xuất bến ở bảng trên và xác nhận cho xe tải rời trạm nguồn.
+              </div>
+              <div className="flex items-center gap-2">
+                {canApprove && (
+                  <button
+                    onClick={() => setConfirmAction('CANCEL')}
+                    disabled={processing}
+                    className="h-9 px-3 rounded-md border border-danger-border text-danger bg-canvas hover:bg-danger-bg text-xs font-medium"
+                  >
+                    Hủy lệnh
+                  </button>
+                )}
+                <button
+                  onClick={() => setConfirmAction('DISPATCH')}
+                  disabled={processing}
+                  className="h-9 px-4 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium inline-flex items-center gap-1.5"
+                >
+                  <Truck className="w-3.5 h-3.5" />
+                  <span>{processing ? 'Đang xử lý...' : 'Xác nhận Xuất bến'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {order.status === 'IN_TRANSIT' && (
+            <div className="p-4 bg-success-bg/50 border border-success-border rounded-sm flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-success">
+                Khi xe đến trạm đích, kiểm tra ODO nhập bến và xác nhận hoàn tất điều chuyển.
               </div>
               <button
-                onClick={handleApprove}
+                onClick={() => setConfirmAction('RECEIVE')}
                 disabled={processing}
-                className="h-9 px-4 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium disabled:opacity-50 transition-colors"
+                className="h-9 px-4 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium inline-flex items-center gap-1.5"
               >
-                {processing ? 'Đang duyệt...' : 'Phê duyệt lệnh'}
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>{processing ? 'Đang xử lý...' : 'Xác nhận Nhập bến & Hoàn tất'}</span>
               </button>
             </div>
           )}
         </div>
       )}
+
+      <ConfirmModal
+        open={!!confirmAction}
+        variant={confirmAction === 'CANCEL' ? 'danger' : 'primary'}
+        loading={processing}
+        title={
+          confirmAction === 'APPROVE'
+            ? 'Phê duyệt lệnh điều chuyển?'
+            : confirmAction === 'DISPATCH'
+              ? 'Xác nhận xe tải xuất bến?'
+              : confirmAction === 'RECEIVE'
+                ? 'Xác nhận nhập bến tại trạm đích?'
+                : 'Hủy lệnh điều chuyển này?'
+        }
+        description={
+          confirmAction === 'APPROVE'
+            ? 'Lệnh sẽ chuyển sang trạng thái Đã duyệt để nhân viên trạm nguồn tiến hành bốc xe lên xe tải.'
+            : confirmAction === 'DISPATCH'
+              ? 'Trạng thái các xe trong lệnh sẽ chuyển sang Đang chuyển trạm cùng chỉ số ODO xuất bến vừa nhập.'
+              : confirmAction === 'RECEIVE'
+                ? 'Các xe nguyên vẹn sẽ cập nhật vị trí sang trạm đích ở trạng thái Sẵn sàng; xe đánh dấu hư hỏng sẽ chuyển Bảo dưỡng.'
+                : 'Lệnh điều chuyển sẽ bị hủy và giải phóng toàn bộ xe đang giữ trong lệnh.'
+        }
+        confirmLabel={confirmAction === 'CANCEL' ? 'Hủy lệnh' : 'Xác nhận'}
+        onCancel={() => setConfirmAction(null)}
+        onConfirm={async () => {
+          const act = confirmAction;
+          setConfirmAction(null);
+          if (act === 'APPROVE') await handleApprove();
+          else if (act === 'DISPATCH') await handleDispatch();
+          else if (act === 'RECEIVE') await handleReceive();
+          else if (act === 'CANCEL') await handleCancel();
+        }}
+      />
     </div>
   );
 }

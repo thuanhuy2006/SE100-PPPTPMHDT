@@ -11,7 +11,7 @@ import {
   CheckCircle2,
   Bike,
 } from 'lucide-react';
-import { createTransferOrder } from '@/services/transfer.service';
+import { createTransferOrder, fetchTransferOrders } from '@/services/transfer.service';
 import { fetchBranches, fetchBranchCapacity } from '@/services/branch.service';
 import { fetchVehicles } from '@/services/fleet.service';
 import type { Branch, BranchCapacityResponse, Vehicle } from '@shared/types';
@@ -47,12 +47,23 @@ export default function CreateTransferPage() {
     });
   }, []);
 
-  // When source branch changes, fetch available vehicles
+  // When source branch changes, fetch available vehicles not already locked in another PENDING/APPROVED transfer
   useEffect(() => {
     if (!fromBranchId) return;
-    fetchVehicles({ branchId: fromBranchId, status: 'AVAILABLE' })
-      .then((vList) => {
-        setAvailableVehicles(vList || []);
+    Promise.all([
+      fetchVehicles({ branchId: fromBranchId, status: 'AVAILABLE' }),
+      fetchTransferOrders(fromBranchId),
+    ])
+      .then(([vList, orders]) => {
+        const lockedIds = new Set<string>();
+        for (const ord of orders || []) {
+          if (ord.status === 'PENDING' || ord.status === 'APPROVED') {
+            for (const it of ord.items || []) {
+              if (it.status !== 'CANCELLED') lockedIds.add(it.vehicle_id);
+            }
+          }
+        }
+        setAvailableVehicles((vList || []).filter((v) => !lockedIds.has(v.vehicle_id)));
         setSelectedVehicleIds([]);
       })
       .catch(() => setAvailableVehicles([]));

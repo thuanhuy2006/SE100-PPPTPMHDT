@@ -1,5 +1,6 @@
 import './globals.css';
 import AdminShell from '@/components/AdminShell';
+import { ToastProvider } from '@/components/ToastProvider';
 
 export const metadata = {
   title: 'MotoRental Admin - Hệ thống Quản lý Vận hành & Cho Thuê Xe Máy',
@@ -10,7 +11,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="vi">
       <body className="bg-surface-soft text-body antialiased selection:bg-info-bg selection:text-info">
-        <AdminShell>{children}</AdminShell>
+        <ToastProvider>
+          <AdminShell>{children}</AdminShell>
+        </ToastProvider>
       </body>
     </html>
   );

@@ -4,7 +4,8 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Eye, EyeOff, ShieldCheck, ArrowRight, User, AlertCircle } from 'lucide-react';
-import { loginAdmin } from '@/services/auth.service';
+import { loginAdmin, quickLoginAdmin } from '@/services/auth.service';
+import { IS_DEMO_MODE } from '@/services/demo-store';
 
 /**
  * ============================================================================
@@ -185,10 +186,42 @@ export default function LoginPage() {
             </div>
           </form>
 
+          {/* Demo Quick Login */}
+          {IS_DEMO_MODE && (
+            <div className="mt-6 pt-5 border-t border-hairline space-y-2.5">
+              <div className="text-xs font-medium text-muted text-center">
+                Đăng nhập nhanh (Chế độ Demo Frontend)
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { role: 'ADMIN', label: 'Admin' },
+                    { role: 'MANAGER', label: 'Quản lý Q1' },
+                    { role: 'STAFF', label: 'Nhân viên' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.role}
+                    type="button"
+                    onClick={async () => {
+                      await quickLoginAdmin(item.role);
+                      router.push('/');
+                    }}
+                    className="h-9 px-2 rounded-sm border border-hairline bg-surface-soft hover:bg-surface-strong text-xs font-medium text-ink transition-colors"
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Authentication System Info */}
-          <div className="mt-7 pt-5 border-t border-hairline text-center">
+          <div className="mt-5 pt-4 border-t border-hairline text-center">
             <p className="text-xs text-muted leading-relaxed">
-              Xác thực trực tiếp qua tài khoản Quản trị viên (Admin) hoặc Nhân viên (Staff) đã được đăng ký trên cơ sở dữ liệu Supabase Auth.
+              {IS_DEMO_MODE
+                ? 'Đang chạy chế độ Demo Mock Local — mọi tài khoản đều đăng nhập trực tiếp không cần Backend.'
+                : 'Xác thực trực tiếp qua tài khoản Quản trị viên (Admin) hoặc Nhân viên (Staff) trên Supabase Auth.'}
             </p>
           </div>
         </div>
