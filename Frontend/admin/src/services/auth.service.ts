@@ -1,13 +1,6 @@
-/**
- * ============================================================================
- * AUTH & SESSION SERVICE (ADMIN & OPERATIONS PORTAL)
- * ============================================================================
- * Direct connection to NestJS Auth Controller & Supabase Auth.
- * Manages JWT tokens, administrative sessions, and user profiles.
- * ============================================================================
- */
-
-import { adminApiClient, setAdminToken, setAdminUser, clearAdminAuth } from './api-client';
+import { adminApiClient, setAdminToken, setAdminUser, clearAdminAuth, getAdminUser } from './api-client';
+import { IS_DEMO_MODE } from './demo-store';
+import { MOCK_STAFF_ACCOUNTS } from '../../../mock-data';
 
 export interface LoginResponse {
   access_token: string;
@@ -22,10 +15,28 @@ export interface LoginResponse {
   };
 }
 
-/**
- * Đăng nhập tài khoản nhân viên / quản trị viên qua Backend NestJS
- */
 export async function loginAdmin(identifier: string, password: string): Promise<LoginResponse> {
+  if (IS_DEMO_MODE) {
+    const ident = identifier.trim().toLowerCase();
+    const matched =
+      Object.values(MOCK_STAFF_ACCOUNTS).find(
+        (acc) => acc.email.toLowerCase() === ident || acc.phone === ident,
+      ) ||
+      (ident.includes('manager')
+        ? MOCK_STAFF_ACCOUNTS.MANAGER
+        : ident.includes('staff') || ident.includes('sang')
+          ? MOCK_STAFF_ACCOUNTS.STAFF
+          : MOCK_STAFF_ACCOUNTS.ADMIN);
+
+    const demoResponse: LoginResponse = {
+      access_token: `demo-jwt-${matched.id}`,
+      user: matched,
+    };
+    setAdminToken(demoResponse.access_token);
+    setAdminUser(demoResponse.user);
+    return demoResponse;
+  }
+
   const data = await adminApiClient<LoginResponse>('/auth/login', {
     method: 'POST',
     body: JSON.stringify({ identifier, password }),
@@ -39,17 +50,24 @@ export async function loginAdmin(identifier: string, password: string): Promise<
   return data;
 }
 
-/**
- * Lấy thông tin hồ sơ của tài khoản đang đăng nhập
- */
+export async function quickLoginAdmin(role: 'ADMIN' | 'MANAGER' | 'STAFF'): Promise<LoginResponse> {
+  const account = MOCK_STAFF_ACCOUNTS[role];
+  const response: LoginResponse = {
+    access_token: `demo-jwt-${account.id}`,
+    user: account,
+  };
+  setAdminToken(response.access_token);
+  setAdminUser(response.user);
+  return response;
+}
+
 export async function fetchCurrentUserProfile(): Promise<any> {
+  if (IS_DEMO_MODE) {
+    return getAdminUser() || MOCK_STAFF_ACCOUNTS.ADMIN;
+  }
   return adminApiClient('/auth/me');
 }
 
-/**
- * Đăng xuất khỏi ca trực và xoá sạch phiên làm việc trên trình duyệt
- */
 export function logoutAdmin(): void {
   clearAdminAuth();
 }
-

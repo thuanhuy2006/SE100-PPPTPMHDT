@@ -1,30 +1,140 @@
-/**
- * ============================================================================
- * DEBT & RECEIVABLES SERVICE
- * ============================================================================
- * Connects to NestJS Debts Controller (/api/v1/debts).
- * Manages outstanding damage compensations, late fees, and customer restriction flags.
- * ============================================================================
- */
-
 import { adminApiClient } from './api-client';
-import type { ReceivableDebt } from '@shared/types';
+import { IS_DEMO_MODE, loadDemoDb, saveDemoDb, makeDemoId } from './demo-store';
+import type { ReceivableDebt, Customer, StandardActionResponse } from '@shared/types';
 
-/**
- * Lấy danh sách các khoản nợ phải thu phát sinh từ hợp đồng
- */
-export async function fetchDebts(customerId?: string, status?: string): Promise<ReceivableDebt[]> {
+export interface HydratedDebt extends ReceivableDebt {
+  customer?: Customer;
+}
+
+export async function fetchDebts(customerId?: string, status?: string): Promise<HydratedDebt[]> {
+  if (IS_DEMO_MODE) {
+    const db = loadDemoDb();
+    return db.debts
+      .filter((d) => {
+        if (customerId && d.customer_id !== customerId) return false;
+        if (status && d.status !== status) return false;
+        return true;
+      })
+      .map((d) => ({
+        ...d,
+        customer: db.customers.find((c) => c.customer_id === d.customer_id),
+      }));
+  }
+
   const params = new URLSearchParams();
   if (customerId) params.set('customerId', customerId);
   if (status) params.set('status', status);
   const qs = params.toString();
-  return adminApiClient<ReceivableDebt[]>(`/debts${qs ? `?${qs}` : ''}`);
+  return adminApiClient<HydratedDebt[]>(`/debts${qs ? `?${qs}` : ''}`);
 }
 
-/**
- * Lấy thống kê tổng số tiền nợ chưa thanh toán và số lượng khoản nợ
- */
 export async function fetchDebtSummary(): Promise<{ total_unpaid_amount: number; count: number }> {
+  if (IS_DEMO_MODE) {
+    const db = loadDemoDb();
+    const unpaid = db.debts.filter((d) => d.status === 'UNPAID');
+    return {
+      total_unpaid_amount: unpaid.reduce((sum, d) => sum + Number(d.amount || 0), 0),
+      count: unpaid.length,
+    };
+  }
   return adminApiClient<{ total_unpaid_amount: number; count: number }>('/debts/summary');
 }
 
+export async function settleDebt(debtId: string): Promise<StandardActionResponse> {
+  if (IS_DEMO_MODE) {
+    const db = loadDemoDb();
+    const debt = db.debts.find((d) => d.debt_id === debtId);
+    if (!debt) throw new Error('Không tìm thấy khoản nợ');
+    debt.status = 'PAID';
+
+    db.transactions.unshift({
+      transaction_id: makeDemoId('tx'),
+      debt_id: debt.debt_id,
+      agreement_id: debt.agreement_id,
+      branch_id: db.branches[0]?.branch_id || null,
+      transaction_type: 'DEBT_PAYMENT',
+      payment_method: 'CASH',
+      amount: debt.amount,
+      status: 'SUCCESS',
+      created_at: new Date().toISOString(),
+    });
+
+    const remainingUnpaid = db.debts.filter(
+      (d) => d.customer_id === debt.customer_id && d.status === 'UNPAID',
+    ).length;
+    if (remainingUnpaid === 0) {
+      const cust = db.customers.find((c) => c.customer_id === debt.customer_id);
+      if (cust) cust.is_restricted = false;
+    }
+
+    saveDemoDb(db);
+    return { success: true, message: 'Đã gạch nợ thành công' };
+  }
+
+  await adminApiClient(`/debts/${debtId}`, {
+    method: 'PUT',
+    body: JSON.stringify({ status: 'PAID' }),
+  });
+  return { success: true, message: 'Đã gạch nợ thành công' };
+}
+
+/**
+ * Gia lap he thong TU DONG quet nguon du lieu phat nguoi CSGT theo bien so,
+ * doi chieu khoang thoi gian thue cua hop dong va tu dong sinh cong no TRAFFIC_FINE.
+ */
+export async function runAutoTrafficFineScan(): Promise<{
+  scannedVehicles: number;
+  newViolations: number;
+  scannedAt: string;
+  summary: string;
+}> {
+  const db = loadDemoDb();
+  const nowIso = new Date().toISOString();
+  db.lastTrafficFineScanAt = nowIso;
+
+  // Check if demo violation already exists to avoid spamming duplicates
+  const alreadyFound = db.debts.some(
+    (d) => d.debt_type === 'TRAFFIC_FINE' && d.agreement_id === 'ag000003-0000-0000-0000-000000000003',
+  );
+
+  if (alreadyFound) {
+    saveDemoDb(db);
+    return {
+      scannedVehicles: db.vehicles.length,
+      newViolations: 0,
+      scannedAt: nowIso,
+      summary: `Đã tự động quét ${db.vehicles.length} biển số qua API CSGT. Không phát hiện vi phạm phạt nguội mới.`,
+    };
+  }
+
+  const targetAg =
+    db.agreements.find((a) => a.agreement_id === 'ag000003-0000-0000-0000-000000000003') ||
+    db.agreements[0];
+
+  if (targetAg) {
+    db.debts.unshift({
+      debt_id: makeDemoId('fine'),
+      customer_id: targetAg.customer_id,
+      agreement_id: targetAg.agreement_id,
+      item_id: targetAg.items?.[0]?.item_id || null,
+      debt_type: 'TRAFFIC_FINE',
+      amount: 350000,
+      due_date: new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10),
+      description:
+        '[Tự động quét CSGT] Vượt quá tốc độ quy định (58/50 km/h) tại Đèo Prenn, TP. Đà Lạt — Biển số 49-B1 666.66 (kèm ảnh camera phạt nguội).',
+      evidence_url: 'https://images.unsplash.com/photo-1558981403-c5f9899a28bc?w=400',
+      status: 'UNPAID',
+      created_at: nowIso,
+    });
+    const cust = db.customers.find((c) => c.customer_id === targetAg.customer_id);
+    if (cust) cust.is_restricted = true;
+  }
+
+  saveDemoDb(db);
+  return {
+    scannedVehicles: db.vehicles.length,
+    newViolations: 1,
+    scannedAt: nowIso,
+    summary: `Hệ thống đã tự động quét ${db.vehicles.length} biển số: phát hiện 01 vi phạm phạt nguội mới tại Đèo Prenn (49-B1 666.66) và tự động tạo công nợ 350.000 đ.`,
+  };
+}
