@@ -20,8 +20,14 @@ import {
   fetchVehicles,
   fetchVehicleModels,
   updateVehicle,
+  logThirdPartyMaintenance,
 } from '@/services/fleet.service';
 import { fetchBranches } from '@/services/branch.service';
+import {
+  VEHICLE_STATUS_META,
+  VEHICLE_TYPE_LABELS,
+  StatusBadge,
+} from '@/lib/labels';
 import type {
   Vehicle,
   VehicleStatus,
@@ -49,10 +55,13 @@ export default function FleetVehiclesPage() {
   const [selectedStatus, setSelectedStatus] = useState<VehicleStatus | undefined>(undefined);
   const [searchPlate, setSearchPlate] = useState<string>('');
 
-  // Status Change Modal
+  // Status Change & 3rd-Party Garage Maintenance Modal
   const [statusModalOpen, setStatusModalOpen] = useState(false);
   const [targetVehicle, setTargetVehicle] = useState<Vehicle | null>(null);
   const [newStatus, setNewStatus] = useState<VehicleStatus>('AVAILABLE');
+  const [garageName, setGarageName] = useState('Gara Honda Phát Tiến Đà Lạt (Bên thứ 3)');
+  const [workSummary, setWorkSummary] = useState('Bảo dưỡng định kỳ / thay nhớt, kiểm tra phanh');
+  const [maintCost, setMaintCost] = useState<number>(350000);
   const [updating, setUpdating] = useState(false);
   const [successToast, setSuccessToast] = useState<string | null>(null);
 
@@ -94,12 +103,25 @@ export default function FleetVehiclesPage() {
 
     setUpdating(true);
     try {
-      await updateVehicle(targetVehicle.vehicle_id, {
-        status: newStatus,
-      });
+      const isMaintenanceFlow =
+        newStatus === 'MAINTENANCE' || targetVehicle.status === 'MAINTENANCE';
+      if (isMaintenanceFlow && (newStatus === 'MAINTENANCE' || newStatus === 'AVAILABLE')) {
+        await logThirdPartyMaintenance({
+          vehicle_id: targetVehicle.vehicle_id,
+          target_status: newStatus,
+          garage_name: garageName.trim() || 'Gara đối tác bên thứ 3',
+          work_summary: workSummary.trim() || 'Bảo dưỡng / sửa chữa xe',
+          cost: Number(maintCost) || 0,
+          next_maintenance_odo: targetVehicle.odometer + (targetVehicle.maintenance_interval_km || 2000),
+        });
+      } else {
+        await updateVehicle(targetVehicle.vehicle_id, {
+          status: newStatus,
+        });
+      }
 
       setStatusModalOpen(false);
-      setSuccessToast(`Đã chuyển trạng thái xe ${targetVehicle.license_plate} sang ${newStatus}`);
+      setSuccessToast(`Đã cập nhật trạng thái xe ${targetVehicle.license_plate} sang ${newStatus}`);
       setTimeout(() => setSuccessToast(null), 4000);
       loadData();
     } catch (err: any) {
@@ -235,97 +257,104 @@ export default function FleetVehiclesPage() {
 
       {/* Vehicle Data Table */}
       <div className="bg-canvas border border-hairline rounded-md overflow-hidden shadow-subtle">
-        <table className="w-full text-left text-sm">
-          <thead className="bg-surface-soft border-b border-hairline text-xs font-medium text-muted">
-            <tr>
-              <th className="px-4 py-3">Biển số</th>
-              <th className="px-4 py-3">Dòng xe & Phân khúc</th>
-              <th className="px-4 py-3">Chi nhánh đỗ xe</th>
-              <th className="px-4 py-3 text-right">Số km ODO</th>
-              <th className="px-4 py-3">Bảo hiểm TNDS</th>
-              <th className="px-4 py-3">Trạng thái</th>
-              <th className="px-4 py-3 text-right">Thao tác nhanh</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-hairline">
-            {loading ? (
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm min-w-[860px]">
+            <thead className="bg-surface-soft border-b border-hairline text-xs font-medium text-muted">
               <tr>
-                <td colSpan={7} className="px-4 py-12 text-center text-xs text-subtle">
-                  <div className="flex flex-col items-center justify-center gap-2">
-                    <RefreshCw className="w-5 h-5 text-muted animate-spin" />
-                    <span>Đang tải danh sách đội xe từ Backend NestJS (Port 5000)...</span>
-                  </div>
-                </td>
+                <th className="px-4 py-3 whitespace-nowrap">Biển số</th>
+                <th className="px-4 py-3 whitespace-nowrap">Dòng xe & Phân khúc</th>
+                <th className="px-4 py-3 whitespace-nowrap">Chi nhánh đỗ xe</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">Số km ODO</th>
+                <th className="px-4 py-3 whitespace-nowrap">Bảo hiểm TNDS</th>
+                <th className="px-4 py-3 whitespace-nowrap">Trạng thái</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">Thao tác nhanh</th>
               </tr>
-            ) : filteredVehicles.length === 0 ? (
-              <tr>
-                <td colSpan={7} className="px-4 py-12 text-center text-xs text-subtle">
-                  Không tìm thấy xe vật lý nào theo điều kiện lọc.
-                </td>
-              </tr>
-            ) : (
-              filteredVehicles.map((v) => {
-                return (
-                  <tr key={v.vehicle_id} className="hover:bg-surface-soft/60 transition-colors">
-                    {/* Plate chip (DESIGN.md: mono, border border-strong, rounded-xs) */}
-                    <td className="px-4 py-3">
-                      <span className="font-mono font-medium text-ink text-xs px-2 py-0.5 bg-canvas border border-border-strong rounded-xs inline-block">
-                        {v.license_plate}
-                      </span>
-                    </td>
-
-                    {/* Model name */}
-                    <td className="px-4 py-3 text-xs">
-                      <div className="font-medium text-ink">
-                        {v.model?.model_name || 'Đang cập nhật'}
-                      </div>
-                      <div className="text-[11px] text-subtle">
-                        {v.model?.vehicle_type || 'SCOOTER'} &middot; {v.model?.brand || 'Honda'}
-                      </div>
-                    </td>
-
-                    {/* Branch */}
-                    <td className="px-4 py-3 text-xs text-body">
-                      {v.branch?.branch_name || 'Chưa gán trạm'}
-                    </td>
-
-                    {/* ODO */}
-                    <td className="px-4 py-3 text-xs text-right font-mono tabular-nums text-ink">
-                      {Number(v.odometer).toLocaleString('vi-VN')} km
-                    </td>
-
-                    {/* Insurance date */}
-                    <td className="px-4 py-3 text-xs text-subtle">
-                      {v.insurance_expiry_date ? (
-                        <span>{new Date(v.insurance_expiry_date).toLocaleDateString('vi-VN')}</span>
-                      ) : (
-                        <span className="text-warning flex items-center gap-1">
-                          <AlertTriangle className="w-3.5 h-3.5" />
-                          <span>Cần cập nhật</span>
+            </thead>
+            <tbody className="divide-y divide-hairline">
+              {loading ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-12 text-center text-xs text-subtle">
+                    <div className="flex flex-col items-center justify-center gap-2">
+                      <RefreshCw className="w-5 h-5 text-muted animate-spin" />
+                      <span>Đang tải danh sách đội xe...</span>
+                    </div>
+                  </td>
+                </tr>
+              ) : filteredVehicles.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-12 text-center text-xs text-subtle">
+                    Không tìm thấy xe vật lý nào theo điều kiện lọc.
+                  </td>
+                </tr>
+              ) : (
+                filteredVehicles.map((v) => {
+                  return (
+                    <tr key={v.vehicle_id} className="hover:bg-surface-soft/60 transition-colors">
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <span className="inline-block whitespace-nowrap font-mono font-medium text-ink text-xs px-2 py-0.5 bg-canvas border border-border-strong rounded-xs">
+                          {v.license_plate}
                         </span>
-                      )}
-                    </td>
+                      </td>
 
-                    {/* Status */}
-                    <td className="px-4 py-3 text-xs">
-                      {getStatusBadge(v.status)}
-                    </td>
+                      <td className="px-4 py-3 text-xs whitespace-nowrap">
+                        <div className="font-medium text-ink">
+                          {v.model?.model_name || 'Đang cập nhật'}
+                        </div>
+                        <div className="text-[11px] text-subtle">
+                          {v.model?.vehicle_type ? VEHICLE_TYPE_LABELS[v.model.vehicle_type] : 'Xe máy'} &middot; {v.model?.brand || 'Honda'}
+                        </div>
+                      </td>
 
-                    {/* Actions */}
-                    <td className="px-4 py-3 text-xs text-right">
-                      <button
-                        onClick={() => handleOpenStatusModal(v)}
-                        className="text-xs font-medium text-link hover:text-link-active"
-                      >
-                        Đổi trạng thái
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })
-            )}
-          </tbody>
-        </table>
+                      <td className="px-4 py-3 text-xs text-body whitespace-nowrap">
+                        {v.branch?.branch_name || 'Chưa gán trạm'}
+                      </td>
+
+                      <td className="px-4 py-3 text-xs text-right font-mono tabular-nums text-ink whitespace-nowrap">
+                        <div>{Number(v.odometer).toLocaleString('vi-VN')} km</div>
+                        {v.odometer - (v.last_maintenance_odo || 0) >=
+                          (v.maintenance_interval_km || 2000) - 200 && (
+                          <div className="text-[10px] text-warning font-sans font-medium">
+                            Sắp đến kỳ bảo dưỡng
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="px-4 py-3 text-xs text-subtle whitespace-nowrap">
+                        {v.insurance_expiry_date ? (
+                          <span>{new Date(v.insurance_expiry_date).toLocaleDateString('vi-VN')}</span>
+                        ) : (
+                          <span className="text-warning flex items-center gap-1">
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                            <span>Cần cập nhật</span>
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="px-4 py-3 text-xs whitespace-nowrap">
+                        <StatusBadge meta={VEHICLE_STATUS_META[v.status]} fallback={v.status} />
+                      </td>
+
+                      <td className="px-4 py-3 text-xs text-right space-x-2 whitespace-nowrap">
+                        <Link
+                          href="/fleet/gps"
+                          className="text-xs font-medium text-muted hover:text-ink"
+                        >
+                          GPS
+                        </Link>
+                        <button
+                          onClick={() => handleOpenStatusModal(v)}
+                          className="text-xs font-medium text-link hover:text-link-active"
+                        >
+                          Đổi trạng thái
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       {/* =========================================================================
@@ -355,14 +384,44 @@ export default function FleetVehiclesPage() {
                 onChange={(e) => setNewStatus(e.target.value as VehicleStatus)}
                 className="w-full h-10 px-3 text-sm bg-canvas border border-hairline rounded-sm text-ink focus:border-info-border"
               >
-                <option value="AVAILABLE">AVAILABLE (Sẵn sàng cho thuê)</option>
-                <option value="CLEANING">CLEANING (Chờ rửa & vệ sinh)</option>
-                <option value="MAINTENANCE">MAINTENANCE (Bảo dưỡng định kỳ / Sửa chữa)</option>
-                <option value="RENTED">RENTED (Đang cho thuê)</option>
+                <option value="AVAILABLE">Sẵn sàng cho thuê</option>
+                <option value="CLEANING">Chờ rửa & vệ sinh</option>
+                <option value="MAINTENANCE">Gửi bảo dưỡng / Gara bên thứ 3</option>
+                <option value="RENTED">Đang cho thuê</option>
               </select>
-              <p className="text-xs text-subtle">
-                Trạng thái mới sẽ được đồng bộ tức thì lên cơ sở dữ liệu Supabase.
-              </p>
+
+              {(newStatus === 'MAINTENANCE' || targetVehicle.status === 'MAINTENANCE') && (
+                <div className="p-3 bg-surface-soft border border-hairline rounded-sm space-y-2.5 text-xs">
+                  <div className="font-medium text-ink">
+                    Thông tin Gara bên thứ 3 (không cần tài khoản đối tác)
+                  </div>
+                  <div>
+                    <label className="block text-muted mb-1">Tên Gara / Đơn vị sửa chữa</label>
+                    <input
+                      value={garageName}
+                      onChange={(e) => setGarageName(e.target.value)}
+                      className="w-full h-8 px-2 border border-hairline rounded-xs bg-canvas text-ink"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-muted mb-1">Hạng mục sửa chữa / bảo dưỡng</label>
+                    <input
+                      value={workSummary}
+                      onChange={(e) => setWorkSummary(e.target.value)}
+                      className="w-full h-8 px-2 border border-hairline rounded-xs bg-canvas text-ink"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-muted mb-1">Chi phí dự kiến / quyết toán (VNĐ)</label>
+                    <input
+                      type="number"
+                      value={maintCost}
+                      onChange={(e) => setMaintCost(Number(e.target.value))}
+                      className="w-full h-8 px-2 border border-hairline rounded-xs bg-canvas text-ink font-mono"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-3 border-t border-hairline">

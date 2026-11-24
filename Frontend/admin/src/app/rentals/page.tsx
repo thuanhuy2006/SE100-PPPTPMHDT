@@ -17,12 +17,26 @@ import {
 import {
   fetchRentalAgreements,
   assignVehicleToAgreement,
+  confirmAgreementDeposit,
+  cancelRentalAgreement,
+  createWalkInDemoAgreement,
+  extendRentalAgreement,
+  markAgreementOverdue,
+  reportRentalIncident,
 } from '@/services/rental.service';
-import { fetchVehicles } from '@/services/fleet.service';
+import { fetchVehicles, fetchVehicleModels } from '@/services/fleet.service';
+import { fetchCustomers } from '@/services/customer.service';
+import { fetchBranches } from '@/services/branch.service';
+import { AGREEMENT_STATUS_META, StatusBadge } from '@/lib/labels';
+import ConfirmModal from '@/components/ConfirmModal';
+import { useToast } from '@/components/ToastProvider';
 import type {
   RentalAgreement,
   AgreementStatus,
   Vehicle,
+  Customer,
+  Branch,
+  VehicleModel,
 } from '@shared/types';
 
 const STATUS_TABS: { label: string; value?: AgreementStatus }[] = [
@@ -30,11 +44,13 @@ const STATUS_TABS: { label: string; value?: AgreementStatus }[] = [
   { label: 'Chờ cọc (15p)', value: 'PENDING_DEPOSIT' },
   { label: 'Đã cọc (Chờ giao)', value: 'CONFIRMED' },
   { label: 'Đang thuê', value: 'CHECKED_OUT' },
+  { label: 'Xử lý sự cố', value: 'INCIDENT_PROCESSING' },
   { label: 'Hoàn thành', value: 'COMPLETED' },
   { label: 'Đã hủy', value: 'CANCELLED' },
 ];
 
 export default function RentalsAdminPage() {
+  const toast = useToast();
   const [agreements, setAgreements] = useState<RentalAgreement[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<AgreementStatus | undefined>(undefined);
@@ -48,6 +64,166 @@ export default function RentalsAdminPage() {
   const [assigning, setAssigning] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
   const [actionSuccessMessage, setActionSuccessMessage] = useState<string | null>(null);
+
+  // Walk-in creation modal state
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [models, setModels] = useState<VehicleModel[]>([]);
+  const [walkInCustomerId, setWalkInCustomerId] = useState('');
+  const [walkInBranchId, setWalkInBranchId] = useState('');
+  const [walkInModelId, setWalkInModelId] = useState('');
+  const [walkInDays, setWalkInDays] = useState(2);
+
+  // Extend & Incident modals
+  const [extendTarget, setExtendTarget] = useState<RentalAgreement | null>(null);
+  const [extraDays, setExtraDays] = useState(1);
+
+  const [incidentTarget, setIncidentTarget] = useState<RentalAgreement | null>(null);
+  const [incidentAction, setIncidentAction] = useState<'SWAP_VEHICLE' | 'RESCUE_STOP' | 'VEHICLE_LOST'>('SWAP_VEHICLE');
+  const [incidentDesc, setIncidentDesc] = useState('');
+  const [swapVehicles, setSwapVehicles] = useState<Vehicle[]>([]);
+  const [swapVehicleId, setSwapVehicleId] = useState('');
+  const [lostCompAmount, setLostCompAmount] = useState(25000000);
+
+  // Confirm Modal state
+  const [confirmState, setConfirmState] = useState<{
+    open: boolean;
+    title: string;
+    description: string;
+    variant: 'danger' | 'warning' | 'primary';
+    confirmLabel: string;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
+
+  const handleOpenIncidentModal = async (ag: RentalAgreement) => {
+    setIncidentTarget(ag);
+    setIncidentAction('SWAP_VEHICLE');
+    setIncidentDesc('');
+    const avail = await fetchVehicles({ status: 'AVAILABLE' });
+    setSwapVehicles(avail || []);
+    setSwapVehicleId(avail?.[0]?.vehicle_id || '');
+  };
+
+  const handleConfirmExtend = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!extendTarget) return;
+    try {
+      const res = await extendRentalAgreement(extendTarget.agreement_id, Number(extraDays));
+      setExtendTarget(null);
+      setActionSuccessMessage(res.message);
+      setTimeout(() => setActionSuccessMessage(null), 4000);
+      loadAgreements();
+    } catch (err: any) {
+      alert(err.message || 'Không thể gia hạn hợp đồng');
+    }
+  };
+
+  const handleMarkOverdue = (agreementId: string) => {
+    setConfirmState({
+      open: true,
+      variant: 'warning',
+      title: 'Đánh dấu hợp đồng quá hạn trả xe?',
+      description: `Hệ thống sẽ gắn cờ Quá hạn cho hợp đồng #${agreementId.slice(0, 8).toUpperCase()} và gửi cảnh báo cho Quản lý chi nhánh.`,
+      confirmLabel: 'Đặt cờ Quá hạn',
+      onConfirm: async () => {
+        const res = await markAgreementOverdue(agreementId);
+        setConfirmState(null);
+        setActionSuccessMessage(res.message);
+        setTimeout(() => setActionSuccessMessage(null), 4000);
+        loadAgreements();
+      },
+    });
+  };
+
+  const handleSubmitIncident = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!incidentTarget || !incidentDesc.trim()) return;
+    try {
+      const res = await reportRentalIncident({
+        agreement_id: incidentTarget.agreement_id,
+        action: incidentAction,
+        description: incidentDesc.trim(),
+        new_vehicle_id: incidentAction === 'SWAP_VEHICLE' ? swapVehicleId : undefined,
+        compensation_amount: incidentAction === 'VEHICLE_LOST' ? Number(lostCompAmount) : undefined,
+      });
+      setIncidentTarget(null);
+      setActionSuccessMessage(res.message);
+      setTimeout(() => setActionSuccessMessage(null), 5000);
+      loadAgreements();
+    } catch (err: any) {
+      alert(err.message || 'Lỗi xử lý sự cố');
+    }
+  };
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const q = new URLSearchParams(window.location.search).get('q');
+      if (q) setSearchQuery(q);
+    }
+  }, []);
+
+  const handleOpenCreateModal = async () => {
+    setCreateModalOpen(true);
+    const [cList, bList, mList] = await Promise.all([
+      fetchCustomers(),
+      fetchBranches(),
+      fetchVehicleModels(),
+    ]);
+    const eligibleCusts = (cList || []).filter((c) => !c.is_restricted);
+    setCustomers(eligibleCusts);
+    setBranches(bList || []);
+    setModels((mList || []).filter((m) => m.status === 'ACTIVE'));
+    if (eligibleCusts.length) setWalkInCustomerId(eligibleCusts[0].customer_id);
+    if (bList?.length) setWalkInBranchId(bList[0].branch_id);
+    if (mList?.length) setWalkInModelId(mList[0].model_id);
+  };
+
+  const handleCreateWalkIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!walkInCustomerId || !walkInBranchId || !walkInModelId) return;
+    await createWalkInDemoAgreement({
+      customer_id: walkInCustomerId,
+      pickup_branch_id: walkInBranchId,
+      model_id: walkInModelId,
+      rental_days: Number(walkInDays),
+    });
+    setCreateModalOpen(false);
+    toast.success('Tạo hợp đồng Walk-in thành công', 'Đơn đã ở trạng thái Đã cọc 30%, sẵn sàng gán biển số xe.');
+    loadAgreements();
+  };
+
+  const handleConfirmDeposit = (agreementId: string) => {
+    setConfirmState({
+      open: true,
+      variant: 'primary',
+      title: 'Xác nhận đã nhận tiền cọc 30%?',
+      description: `Hợp đồng #${agreementId.slice(0, 8).toUpperCase()} sẽ chuyển sang trạng thái Đã cọc 30% và giữ suất xe chính thức cho khách.`,
+      confirmLabel: 'Xác nhận cọc',
+      onConfirm: async () => {
+        await confirmAgreementDeposit(agreementId);
+        setConfirmState(null);
+        toast.success('Đã xác nhận tiền cọc 30%', `Hợp đồng #${agreementId.slice(0, 8).toUpperCase()} đã sẵn sàng gán xe.`);
+        loadAgreements();
+      },
+    });
+  };
+
+  const handleCancelAgreement = (agreementId: string) => {
+    setConfirmState({
+      open: true,
+      variant: 'danger',
+      title: 'Xác nhận hủy hợp đồng thuê xe?',
+      description: `Hợp đồng #${agreementId.slice(0, 8).toUpperCase()} sẽ chuyển sang Đã hủy và giải phóng lịch xe (nếu đã gán biển số). Thao tác không thể hoàn tác.`,
+      confirmLabel: 'Hủy hợp đồng',
+      onConfirm: async () => {
+        await cancelRentalAgreement(agreementId, { cancel_reason: 'CUSTOMER_CANCELLED' });
+        setConfirmState(null);
+        toast.warning('Đã hủy hợp đồng', `Đơn #${agreementId.slice(0, 8).toUpperCase()} đã được hủy và nhả slot xe.`);
+        loadAgreements();
+      },
+    });
+  };
 
   const loadAgreements = async () => {
     setLoading(true);
@@ -144,6 +320,12 @@ export default function RentalsAdminPage() {
             Đang thuê
           </span>
         );
+      case 'INCIDENT_PROCESSING':
+        return (
+          <span className="px-2 py-0.5 rounded-sm text-xs font-medium bg-danger-bg text-danger border border-danger-border">
+            Đang xử lý sự cố
+          </span>
+        );
       case 'PENDING_DEPOSIT':
         return (
           <span className="px-2 py-0.5 rounded-sm text-xs font-medium bg-warning-bg text-warning border border-warning-border">
@@ -194,13 +376,14 @@ export default function RentalsAdminPage() {
             <RefreshCw className={`w-4 h-4 text-muted ${loading ? 'animate-spin' : ''}`} />
             <span>Làm mới</span>
           </button>
-          <Link
-            href="/operations/checkout"
+          <button
+            type="button"
+            onClick={handleOpenCreateModal}
             className="h-10 px-4 rounded-md bg-primary hover:bg-primary-active text-on-primary text-sm font-medium inline-flex items-center gap-1.5 transition-colors shadow-sm"
           >
             <Plus className="w-4 h-4" />
-            <span>Tạo hợp đồng</span>
-          </Link>
+            <span>Tạo đơn tại quầy</span>
+          </button>
         </div>
       </div>
 
@@ -252,128 +435,205 @@ export default function RentalsAdminPage() {
 
       {/* Data Table */}
       <div className="bg-canvas border border-hairline rounded-md overflow-hidden shadow-subtle">
-        <table className="w-full text-left text-sm">
-          <thead className="bg-surface-soft border-b border-hairline text-xs font-medium text-muted">
-            <tr>
-              <th className="px-4 py-3">Mã đơn</th>
-              <th className="px-4 py-3">Khách hàng</th>
-              <th className="px-4 py-3">Chi nhánh</th>
-              <th className="px-4 py-3">Thời gian thuê</th>
-              <th className="px-4 py-3">Xe vật lý</th>
-              <th className="px-4 py-3 text-right">Tổng tiền & Cọc</th>
-              <th className="px-4 py-3">Trạng thái</th>
-              <th className="px-4 py-3 text-right">Thao tác</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-hairline">
-            {loading ? (
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="bg-surface-soft border-b border-hairline text-xs font-medium text-muted">
               <tr>
-                <td colSpan={8} className="px-4 py-12 text-center text-xs text-subtle">
-                  <div className="flex flex-col items-center justify-center gap-2">
-                    <RefreshCw className="w-5 h-5 text-muted animate-spin" />
-                    <span>Đang tải dữ liệu từ Backend NestJS (Port 5000)...</span>
-                  </div>
-                </td>
+                <th className="px-3 py-3 whitespace-nowrap">Mã đơn</th>
+                <th className="px-3 py-3 whitespace-nowrap">Khách hàng</th>
+                <th className="px-3 py-3 whitespace-nowrap">Trạm nhận / trả</th>
+                <th className="px-3 py-3 whitespace-nowrap">Thời gian</th>
+                <th className="px-3 py-3 whitespace-nowrap">Xe vật lý</th>
+                <th className="px-3 py-3 text-right whitespace-nowrap">Tổng & Cọc</th>
+                <th className="px-3 py-3 whitespace-nowrap">Trạng thái</th>
+                <th className="px-3 py-3 text-right whitespace-nowrap">Thao tác</th>
               </tr>
-            ) : filteredAgreements.length === 0 ? (
-              <tr>
-                <td colSpan={8} className="px-4 py-12 text-center text-xs text-subtle">
-                  Chưa có hợp đồng nào phù hợp với bộ lọc hiện tại.
-                </td>
-              </tr>
-            ) : (
-              filteredAgreements.map((ag) => {
-                const firstItem = ag.items?.[0];
-                const hasAssignedVehicle = !!firstItem?.vehicle_id;
+            </thead>
+            <tbody className="divide-y divide-hairline">
+              {loading ? (
+                <tr>
+                  <td colSpan={8} className="px-4 py-12 text-center text-xs text-subtle">
+                    <div className="flex flex-col items-center justify-center gap-2">
+                      <RefreshCw className="w-5 h-5 text-muted animate-spin" />
+                      <span>Đang tải danh sách hợp đồng...</span>
+                    </div>
+                  </td>
+                </tr>
+              ) : filteredAgreements.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="px-4 py-12 text-center text-xs text-subtle">
+                    Chưa có hợp đồng nào phù hợp với bộ lọc hiện tại.
+                  </td>
+                </tr>
+              ) : (
+                filteredAgreements.map((ag) => {
+                  const firstItem = ag.items?.[0];
+                  const hasAssignedVehicle = !!firstItem?.vehicle_id;
 
-                return (
-                  <tr key={ag.agreement_id} className="hover:bg-surface-soft/60 transition-colors">
-                    {/* Agreement ID */}
-                    <td className="px-4 py-3 font-mono text-link font-medium text-xs">
-                      #{ag.agreement_id.slice(0, 8).toUpperCase()}
-                    </td>
+                  return (
+                    <tr key={ag.agreement_id} className="hover:bg-surface-soft/60 transition-colors">
+                      {/* Agreement ID */}
+                      <td className="px-3 py-3 font-mono text-link font-medium text-xs whitespace-nowrap">
+                        #{ag.agreement_id.slice(0, 8).toUpperCase()}
+                      </td>
 
-                    {/* Customer */}
-                    <td className="px-4 py-3 text-xs">
-                      <div className="font-medium text-ink">
-                        {ag.customer?.full_name || 'Khách vãng lai'}
-                      </div>
-                      <div className="text-subtle text-[11px]">
-                        {ag.customer?.phone || 'Chưa có SĐT'}
-                      </div>
-                    </td>
+                      {/* Customer */}
+                      <td className="px-3 py-3 text-xs max-w-[155px]">
+                        <div className="font-medium text-ink truncate" title={ag.customer?.full_name}>
+                          {ag.customer?.full_name || 'Khách vãng lai'}
+                        </div>
+                        <div className="text-subtle text-[11px] font-mono">
+                          {ag.customer?.phone || 'Chưa có SĐT'}
+                        </div>
+                      </td>
 
-                    {/* Branches */}
-                    <td className="px-4 py-3 text-xs text-muted">
-                      <div>Trạm nhận: {ag.pickup_branch?.branch_name || ag.pickup_branch_id.slice(0, 8)}</div>
-                      <div className="text-[11px] text-subtle">Trạm trả: {ag.return_branch?.branch_name || ag.return_branch_id.slice(0, 8)}</div>
-                    </td>
+                      {/* Branches */}
+                      <td className="px-3 py-3 text-xs text-muted max-w-[165px]">
+                        <div className="truncate" title={ag.pickup_branch?.branch_name}>
+                          Nhận: <span className="text-body">{ag.pickup_branch?.branch_name?.replace('Trạm ', '').split(' - ')[0] || ag.pickup_branch_id.slice(0, 8)}</span>
+                        </div>
+                        <div className="text-[11px] text-subtle truncate" title={ag.return_branch?.branch_name}>
+                          Trả: {ag.return_branch?.branch_name?.replace('Trạm ', '').split(' - ')[0] || ag.return_branch_id.slice(0, 8)}
+                        </div>
+                      </td>
 
-                    {/* Rental Period */}
-                    <td className="px-4 py-3 text-xs text-body">
-                      <div>{new Date(ag.expected_pickup_at).toLocaleDateString('vi-VN')}</div>
-                      <div className="text-[11px] text-subtle">đến {new Date(ag.expected_return_at).toLocaleDateString('vi-VN')}</div>
-                    </td>
+                      {/* Rental Period */}
+                      <td className="px-3 py-3 text-xs text-body whitespace-nowrap">
+                        <div>{new Date(ag.expected_pickup_at).toLocaleDateString('vi-VN')}</div>
+                        <div className="text-[11px] text-subtle">đến {new Date(ag.expected_return_at).toLocaleDateString('vi-VN')}</div>
+                      </td>
 
-                    {/* Assigned Vehicle */}
-                    <td className="px-4 py-3 text-xs">
-                      {hasAssignedVehicle ? (
-                        <span className="font-mono px-2 py-0.5 rounded-xs bg-canvas border border-border-strong text-ink text-xs">
-                          {firstItem?.vehicle?.license_plate || 'Đã gán xe'}
-                        </span>
-                      ) : ag.status === 'CONFIRMED' ? (
-                        <button
-                          onClick={() => handleOpenAssignModal(ag)}
-                          className="px-2 py-0.5 rounded-xs text-xs font-medium bg-warning-bg text-warning border border-warning-border hover:bg-warning-bg/80 transition-colors"
-                        >
-                          + Gán xe ngay
-                        </button>
-                      ) : (
-                        <span className="text-subtle text-xs">Chưa gán xe</span>
-                      )}
-                    </td>
+                      {/* Assigned Vehicle */}
+                      <td className="px-3 py-3 text-xs whitespace-nowrap">
+                        {hasAssignedVehicle ? (
+                          <span className="inline-block whitespace-nowrap font-mono font-medium px-2 py-0.5 rounded-xs bg-canvas border border-border-strong text-ink text-xs">
+                            {firstItem?.vehicle?.license_plate || 'Đã gán xe'}
+                          </span>
+                        ) : ag.status === 'CONFIRMED' ? (
+                          <button
+                            onClick={() => handleOpenAssignModal(ag)}
+                            className="inline-flex items-center whitespace-nowrap px-2 py-1 rounded-xs text-xs font-medium bg-warning-bg text-warning border border-warning-border hover:bg-warning-bg/80 transition-colors"
+                          >
+                            + Gán xe
+                          </button>
+                        ) : (
+                          <span className="text-subtle text-xs">Chưa gán</span>
+                        )}
+                      </td>
 
-                    {/* Financials */}
-                    <td className="px-4 py-3 text-xs text-right font-mono tabular-nums">
-                      <div className="font-medium text-ink">
-                        {Number(ag.total_rental_amount).toLocaleString('vi-VN')} đ
-                      </div>
-                      <div className="text-[11px] text-subtle">
-                        Cọc: {Number(ag.deposit_amount).toLocaleString('vi-VN')} đ
-                      </div>
-                    </td>
+                      {/* Financials */}
+                      <td className="px-3 py-3 text-xs text-right font-mono tabular-nums whitespace-nowrap">
+                        <div className="font-semibold text-ink">
+                          {Number(ag.total_rental_amount).toLocaleString('vi-VN')}&nbsp;đ
+                        </div>
+                        <div className="text-[11px] text-subtle">
+                          Cọc: {Number(ag.deposit_amount).toLocaleString('vi-VN')}&nbsp;đ
+                        </div>
+                      </td>
 
-                    {/* Status */}
-                    <td className="px-4 py-3 text-xs">
-                      {getStatusBadge(ag.status)}
-                    </td>
+                      {/* Status */}
+                      <td className="px-3 py-3 text-xs whitespace-nowrap">
+                        <div className="flex flex-col items-start gap-1">
+                          <StatusBadge meta={AGREEMENT_STATUS_META[ag.status]} fallback={ag.status} />
+                          {ag.note?.includes('[QUÁ HẠN]') && (
+                            <span className="inline-flex items-center whitespace-nowrap px-1.5 py-0.5 rounded-xs text-[10px] font-medium bg-danger text-white">
+                              QUÁ HẠN
+                            </span>
+                          )}
+                        </div>
+                      </td>
 
-                    {/* Quick Action */}
-                    <td className="px-4 py-3 text-xs text-right">
-                      {ag.status === 'CONFIRMED' && hasAssignedVehicle ? (
-                        <Link
-                          href={`/operations/checkout?id=${ag.agreement_id}`}
-                          className="text-xs font-medium px-2.5 py-1 rounded-sm bg-primary text-on-primary hover:bg-primary-active transition-colors inline-block"
-                        >
-                          Giao xe &rarr;
-                        </Link>
-                      ) : ag.status === 'CHECKED_OUT' ? (
-                        <Link
-                          href={`/operations/checkin?id=${ag.agreement_id}`}
-                          className="text-xs font-medium px-2.5 py-1 rounded-sm bg-canvas border border-hairline text-ink hover:bg-surface-soft transition-colors inline-block"
-                        >
-                          Nhận xe &rarr;
-                        </Link>
-                      ) : (
-                        <span className="text-subtle">--</span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })
-            )}
-          </tbody>
-        </table>
+                      {/* Quick Action */}
+                      <td className="px-3 py-3 text-xs text-right">
+                        <div className="inline-flex flex-wrap justify-end gap-1 max-w-[165px]">
+                          {ag.status === 'PENDING_DEPOSIT' ? (
+                            <>
+                              <button
+                                onClick={() => handleConfirmDeposit(ag.agreement_id)}
+                                className="text-[11px] font-medium px-2 py-1 rounded-sm bg-success-bg text-success border border-success-border hover:bg-success-bg/80 whitespace-nowrap"
+                              >
+                                Xác nhận cọc
+                              </button>
+                              <button
+                                onClick={() => handleCancelAgreement(ag.agreement_id)}
+                                className="text-[11px] font-medium px-2 py-1 rounded-sm border border-danger-border text-danger hover:bg-danger-bg whitespace-nowrap"
+                              >
+                                Hủy
+                              </button>
+                            </>
+                          ) : ag.status === 'CONFIRMED' && hasAssignedVehicle ? (
+                            <>
+                              <Link
+                                href={`/operations/checkout?id=${ag.agreement_id}`}
+                                className="text-[11px] font-medium px-2 py-1 rounded-sm bg-primary text-on-primary hover:bg-primary-active transition-colors whitespace-nowrap"
+                              >
+                                Giao xe &rarr;
+                              </Link>
+                              <button
+                                onClick={() => handleCancelAgreement(ag.agreement_id)}
+                                className="text-[11px] font-medium px-2 py-1 rounded-sm border border-danger-border text-danger hover:bg-danger-bg whitespace-nowrap"
+                              >
+                                Hủy
+                              </button>
+                            </>
+                          ) : ag.status === 'CONFIRMED' ? (
+                            <button
+                              onClick={() => handleCancelAgreement(ag.agreement_id)}
+                              className="text-[11px] font-medium px-2 py-1 rounded-sm border border-danger-border text-danger hover:bg-danger-bg whitespace-nowrap"
+                            >
+                              Hủy đơn
+                            </button>
+                          ) : ag.status === 'CHECKED_OUT' ? (
+                            <>
+                              <Link
+                                href={`/operations/checkin?id=${ag.agreement_id}`}
+                                className="text-[11px] font-medium px-2 py-1 rounded-sm bg-primary text-on-primary hover:bg-primary-active transition-colors whitespace-nowrap"
+                              >
+                                Nhận xe
+                              </Link>
+                              <button
+                                onClick={() => {
+                                  setExtendTarget(ag);
+                                  setExtraDays(1);
+                                }}
+                                className="text-[11px] font-medium px-2 py-1 rounded-sm bg-info-bg text-info border border-info-border whitespace-nowrap"
+                              >
+                                Gia hạn
+                              </button>
+                              <button
+                                onClick={() => handleOpenIncidentModal(ag)}
+                                className="text-[11px] font-medium px-2 py-1 rounded-sm bg-warning-bg text-warning border border-warning-border whitespace-nowrap"
+                              >
+                                Sự cố
+                              </button>
+                              {!ag.note?.includes('[QUÁ HẠN]') && (
+                                <button
+                                  onClick={() => handleMarkOverdue(ag.agreement_id)}
+                                  className="text-[11px] font-medium px-2 py-1 rounded-sm border border-danger-border text-danger hover:bg-danger-bg whitespace-nowrap"
+                                >
+                                  Quá hạn
+                                </button>
+                              )}
+                            </>
+                          ) : ag.status === 'INCIDENT_PROCESSING' ? (
+                            <Link
+                              href={`/operations/checkin?id=${ag.agreement_id}`}
+                              className="text-[11px] font-medium px-2 py-1 rounded-sm bg-primary text-on-primary whitespace-nowrap"
+                            >
+                              Quyết toán &rarr;
+                            </Link>
+                          ) : (
+                            <span className="text-subtle">--</span>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       {/* =========================================================================
@@ -486,6 +746,252 @@ export default function RentalsAdminPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* MODAL: TẠO HỢP ĐỒNG WALK-IN TẠI QUẦY */}
+      {createModalOpen && (
+        <div className="fixed inset-0 z-50 bg-ink/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleCreateWalkIn}
+            className="bg-canvas border border-hairline rounded-lg w-full max-w-md p-6 space-y-4 shadow-overlay"
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-hairline">
+              <h3 className="text-base font-medium text-ink">Tạo hợp đồng thuê tại quầy (Walk-in)</h3>
+              <button type="button" onClick={() => setCreateModalOpen(false)} className="text-subtle hover:text-ink">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-medium text-muted mb-1">Khách hàng hợp lệ (không bị khóa nợ)</label>
+                <select
+                  value={walkInCustomerId}
+                  onChange={(e) => setWalkInCustomerId(e.target.value)}
+                  className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
+                >
+                  {customers.map((c) => (
+                    <option key={c.customer_id} value={c.customer_id}>
+                      {c.full_name} ({c.phone})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-muted mb-1">Chi nhánh nhận xe</label>
+                <select
+                  value={walkInBranchId}
+                  onChange={(e) => setWalkInBranchId(e.target.value)}
+                  className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
+                >
+                  {branches.map((b) => (
+                    <option key={b.branch_id} value={b.branch_id}>
+                      {b.branch_name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div className="col-span-2">
+                  <label className="block font-medium text-muted mb-1">Dòng xe</label>
+                  <select
+                    value={walkInModelId}
+                    onChange={(e) => setWalkInModelId(e.target.value)}
+                    className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
+                  >
+                    {models.map((m) => (
+                      <option key={m.model_id} value={m.model_id}>
+                        {m.model_name} ({Number(m.daily_rent_price).toLocaleString('vi-VN')}đ)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-muted mb-1">Số ngày</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={30}
+                    value={walkInDays}
+                    onChange={(e) => setWalkInDays(Number(e.target.value))}
+                    className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas font-mono"
+                  />
+                </div>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-3 border-t border-hairline">
+              <button
+                type="button"
+                onClick={() => setCreateModalOpen(false)}
+                className="h-9 px-4 rounded-md border border-hairline text-xs font-medium text-ink"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                className="h-9 px-4 rounded-md bg-primary text-on-primary text-xs font-medium"
+              >
+                Tạo đơn (Đã cọc 30%)
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL: GIA HẠN NGÀY THUÊ (FR-12) */}
+      {extendTarget && (
+        <div className="fixed inset-0 z-50 bg-ink/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmExtend}
+            className="bg-canvas border border-hairline rounded-lg w-full max-w-sm p-6 space-y-4 shadow-overlay"
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-hairline">
+              <h3 className="text-base font-medium text-ink">
+                Gia hạn hợp đồng #{extendTarget.agreement_id.slice(0, 8).toUpperCase()}
+              </h3>
+              <button type="button" onClick={() => setExtendTarget(null)} className="text-subtle hover:text-ink">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-3 text-xs">
+              <p className="text-muted">
+                Hệ thống tự kiểm tra hạn bảo hiểm TNDS của xe trước khi duyệt gia hạn.
+              </p>
+              <div>
+                <label className="block font-medium text-muted mb-1">Số ngày gia hạn thêm</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={14}
+                  value={extraDays}
+                  onChange={(e) => setExtraDays(Number(e.target.value))}
+                  className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
+                />
+              </div>
+              <div className="p-3 bg-surface-soft rounded-sm border border-hairline flex justify-between">
+                <span className="text-muted">Tiền thuê thu bổ sung:</span>
+                <strong className="font-mono text-ink">
+                  {((extendTarget.items?.[0]?.daily_price || 150000) * extraDays).toLocaleString('vi-VN')} đ
+                </strong>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-3 border-t border-hairline">
+              <button
+                type="button"
+                onClick={() => setExtendTarget(null)}
+                className="h-9 px-4 rounded-md border border-hairline text-xs font-medium text-ink"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                className="h-9 px-4 rounded-md bg-primary text-on-primary text-xs font-medium"
+              >
+                Xác nhận gia hạn
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL: XỬ LÝ SỰ CỐ ĐANG THUÊ (MỤC 6.11) */}
+      {incidentTarget && (
+        <div className="fixed inset-0 z-50 bg-ink/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSubmitIncident}
+            className="bg-canvas border border-hairline rounded-lg w-full max-w-md p-6 space-y-4 shadow-overlay"
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-hairline">
+              <h3 className="text-base font-medium text-ink">
+                Biên bản sự cố #{incidentTarget.agreement_id.slice(0, 8).toUpperCase()}
+              </h3>
+              <button type="button" onClick={() => setIncidentTarget(null)} className="text-subtle hover:text-ink">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-medium text-muted mb-1">Hướng xử lý sự cố</label>
+                <select
+                  value={incidentAction}
+                  onChange={(e) => setIncidentAction(e.target.value as any)}
+                  className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
+                >
+                  <option value="SWAP_VEHICLE">Đổi xe tương đương để khách đi tiếp</option>
+                  <option value="RESCUE_STOP">Cứu hộ dừng chuyến (đưa xe đi sửa gara bên thứ 3)</option>
+                  <option value="VEHICLE_LOST">Xe không thu hồi được / Thất lạc (LOST)</option>
+                </select>
+              </div>
+
+              {incidentAction === 'SWAP_VEHICLE' && (
+                <div>
+                  <label className="block font-medium text-muted mb-1">Chọn xe thay thế sẵn sàng</label>
+                  <select
+                    value={swapVehicleId}
+                    onChange={(e) => setSwapVehicleId(e.target.value)}
+                    className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
+                  >
+                    {swapVehicles.map((v) => (
+                      <option key={v.vehicle_id} value={v.vehicle_id}>
+                        {v.license_plate} — {v.model?.model_name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {incidentAction === 'VEHICLE_LOST' && (
+                <div>
+                  <label className="block font-medium text-danger mb-1">Khoản bồi thường giá trị xe (VNĐ)</label>
+                  <input
+                    type="number"
+                    value={lostCompAmount}
+                    onChange={(e) => setLostCompAmount(Number(e.target.value))}
+                    className="w-full h-9 px-3 border border-danger-border rounded-sm text-ink bg-canvas font-mono"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block font-medium text-muted mb-1">Mô tả chi tiết sự cố & vị trí *</label>
+                <textarea
+                  required
+                  rows={3}
+                  value={incidentDesc}
+                  onChange={(e) => setIncidentDesc(e.target.value)}
+                  placeholder="VD: Xe bể bánh / hỏng bình ắc quy tại Đèo Tà Nung, đã cứu hộ..."
+                  className="w-full p-2.5 border border-hairline rounded-sm text-ink bg-canvas"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-3 border-t border-hairline">
+              <button
+                type="button"
+                onClick={() => setIncidentTarget(null)}
+                className="h-9 px-4 rounded-md border border-hairline text-xs font-medium text-ink"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                className="h-9 px-4 rounded-md bg-primary text-on-primary text-xs font-medium"
+              >
+                Lưu biên bản & Xử lý
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {confirmState && (
+        <ConfirmModal
+          open={confirmState.open}
+          variant={confirmState.variant}
+          title={confirmState.title}
+          description={confirmState.description}
+          confirmLabel={confirmState.confirmLabel}
+          onCancel={() => setConfirmState(null)}
+          onConfirm={confirmState.onConfirm}
+        />
       )}
     </div>
   );

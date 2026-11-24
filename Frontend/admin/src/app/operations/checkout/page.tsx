@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
   Search,
@@ -8,8 +8,6 @@ import {
   CheckCircle2,
   AlertCircle,
   Camera,
-  Bike,
-  ShieldCheck,
   RefreshCw,
 } from 'lucide-react';
 import {
@@ -17,12 +15,26 @@ import {
   fetchRentalAgreementById,
 } from '@/services/rental.service';
 import { checkoutRentalAgreement } from '@/services/operation.service';
+import SignaturePad from '@/components/SignaturePad';
+import ConfirmModal from '@/components/ConfirmModal';
+import { AlertBanner, ValidationMessage } from '@/components/AlertBanner';
+import { useToast } from '@/components/ToastProvider';
+import { AGREEMENT_STATUS_META, StatusBadge } from '@/lib/labels';
 import type { RentalAgreement } from '@shared/types';
 
+const PHOTO_ANGLES = [
+  { key: 'front', label: 'Mặt trước & Đèn pha', url: 'https://images.unsplash.com/photo-1558981403-c5f9899a28bc?w=400' },
+  { key: 'left', label: 'Thân xe bên trái', url: 'https://images.unsplash.com/photo-1568772585407-9361f9bf3a87?w=400' },
+  { key: 'right', label: 'Thân xe bên phải & Ống xả', url: 'https://images.unsplash.com/photo-1609630875171-b1321377ee65?w=400' },
+  { key: 'rear', label: 'Đuôi xe & Biển số', url: 'https://images.unsplash.com/photo-1591637333184-19aa84b3e01f?w=400' },
+];
+
 export default function CheckoutWizardPage() {
+  const toast = useToast();
   const [step, setStep] = useState(1);
   const [searchQuery, setSearchQuery] = useState('');
   const [searching, setSearching] = useState(false);
+  const [readyAgreements, setReadyAgreements] = useState<RentalAgreement[]>([]);
   const [agreement, setAgreement] = useState<RentalAgreement | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -31,9 +43,39 @@ export default function CheckoutWizardPage() {
   const [helmetCount, setHelmetCount] = useState<number>(2);
   const [raincoatCount, setRaincoatCount] = useState<number>(1);
   const [hasPhoneHolder, setHasPhoneHolder] = useState<boolean>(true);
+  const [checkedPhotos, setCheckedPhotos] = useState<string[]>(PHOTO_ANGLES.map((p) => p.key));
   const [conditionNote, setConditionNote] = useState<string>('Ngoại quan sạch sẽ, không xước xát lớn.');
   const [submitting, setSubmitting] = useState(false);
-  const [completed, setCompleted] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+
+  const loadReadyAgreements = async () => {
+    try {
+      const list = await fetchRentalAgreements({ status: 'CONFIRMED' });
+      setReadyAgreements(list || []);
+      const preselectId =
+        typeof window !== 'undefined'
+          ? new URLSearchParams(window.location.search).get('id')
+          : null;
+      if (preselectId && list) {
+        const found = list.find((a) => a.agreement_id === preselectId);
+        if (found) selectAgreement(found);
+      }
+    } catch {
+      setReadyAgreements([]);
+    }
+  };
+
+  useEffect(() => {
+    loadReadyAgreements();
+  }, []);
+
+  const selectAgreement = (ag: RentalAgreement) => {
+    setAgreement(ag);
+    const currentOdo = ag.items?.[0]?.vehicle?.odometer ?? 1200;
+    setOdometer(currentOdo);
+    setErrorMsg(null);
+    setStep(2);
+  };
 
   const handleSearch = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -44,17 +86,14 @@ export default function CheckoutWizardPage() {
     setAgreement(null);
 
     try {
-      // First try fetching by ID directly
       if (searchQuery.trim().length === 36 || searchQuery.trim().startsWith('ag_')) {
         const ag = await fetchRentalAgreementById(searchQuery.trim());
         if (ag) {
-          setAgreement(ag);
-          setStep(2);
+          selectAgreement(ag);
           return;
         }
       }
 
-      // Otherwise search in list
       const all = await fetchRentalAgreements();
       const match = all.find(
         (a) =>
@@ -66,8 +105,7 @@ export default function CheckoutWizardPage() {
       if (!match) {
         setErrorMsg('Không tìm thấy hợp đồng phù hợp. Vui lòng kiểm tra lại mã đơn hoặc số điện thoại.');
       } else {
-        setAgreement(match);
-        setStep(2);
+        selectAgreement(match);
       }
     } catch (err: any) {
       setErrorMsg(err.message || 'Lỗi tra cứu hợp đồng.');
@@ -94,10 +132,9 @@ export default function CheckoutWizardPage() {
             item_id: firstItem.item_id,
             checkout_odometer: Number(odometer),
             checkout_condition: conditionNote,
-            checkout_photos: [
-              'https://images.unsplash.com/photo-1558981403-c5f9899a28bc?w=500',
-              'https://images.unsplash.com/photo-1568772585407-9361f9bf3a87?w=500',
-            ],
+            checkout_photos: PHOTO_ANGLES.filter((p) => checkedPhotos.includes(p.key)).map(
+              (p) => p.url,
+            ),
             accessories: [
               { name: 'Mũ bảo hiểm', quantity: Number(helmetCount) },
               { name: 'Áo mưa', quantity: Number(raincoatCount) },
@@ -107,13 +144,20 @@ export default function CheckoutWizardPage() {
         ],
       });
 
-      setCompleted(true);
+      await loadReadyAgreements();
+      toast.success('Bàn giao xe thành công', `Xe ${agreement.items?.[0]?.vehicle?.license_plate || ''} đã chuyển sang Đang cho thuê.`);
       setStep(4);
     } catch (err: any) {
-      alert(err.message || 'Lỗi xử lý bàn giao xe.');
+      toast.error('Không thể bàn giao xe', err.message || 'Vui lòng kiểm tra lại thông tin.');
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const togglePhoto = (key: string) => {
+    setCheckedPhotos((prev) =>
+      prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key],
+    );
   };
 
   return (
@@ -123,7 +167,7 @@ export default function CheckoutWizardPage() {
           Quy trình bàn giao xe cho khách (Check-out)
         </h1>
         <p className="text-sm text-muted mt-0.5">
-          Dữ liệu trực tiếp: kiểm tra giấy tờ, gán xe vật lý, ghi nhận số ODO và bàn giao phụ kiện
+          Kiểm tra giấy tờ, xác nhận biển số xe vật lý, ghi nhận ODO, 4 góc ảnh và bàn giao phụ kiện
         </p>
       </div>
 
@@ -143,15 +187,15 @@ export default function CheckoutWizardPage() {
         </div>
       </div>
 
-      {/* Step 1: Search */}
+      {/* Step 1: Search & Quick Pick */}
       {step === 1 && (
-        <div className="bg-canvas p-8 rounded-md border border-hairline shadow-subtle space-y-5">
+        <div className="bg-canvas p-8 rounded-md border border-hairline shadow-subtle space-y-6">
           <div className="space-y-1">
             <h2 className="text-base font-medium text-ink">
               Bước 1: Nhập mã hợp đồng hoặc Số điện thoại khách hàng
             </h2>
             <p className="text-xs text-muted">
-              Hệ thống sẽ tra cứu trực tiếp từ cơ sở dữ liệu Backend NestJS (Port 5000)
+              Tìm kiếm theo mã đơn, SĐT, tên khách hoặc chọn nhanh hợp đồng đã cọc bên dưới
             </p>
           </div>
 
@@ -161,7 +205,7 @@ export default function CheckoutWizardPage() {
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Nhập mã hợp đồng (#AG-...), SĐT hoặc tên khách..."
+                placeholder="Nhập mã hợp đồng (ag000001...), SĐT hoặc tên khách..."
                 className="w-full h-11 px-4 text-sm bg-surface-soft border border-hairline rounded-sm text-ink placeholder:text-subtle focus:bg-canvas focus:border-info-border"
               />
             </div>
@@ -181,6 +225,52 @@ export default function CheckoutWizardPage() {
               <span>{errorMsg}</span>
             </div>
           )}
+
+          {/* Quick Pick Ready CONFIRMED Agreements */}
+          <div className="pt-4 border-t border-hairline space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-muted">
+                Đơn đã cọc sẵn sàng bàn giao ({readyAgreements.length})
+              </span>
+              <Link href="/rentals" className="text-xs text-link hover:underline">
+                Quản lý & gán biển số tại Hợp đồng &rarr;
+              </Link>
+            </div>
+            {readyAgreements.length === 0 ? (
+              <div className="p-4 text-xs text-subtle bg-surface-soft rounded-sm border border-hairline">
+                Hiện không còn đơn ở trạng thái CONFIRMED.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {readyAgreements.map((ag) => {
+                  const plate = ag.items?.[0]?.vehicle?.license_plate;
+                  return (
+                    <button
+                      key={ag.agreement_id}
+                      type="button"
+                      onClick={() => selectAgreement(ag)}
+                      className="p-3.5 text-left rounded-sm border border-hairline bg-surface-soft hover:bg-canvas hover:border-info-border transition-colors space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-mono text-xs font-medium text-link">
+                          #{ag.agreement_id.slice(0, 8).toUpperCase()}
+                        </span>
+                        <span className={`px-2 py-0.5 rounded-xs text-[11px] font-medium ${plate ? 'bg-success-bg text-success' : 'bg-warning-bg text-warning'}`}>
+                          {plate ? plate : 'Chưa gán biển số'}
+                        </span>
+                      </div>
+                      <div className="text-xs font-medium text-ink">
+                        {ag.customer?.full_name || 'Khách thuê'} &middot; {ag.customer?.phone}
+                      </div>
+                      <div className="text-[11px] text-subtle">
+                        {ag.items?.[0]?.model?.model_name || 'Xe máy'} &middot; {ag.pickup_branch?.branch_name}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -196,11 +286,46 @@ export default function CheckoutWizardPage() {
               <p className="text-xs text-subtle">
                 Khách hàng: <strong>{agreement.customer?.full_name || 'Khách thuê'}</strong> &middot; SĐT: {agreement.customer?.phone || '--'}
               </p>
+              <p className="text-xs text-subtle mt-0.5">
+                CCCD: <span className="font-mono">{agreement.customer?.id_number || '--'}</span> &middot; GPLX: <span className="font-mono">{agreement.customer?.license_number || '--'}</span>
+              </p>
             </div>
-            <span className="px-2.5 py-1 rounded-sm text-xs font-medium bg-success-bg text-success border border-success-border">
-              {agreement.status}
-            </span>
+            <StatusBadge meta={AGREEMENT_STATUS_META[agreement.status]} fallback={agreement.status} />
           </div>
+
+          {agreement.customer?.is_restricted && (
+            <AlertBanner
+              variant="danger"
+              title="Chặn bàn giao — Khách hàng đang bị khóa"
+              action={
+                <Link href="/debts" className="font-semibold underline text-danger">
+                  Kiểm tra công nợ
+                </Link>
+              }
+            >
+              Khách hàng còn công nợ chưa thanh toán nên không đủ điều kiện nhận xe.
+            </AlertBanner>
+          )}
+
+          {agreement.customer?.kyc_status === 'PENDING' && !agreement.customer?.is_restricted && (
+            <AlertBanner variant="warning" title="Lưu ý đối chiếu hồ sơ KYC">
+              Hồ sơ CCCD/Hộ chiếu và GPLX của khách đang chờ duyệt. Nhân viên cần đối chiếu bản gốc và trả lại giấy tờ ngay sau khi kiểm tra.
+            </AlertBanner>
+          )}
+
+          {!agreement.items?.[0]?.vehicle_id && (
+            <AlertBanner
+              variant="warning"
+              title="Chưa gán biển số xe vật lý"
+              action={
+                <Link href="/rentals" className="font-semibold underline text-warning">
+                  Đi gán xe ngay
+                </Link>
+              }
+            >
+              Vui lòng gán biển số xe sẵn sàng tại trang Hợp đồng trước khi tiến hành Check-out.
+            </AlertBanner>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-1.5">
@@ -209,9 +334,21 @@ export default function CheckoutWizardPage() {
               </label>
               <input
                 type="number"
+                min={agreement.items?.[0]?.vehicle?.odometer ?? 0}
                 value={odometer}
                 onChange={(e) => setOdometer(Number(e.target.value))}
-                className="w-full h-10 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono tabular-nums text-sm focus:border-info-border"
+                className={`w-full h-10 px-3 border rounded-sm text-ink bg-canvas font-mono tabular-nums text-sm focus:border-info-border ${
+                  odometer < (agreement.items?.[0]?.vehicle?.odometer ?? 0)
+                    ? 'border-danger'
+                    : 'border-hairline'
+                }`}
+              />
+              <ValidationMessage
+                message={
+                  odometer < (agreement.items?.[0]?.vehicle?.odometer ?? 0)
+                    ? `ODO bàn giao không được nhỏ hơn ODO hiện tại của xe (${(agreement.items?.[0]?.vehicle?.odometer ?? 0).toLocaleString('vi-VN')} km).`
+                    : null
+                }
               />
             </div>
 
@@ -219,10 +356,18 @@ export default function CheckoutWizardPage() {
               <label className="block text-xs font-medium text-muted">
                 Xe được chỉ định bàn giao:
               </label>
-              <div className="h-10 px-3 border border-hairline rounded-sm flex items-center font-mono text-xs text-ink bg-surface-soft">
-                {agreement.items?.[0]?.vehicle?.license_plate || 'Chưa gán xe'}
+              <div className="h-10 px-3 border border-hairline rounded-sm flex items-center justify-between font-mono text-xs text-ink bg-surface-soft">
+                <span>{agreement.items?.[0]?.vehicle?.license_plate || 'Chưa gán xe'}</span>
+                <span className="text-subtle">{agreement.items?.[0]?.model?.model_name}</span>
               </div>
             </div>
+          </div>
+
+          <div className="p-3.5 bg-surface-soft border border-hairline rounded-sm flex items-center justify-between text-xs">
+            <span className="text-muted">Số tiền còn lại cần thu tại quầy (70%):</span>
+            <span className="font-mono font-medium text-ink text-sm">
+              {Number(agreement.remaining_amount || 0).toLocaleString('vi-VN')} đ
+            </span>
           </div>
 
           <div className="flex justify-between pt-4 border-t border-hairline">
@@ -233,8 +378,13 @@ export default function CheckoutWizardPage() {
               &larr; Tìm đơn khác
             </button>
             <button
+              disabled={
+                !agreement.items?.[0]?.vehicle_id ||
+                !!agreement.customer?.is_restricted ||
+                odometer < (agreement.items?.[0]?.vehicle?.odometer ?? 0)
+              }
               onClick={() => setStep(3)}
-              className="h-10 px-5 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium"
+              className="h-10 px-5 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium disabled:opacity-50"
             >
               Tiếp tục: Phụ kiện & Ảnh &rarr;
             </button>
@@ -246,8 +396,43 @@ export default function CheckoutWizardPage() {
       {step === 3 && agreement && (
         <div className="bg-canvas p-8 rounded-md border border-hairline shadow-subtle space-y-6">
           <h2 className="text-base font-medium text-ink">
-            Bước 3: Kiểm kê phụ kiện & Hiện trạng ngoại quan
+            Bước 3: Chụp 4 góc xe & Kiểm kê phụ kiện bàn giao
           </h2>
+
+          {/* 4-angle photo checklist */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-muted flex items-center gap-1.5">
+                <Camera className="w-3.5 h-3.5" />
+                Ảnh hiện trạng 4 góc xe (đã chụp {checkedPhotos.length}/4 góc)
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {PHOTO_ANGLES.map((angle) => {
+                const isChecked = checkedPhotos.includes(angle.key);
+                return (
+                  <button
+                    key={angle.key}
+                    type="button"
+                    onClick={() => togglePhoto(angle.key)}
+                    className={`p-2 rounded-sm border text-left transition-colors ${
+                      isChecked
+                        ? 'border-success-border bg-success-bg/40'
+                        : 'border-hairline bg-surface-soft opacity-60'
+                    }`}
+                  >
+                    <div className="h-20 rounded-xs overflow-hidden bg-surface-strong mb-2">
+                      <img src={angle.url} alt={angle.label} className="w-full h-full object-cover" />
+                    </div>
+                    <div className="text-[11px] font-medium text-ink flex items-center justify-between">
+                      <span className="truncate">{angle.label}</span>
+                      {isChecked && <CheckCircle2 className="w-3.5 h-3.5 text-success shrink-0" />}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="p-3 bg-surface-soft border border-hairline rounded-sm space-y-1">
@@ -286,9 +471,15 @@ export default function CheckoutWizardPage() {
             <textarea
               value={conditionNote}
               onChange={(e) => setConditionNote(e.target.value)}
-              rows={3}
+              rows={2}
               className="w-full p-3 text-xs bg-canvas border border-hairline rounded-sm text-ink focus:border-info-border"
             />
+          </div>
+
+          {/* Electronic Signatures on Handover Report */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-hairline">
+            <SignaturePad label="Chữ ký Nhân viên bàn giao (Phiếu giao)" />
+            <SignaturePad label="Chữ ký Khách hàng xác nhận nhận xe" />
           </div>
 
           <div className="flex justify-between pt-4 border-t border-hairline">
@@ -300,10 +491,11 @@ export default function CheckoutWizardPage() {
             </button>
             <button
               disabled={submitting}
-              onClick={handleCheckoutSubmit}
+              onClick={() => setConfirmOpen(true)}
               className="h-10 px-5 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium flex items-center gap-2"
             >
-              {submitting ? 'Đang gửi Backend...' : 'Xác nhận bàn giao & Giao chìa khóa'}
+              <KeyRound className="w-4 h-4" />
+              <span>{submitting ? 'Đang xử lý...' : 'Xác nhận bàn giao & Giao chìa khóa'}</span>
             </button>
           </div>
         </div>
@@ -319,14 +511,20 @@ export default function CheckoutWizardPage() {
             Bàn giao xe thành công!
           </h2>
           <p className="text-xs text-muted max-w-md mx-auto">
-            Hợp đồng đã chuyển sang trạng thái <strong>CHECKED_OUT (Đang thuê)</strong>. Xe vật lý đã chuyển sang trạng thái <strong>RENTED</strong> trên CSDL Supabase.
+            Hợp đồng đã chuyển sang trạng thái <strong>Đang thuê</strong>. Xe vật lý đã chuyển sang trạng thái <strong>Đang cho thuê</strong> và sẵn sàng theo dõi GPS / tiếp nhận Check-in khi khách trả xe.
           </p>
-          <div className="pt-4 flex justify-center gap-3">
+          <div className="pt-4 flex flex-wrap justify-center gap-3">
+            <Link
+              href="/operations/checkin"
+              className="h-10 px-4 rounded-md bg-canvas border border-hairline hover:bg-surface-soft text-ink text-xs font-medium inline-flex items-center"
+            >
+              Chuyển sang Check-in trả xe
+            </Link>
             <Link
               href="/rentals"
               className="h-10 px-4 rounded-md bg-canvas border border-hairline hover:bg-surface-soft text-ink text-xs font-medium inline-flex items-center"
             >
-              Quay về danh sách hợp đồng
+              Danh sách hợp đồng
             </Link>
             <button
               onClick={() => {
@@ -341,6 +539,19 @@ export default function CheckoutWizardPage() {
           </div>
         </div>
       )}
+      <ConfirmModal
+        open={confirmOpen}
+        variant="primary"
+        loading={submitting}
+        title="Xác nhận bàn giao xe cho khách?"
+        description={`Xác nhận bàn giao xe ${agreement?.items?.[0]?.vehicle?.license_plate || ''} (ODO ${odometer.toLocaleString('vi-VN')} km) cho khách hàng ${agreement?.customer?.full_name || ''}. Trạng thái xe sẽ chuyển sang Đang cho thuê.`}
+        confirmLabel="Xác nhận bàn giao"
+        onCancel={() => setConfirmOpen(false)}
+        onConfirm={async () => {
+          setConfirmOpen(false);
+          await handleCheckoutSubmit();
+        }}
+      />
     </div>
   );
 }
