@@ -7,6 +7,8 @@ import {
   createVehicleModel,
   updateVehicleModel,
 } from '@/services/fleet.service';
+import { StatusBadge } from '@/lib/labels';
+import Modal from '@/components/Modal';
 import type { VehicleModel, VehicleType } from '@shared/types';
 
 const TYPE_LABELS: Record<VehicleType, string> = {
@@ -96,66 +98,79 @@ export default function FleetModelsPage() {
       </div>
 
       <div className="bg-canvas border border-hairline rounded-md overflow-hidden shadow-subtle">
-        <table className="w-full text-left text-sm">
-          <thead className="bg-surface-soft border-b border-hairline text-xs font-medium text-muted">
-            <tr>
-              <th className="px-4 py-3">Tên dòng xe</th>
-              <th className="px-4 py-3">Hãng</th>
-              <th className="px-4 py-3">Phân khúc</th>
-              <th className="px-4 py-3 text-right">Dung tích</th>
-              <th className="px-4 py-3 text-right">Đơn giá / ngày</th>
-              <th className="px-4 py-3">Trạng thái</th>
-              <th className="px-4 py-3 text-right">Thao tác</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-hairline">
-            {models.map((m) => (
-              <tr key={m.model_id} className="hover:bg-surface-soft/60">
-                <td className="px-4 py-3 text-xs font-medium text-ink">
-                  <div>{m.model_name}</div>
-                  {m.description && (
-                    <div className="text-[11px] text-subtle truncate max-w-xs">{m.description}</div>
-                  )}
-                </td>
-                <td className="px-4 py-3 text-xs text-body">{m.brand}</td>
-                <td className="px-4 py-3 text-xs text-body">{TYPE_LABELS[m.vehicle_type]}</td>
-                <td className="px-4 py-3 text-xs text-right font-mono tabular-nums text-muted">
-                  {m.displacement ? `${m.displacement} cc` : 'Điện'}
-                </td>
-                <td className="px-4 py-3 text-xs text-right font-mono tabular-nums font-medium text-ink">
-                  {Number(m.daily_rent_price).toLocaleString('vi-VN')} đ
-                </td>
-                <td className="px-4 py-3 text-xs">
-                  <span
-                    className={`px-2 py-0.5 rounded-sm text-xs font-medium border ${
-                      m.status === 'ACTIVE'
-                        ? 'bg-success-bg text-success border-success-border'
-                        : 'bg-surface-strong text-muted border-hairline'
-                    }`}
-                  >
-                    {m.status === 'ACTIVE' ? 'Đang kinh doanh' : 'Ngừng cho thuê'}
-                  </span>
-                </td>
-                <td className="px-4 py-3 text-xs text-right">
-                  <button
-                    onClick={() => handleToggleStatus(m)}
-                    className="px-2.5 py-1 rounded-sm border border-hairline hover:bg-surface-soft text-xs font-medium text-ink"
-                  >
-                    {m.status === 'ACTIVE' ? 'Tạm ẩn' : 'Kích hoạt'}
-                  </button>
-                </td>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="bg-surface-soft border-b border-hairline text-xs font-medium text-muted">
+              <tr>
+                <th className="px-4 py-3 text-left whitespace-nowrap">Tên dòng xe</th>
+                <th className="px-4 py-3 text-left whitespace-nowrap">Hãng</th>
+                <th className="px-4 py-3 text-left whitespace-nowrap">Phân khúc</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">Dung tích</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">Đơn giá / ngày</th>
+                <th className="px-4 py-3 text-center whitespace-nowrap">Trạng thái</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">Thao tác</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody className="divide-y divide-hairline">
+              {models.map((m) => (
+                <tr key={m.model_id} className="hover:bg-surface-soft/60 transition-colors">
+                  <td className="px-4 py-3 text-left text-xs font-medium text-ink">
+                    <div>{m.model_name}</div>
+                    {m.description && (
+                      <div className="text-[11px] text-subtle font-normal truncate max-w-xs mt-0.5">
+                        {m.description}
+                      </div>
+                    )}
+                  </td>
+                  <td className="px-4 py-3 text-left text-xs text-body whitespace-nowrap">{m.brand}</td>
+                  <td className="px-4 py-3 text-left text-xs whitespace-nowrap">
+                    <span className="inline-block px-2 py-0.5 rounded-xs bg-surface-soft border border-hairline text-body font-medium text-[11px]">
+                      {TYPE_LABELS[m.vehicle_type]}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3 text-xs text-right font-mono tabular-nums text-muted whitespace-nowrap">
+                    {m.displacement ? `${m.displacement} cc` : 'Điện'}
+                  </td>
+                  <td className="px-4 py-3 text-xs text-right font-mono tabular-nums font-semibold text-ink whitespace-nowrap">
+                    {Number(m.daily_rent_price).toLocaleString('vi-VN')}&nbsp;đ
+                  </td>
+                  <td className="px-4 py-3 text-xs text-center whitespace-nowrap">
+                    <StatusBadge
+                      meta={
+                        m.status === 'ACTIVE'
+                          ? {
+                              label: 'Đang kinh doanh',
+                              className: 'bg-success-bg text-success border-success-border',
+                              dotClass: 'bg-success-border',
+                            }
+                          : {
+                              label: 'Ngừng cho thuê',
+                              className: 'bg-slate-100 text-slate-600 border-slate-300',
+                              dotClass: 'bg-slate-400',
+                            }
+                      }
+                    />
+                  </td>
+                  <td className="px-4 py-3 text-xs text-right whitespace-nowrap">
+                    <button
+                      onClick={() => handleToggleStatus(m)}
+                      className="px-2.5 py-1 rounded-sm border border-hairline hover:bg-surface-soft text-xs font-medium text-ink"
+                    >
+                      {m.status === 'ACTIVE' ? 'Tạm ẩn' : 'Kích hoạt'}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
 
-      {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-ink/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <form
-            onSubmit={handleCreate}
-            className="bg-canvas border border-hairline rounded-lg w-full max-w-md p-6 space-y-4 shadow-overlay"
-          >
+      <Modal open={modalOpen} onClose={() => setModalOpen(false)} maxWidthClass="max-w-md">
+        <form
+          onSubmit={handleCreate}
+          className="bg-canvas border border-hairline rounded-lg w-full p-6 space-y-4 shadow-overlay"
+        >
             <div className="flex items-center justify-between pb-3 border-b border-hairline">
               <h3 className="text-base font-medium text-ink">Thêm dòng xe mới</h3>
               <button type="button" onClick={() => setModalOpen(false)} className="text-subtle hover:text-ink">
@@ -243,8 +258,7 @@ export default function FleetModelsPage() {
               </button>
             </div>
           </form>
-        </div>
-      )}
+      </Modal>
     </div>
   );
 }

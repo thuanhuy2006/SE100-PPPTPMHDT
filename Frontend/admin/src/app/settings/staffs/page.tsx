@@ -6,6 +6,7 @@ import { fetchStaffs, createStaff, updateStaff } from '@/services/settings.servi
 import { fetchBranches } from '@/services/branch.service';
 import { ROLE_META, StatusBadge } from '@/lib/labels';
 import ConfirmModal from '@/components/ConfirmModal';
+import Modal from '@/components/Modal';
 import type { Staff, Branch } from '@shared/types';
 
 export default function StaffsSettingsPage() {
@@ -97,66 +98,71 @@ export default function StaffsSettingsPage() {
       </div>
 
       <div className="bg-canvas border border-hairline rounded-md overflow-hidden shadow-subtle">
-        <table className="w-full text-left text-sm">
-          <thead className="bg-surface-soft border-b border-hairline text-xs font-medium text-muted">
-            <tr>
-              <th className="px-4 py-3">Họ và tên</th>
-              <th className="px-4 py-3">Liên hệ</th>
-              <th className="px-4 py-3">Vai trò (RBAC)</th>
-              <th className="px-4 py-3">Chi nhánh trực thuộc</th>
-              <th className="px-4 py-3">Trạng thái</th>
-              <th className="px-4 py-3 text-right">Thao tác</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-hairline">
-            {staffs.map((s) => (
-              <tr key={s.staff_id} className="hover:bg-surface-soft/60">
-                <td className="px-4 py-3 text-xs font-medium text-ink">{s.full_name}</td>
-                <td className="px-4 py-3 text-xs text-subtle">
-                  <div>{s.phone}</div>
-                  <div>{s.email || '--'}</div>
-                </td>
-                <td className="px-4 py-3 text-xs whitespace-nowrap">
-                  <StatusBadge meta={ROLE_META[s.role]} fallback={s.role} />
-                </td>
-                <td className="px-4 py-3 text-xs text-body whitespace-nowrap">{getBranchName(s.branch_id)}</td>
-                <td className="px-4 py-3 text-xs whitespace-nowrap">
-                  <StatusBadge
-                    meta={
-                      s.status === 'ACTIVE'
-                        ? {
-                            label: 'Đang làm việc',
-                            className: 'bg-success-bg text-success border-success-border',
-                            dotClass: 'bg-success-border',
-                          }
-                        : {
-                            label: 'Đã khóa',
-                            className: 'bg-danger-bg text-danger border-danger-border',
-                            dotClass: 'bg-danger',
-                          }
-                    }
-                  />
-                </td>
-                <td className="px-4 py-3 text-xs text-right whitespace-nowrap">
-                  <button
-                    onClick={() => setToggleTarget(s)}
-                    className="px-2.5 py-1 rounded-sm border border-hairline hover:bg-surface-soft text-xs font-medium text-ink"
-                  >
-                    {s.status === 'ACTIVE' ? 'Khóa tài khoản' : 'Mở lại'}
-                  </button>
-                </td>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="bg-surface-soft border-b border-hairline text-xs font-medium text-muted">
+              <tr>
+                <th className="px-4 py-3 text-left whitespace-nowrap">Họ và tên</th>
+                <th className="px-4 py-3 text-left whitespace-nowrap">Liên hệ</th>
+                <th className="px-4 py-3 text-center whitespace-nowrap">Vai trò (RBAC)</th>
+                <th className="px-4 py-3 text-left whitespace-nowrap">Chi nhánh trực thuộc</th>
+                <th className="px-4 py-3 text-center whitespace-nowrap">Trạng thái</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">Thao tác</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody className="divide-y divide-hairline">
+              {staffs.map((s) => (
+                <tr key={s.staff_id} className="hover:bg-surface-soft/60 transition-colors">
+                  <td className="px-4 py-3 text-left text-xs font-medium text-ink whitespace-nowrap">
+                    {s.full_name}
+                  </td>
+                  <td className="px-4 py-3 text-left text-xs text-subtle whitespace-nowrap">
+                    <div className="font-mono tabular-nums text-body">{s.phone}</div>
+                    <div className="text-[11px] mt-0.5">{s.email || '--'}</div>
+                  </td>
+                  <td className="px-4 py-3 text-xs text-center whitespace-nowrap">
+                    <StatusBadge meta={ROLE_META[s.role]} fallback={s.role} />
+                  </td>
+                  <td className="px-4 py-3 text-left text-xs text-body whitespace-nowrap">
+                    {getBranchName(s.branch_id)}
+                  </td>
+                  <td className="px-4 py-3 text-xs text-center whitespace-nowrap">
+                    <StatusBadge
+                      meta={
+                        s.status === 'ACTIVE'
+                          ? {
+                              label: 'Đang làm việc',
+                              className: 'bg-success-bg text-success border-success-border',
+                              dotClass: 'bg-success-border',
+                            }
+                          : {
+                              label: 'Đã khóa',
+                              className: 'bg-danger-bg text-danger border-danger-border',
+                              dotClass: 'bg-danger',
+                            }
+                      }
+                    />
+                  </td>
+                  <td className="px-4 py-3 text-xs text-right whitespace-nowrap">
+                    <button
+                      onClick={() => setToggleTarget(s)}
+                      className="px-2.5 py-1 rounded-sm border border-hairline hover:bg-surface-soft text-xs font-medium text-ink"
+                    >
+                      {s.status === 'ACTIVE' ? 'Khóa tài khoản' : 'Mở lại'}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
 
-      {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-ink/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <form
-            onSubmit={handleCreate}
-            className="bg-canvas border border-hairline rounded-lg w-full max-w-md p-6 space-y-4 shadow-overlay"
-          >
+      <Modal open={modalOpen} onClose={() => setModalOpen(false)} maxWidthClass="max-w-md">
+        <form
+          onSubmit={handleCreate}
+          className="bg-canvas border border-hairline rounded-lg w-full p-6 space-y-4 shadow-overlay"
+        >
             <div className="flex items-center justify-between pb-3 border-b border-hairline">
               <h3 className="text-base font-medium text-ink">Thêm tài khoản nhân sự</h3>
               <button type="button" onClick={() => setModalOpen(false)} className="text-subtle hover:text-ink">
@@ -240,8 +246,7 @@ export default function StaffsSettingsPage() {
               </button>
             </div>
           </form>
-        </div>
-      )}
+      </Modal>
 
       <ConfirmModal
         open={!!toggleTarget}

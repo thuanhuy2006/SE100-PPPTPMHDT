@@ -20,14 +20,13 @@ import {
   Sliders,
   ShieldCheck,
   Search,
-  Bell,
   LogOut,
   Menu,
   X,
   Lock,
   Navigation,
-  PanelLeftClose,
-  PanelLeftOpen,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import { getAdminUser, clearAdminAuth } from '@/services/api-client';
 import { fetchBranches } from '@/services/branch.service';
@@ -44,7 +43,6 @@ interface NavItem {
   href: string;
   icon: React.ElementType;
   allowedRoles: UserRole[];
-  badge?: string;
 }
 
 interface NavGroup {
@@ -61,41 +59,41 @@ const NAV_GROUPS: NavGroup[] = [
     groupName: 'Tổng quan',
     items: [
       { label: 'Bảng điều khiển', href: '/', icon: LayoutDashboard, allowedRoles: ALL_INTERNAL },
+      { label: 'Báo cáo & Thống kê', href: '/reports', icon: BarChart3, allowedRoles: MANAGER_UP },
     ],
   },
   {
     groupName: 'Vận hành thực địa',
     items: [
+      { label: 'Hợp đồng thuê xe', href: '/rentals', icon: FileText, allowedRoles: ALL_INTERNAL },
       { label: 'Bàn giao xe (Check-out)', href: '/operations/checkout', icon: KeyRound, allowedRoles: ALL_INTERNAL },
       { label: 'Tiếp nhận xe (Check-in)', href: '/operations/checkin', icon: ClipboardCheck, allowedRoles: ALL_INTERNAL },
-      { label: 'Hợp đồng thuê xe', href: '/rentals', icon: FileText, allowedRoles: ALL_INTERNAL },
     ],
   },
   {
-    groupName: 'Đội xe & Chi nhánh',
+    groupName: 'Đội xe & Điều phối',
     items: [
       { label: 'Quản lý đội xe vật lý', href: '/fleet/vehicles', icon: Bike, allowedRoles: ALL_INTERNAL },
+      { label: 'Dòng xe & Giá thuê', href: '/fleet/models', icon: Tags, allowedRoles: ADMIN_ONLY },
       { label: 'Định vị GPS đội xe', href: '/fleet/gps', icon: Navigation, allowedRoles: ALL_INTERNAL },
-      { label: 'Chi nhánh & Sức chứa', href: '/fleet/branches', icon: Building2, allowedRoles: ALL_INTERNAL },
       { label: 'Lệnh điều chuyển xe', href: '/transfers', icon: Truck, allowedRoles: ALL_INTERNAL },
-      { label: 'Dòng xe & Giá thuê', href: '/fleet/models', icon: Tags, allowedRoles: ADMIN_ONLY, badge: 'Admin' },
+      { label: 'Chi nhánh & Sức chứa', href: '/fleet/branches', icon: Building2, allowedRoles: MANAGER_UP },
     ],
   },
   {
-    groupName: 'Tài chính & Khách hàng',
+    groupName: 'Khách hàng & Tài chính',
     items: [
       { label: 'Khách hàng & KYC', href: '/customers', icon: Users, allowedRoles: ALL_INTERNAL },
       { label: 'Công nợ bồi thường', href: '/debts', icon: AlertCircle, allowedRoles: ALL_INTERNAL },
-      { label: 'Nhật ký giao dịch', href: '/finance/transactions', icon: Receipt, allowedRoles: MANAGER_UP, badge: 'QL+' },
-      { label: 'Mã khuyến mãi', href: '/promotions', icon: Percent, allowedRoles: ADMIN_ONLY, badge: 'Admin' },
+      { label: 'Nhật ký giao dịch', href: '/finance/transactions', icon: Receipt, allowedRoles: MANAGER_UP },
+      { label: 'Mã khuyến mãi', href: '/promotions', icon: Percent, allowedRoles: ADMIN_ONLY },
     ],
   },
   {
     groupName: 'Hệ thống & Cấu hình',
     items: [
-      { label: 'Báo cáo & Thống kê', href: '/reports', icon: BarChart3, allowedRoles: MANAGER_UP, badge: 'QL+' },
-      { label: 'Biểu phí phụ thu', href: '/settings/surcharges', icon: Sliders, allowedRoles: MANAGER_UP, badge: 'QL+' },
-      { label: 'Tài khoản & Phân quyền', href: '/settings/staffs', icon: ShieldCheck, allowedRoles: ADMIN_ONLY, badge: 'Admin' },
+      { label: 'Biểu phí phụ thu', href: '/settings/surcharges', icon: Sliders, allowedRoles: MANAGER_UP },
+      { label: 'Tài khoản & Phân quyền', href: '/settings/staffs', icon: ShieldCheck, allowedRoles: ADMIN_ONLY },
     ],
   },
 ];
@@ -295,11 +293,27 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
       <aside
         className={`
           fixed inset-y-0 left-0 z-40 bg-surface-dark text-on-dark-muted flex flex-col justify-between shrink-0 border-r border-hairline/10 transition-all duration-200 ease-in-out
-          lg:static lg:translate-x-0
+          lg:relative lg:translate-x-0
           ${sidebarCollapsed ? 'w-[72px]' : 'w-60'}
           ${mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'}
         `}
       >
+        {/* Nút thu gọn / mở rộng thanh điều hướng ở giữa rìa phải */}
+        <button
+          type="button"
+          onClick={toggleSidebar}
+          aria-expanded={!sidebarCollapsed}
+          aria-label={sidebarCollapsed ? 'Mở rộng thanh điều hướng' : 'Thu gọn thanh điều hướng'}
+          title={sidebarCollapsed ? 'Mở rộng thanh điều hướng' : 'Thu gọn thanh điều hướng'}
+          className="hidden lg:flex items-center justify-center w-6 h-6 rounded-full bg-canvas border border-hairline text-muted hover:text-ink hover:border-ink/30 shadow-sm absolute top-1/2 -right-3 -translate-y-1/2 z-50 transition-colors"
+        >
+          {sidebarCollapsed ? (
+            <ChevronRight className="w-3.5 h-3.5" />
+          ) : (
+            <ChevronLeft className="w-3.5 h-3.5" />
+          )}
+        </button>
+
         <div className="flex-1 overflow-y-auto py-5 px-2.5 space-y-5">
           <div className={`flex items-center ${sidebarCollapsed ? 'justify-center' : 'justify-between px-2'}`}>
             <Link href="/" className="flex items-center gap-2.5 min-w-0" title="MotoRental — Bảng điều khiển">
@@ -317,15 +331,6 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
                 </div>
               )}
             </Link>
-            {!sidebarCollapsed && (
-              <button
-                onClick={toggleSidebar}
-                className="hidden lg:inline-flex text-on-dark-muted hover:text-white p-1.5 rounded-sm hover:bg-white/10 transition-colors"
-                title="Thu gọn thanh điều hướng"
-              >
-                <PanelLeftClose className="w-4 h-4" />
-              </button>
-            )}
             <button
               onClick={() => setMobileMenuOpen(false)}
               className="lg:hidden text-on-dark-muted hover:text-white p-1"
@@ -333,18 +338,6 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
               <X className="w-5 h-5" />
             </button>
           </div>
-
-          {sidebarCollapsed && (
-            <div className="hidden lg:flex justify-center">
-              <button
-                onClick={toggleSidebar}
-                className="text-on-dark-muted hover:text-white p-1.5 rounded-sm hover:bg-white/10 transition-colors"
-                title="Mở rộng thanh điều hướng"
-              >
-                <PanelLeftOpen className="w-4 h-4" />
-              </button>
-            </div>
-          )}
 
           <nav className="space-y-4 text-sm">
             {visibleGroups.map((group) => (
@@ -381,14 +374,7 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
                       )}
                       <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-on-dark-muted'}`} />
                       {!sidebarCollapsed && (
-                        <>
-                          <span className="truncate">{item.label}</span>
-                          {item.badge && (
-                            <span className="ml-auto text-[10px] px-1.5 py-0.5 rounded-xs bg-white/10 text-white/80 font-mono">
-                              {item.badge}
-                            </span>
-                          )}
-                        </>
+                        <span className="truncate">{item.label}</span>
                       )}
                     </Link>
                   );

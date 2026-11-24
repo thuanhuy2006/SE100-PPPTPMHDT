@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
+import Modal from '@/components/Modal';
 
 interface ConfirmModalProps {
   open: boolean;
@@ -43,8 +44,8 @@ export default function ConfirmModal({
         : 'bg-primary hover:bg-primary-active text-on-primary';
 
   return (
-    <div className="fixed inset-0 z-50 bg-ink/50 backdrop-blur-xs flex items-center justify-center p-4 animate-backdrop-in">
-      <div className="bg-canvas border border-hairline rounded-lg w-full max-w-md p-6 space-y-5 shadow-overlay animate-modal-in">
+    <Modal open={open} onClose={onCancel} closeDisabled={loading} maxWidthClass="max-w-md">
+      <div className="bg-canvas border border-hairline rounded-lg w-full p-6 space-y-5 shadow-overlay">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-3">
             <div
@@ -92,6 +93,6 @@ export default function ConfirmModal({
           </button>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

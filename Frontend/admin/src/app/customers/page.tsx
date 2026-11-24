@@ -99,33 +99,47 @@ export default function CustomersAdminPage() {
 
       <div className="bg-canvas border border-hairline rounded-md overflow-hidden shadow-subtle">
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm min-w-[760px]">
+          <table className="w-full text-left text-sm">
             <thead className="bg-surface-soft border-b border-hairline text-xs font-medium text-muted">
               <tr>
-                <th className="px-4 py-3 whitespace-nowrap">Khách hàng</th>
-                <th className="px-4 py-3 whitespace-nowrap">Giấy tờ (CCCD / GPLX)</th>
-                <th className="px-4 py-3 whitespace-nowrap">Trạng thái KYC</th>
-                <th className="px-4 py-3 whitespace-nowrap">Quyền thuê xe</th>
-                <th className="px-4 py-3 text-right whitespace-nowrap">Thao tác</th>
+                <th className="px-3 py-3 text-left whitespace-nowrap">Khách hàng</th>
+                <th className="px-3 py-3 text-left whitespace-nowrap">Giấy tờ (CCCD / GPLX)</th>
+                <th className="px-3 py-3 text-center whitespace-nowrap">Trạng thái KYC</th>
+                <th className="px-3 py-3 text-center whitespace-nowrap">Quyền thuê xe</th>
+                <th className="px-3 py-3 text-right whitespace-nowrap">Thao tác</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-hairline">
               {customers.map((c) => (
-                <tr key={c.customer_id} className="hover:bg-surface-soft/60">
-                  <td className="px-4 py-3 text-xs whitespace-nowrap">
-                    <div className="font-medium text-ink">{c.full_name}</div>
-                    <div className="text-[11px] text-subtle">{c.phone} &middot; {c.email || '--'}</div>
-                  </td>
-                  <td className="px-4 py-3 text-xs font-mono whitespace-nowrap">
-                    <div className="text-ink">{c.id_type === 'PASSPORT' ? 'Hộ chiếu' : 'CCCD'}: {c.id_number}</div>
-                    <div className="text-[11px] text-subtle">
-                      GPLX {c.license_class === 'INTERNATIONAL' ? 'Quốc tế (IDP)' : c.license_class || '--'}: {c.license_number || 'Chưa nộp'}
+                <tr key={c.customer_id} className="hover:bg-surface-soft/60 transition-colors">
+                  <td className="px-3 py-3 text-left text-xs max-w-[230px]">
+                    <div className="font-medium text-ink truncate" title={c.full_name}>
+                      {c.full_name}
+                    </div>
+                    <div className="text-[11px] text-subtle truncate mt-0.5" title={`${c.phone} · ${c.email || '--'}`}>
+                      <span className="font-mono tabular-nums text-body">{c.phone}</span> &middot; {c.email || '--'}
                     </div>
                   </td>
-                  <td className="px-4 py-3 text-xs whitespace-nowrap">
+                  <td className="px-3 py-3 text-left text-xs whitespace-nowrap">
+                    <div className="text-ink font-mono tabular-nums">
+                      <span className="font-sans text-muted">{c.id_type === 'PASSPORT' ? 'Hộ chiếu' : 'CCCD'}:</span>{' '}
+                      <span className="font-medium">{c.id_number}</span>
+                    </div>
+                    <div className="text-[11px] text-subtle font-mono tabular-nums mt-0.5">
+                      <span className="font-sans">
+                        GPLX {c.license_class === 'INTERNATIONAL' ? 'Quốc tế (IDP)' : c.license_class || '--'}:
+                      </span>{' '}
+                      {c.license_number ? (
+                        <span className="text-body">{c.license_number}</span>
+                      ) : (
+                        <span className="font-sans text-warning font-medium">Chưa nộp</span>
+                      )}
+                    </div>
+                  </td>
+                  <td className="px-3 py-3 text-xs text-center whitespace-nowrap">
                     <StatusBadge meta={KYC_STATUS_META[c.kyc_status || 'PENDING']} />
                   </td>
-                  <td className="px-4 py-3 text-xs whitespace-nowrap">
+                  <td className="px-3 py-3 text-xs text-center whitespace-nowrap">
                     {c.is_restricted ? (
                       <StatusBadge
                         meta={{
@@ -144,25 +158,27 @@ export default function CustomersAdminPage() {
                       />
                     )}
                   </td>
-                  <td className="px-4 py-3 text-xs text-right space-x-2 whitespace-nowrap">
-                    {c.kyc_status !== 'ORIGINAL_VERIFIED' && (
-                      <button
-                        onClick={() => handleVerifyKyc(c, 'ORIGINAL_VERIFIED')}
-                        className="px-2.5 py-1 rounded-sm bg-primary text-on-primary text-xs font-medium inline-flex items-center gap-1"
-                      >
-                        <ShieldCheck className="w-3.5 h-3.5" />
-                        Duyệt KYC
-                      </button>
-                    )}
-                    {canRestrict && (
-                      <button
-                        onClick={() => setRestrictTarget(c)}
-                        className="px-2.5 py-1 rounded-sm border border-hairline hover:bg-surface-soft text-xs font-medium text-ink inline-flex items-center gap-1"
-                      >
-                        {c.is_restricted ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
-                        {c.is_restricted ? 'Mở khóa' : 'Khóa'}
-                      </button>
-                    )}
+                  <td className="px-3 py-3 text-xs text-right whitespace-nowrap">
+                    <div className="inline-flex items-center justify-end gap-1.5">
+                      {c.kyc_status !== 'ORIGINAL_VERIFIED' && (
+                        <button
+                          onClick={() => handleVerifyKyc(c, 'ORIGINAL_VERIFIED')}
+                          className="px-2 py-1 rounded-sm bg-primary hover:bg-primary-active text-on-primary text-[11px] font-medium inline-flex items-center gap-1 transition-colors"
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          Duyệt KYC
+                        </button>
+                      )}
+                      {canRestrict && (
+                        <button
+                          onClick={() => setRestrictTarget(c)}
+                          className="px-2 py-1 rounded-sm border border-hairline bg-canvas hover:bg-surface-soft text-[11px] font-medium text-ink inline-flex items-center gap-1 transition-colors"
+                        >
+                          {c.is_restricted ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                          {c.is_restricted ? 'Mở khóa' : 'Khóa'}
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}

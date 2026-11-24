@@ -378,7 +378,7 @@ export default function ReportsAdminPage() {
             <table className="w-full text-left text-xs">
               <thead className="bg-surface-soft border-b border-hairline text-muted font-medium">
                 <tr>
-                  <th className="px-4 py-2.5 whitespace-nowrap">Chi nhánh / Điểm trạm</th>
+                  <th className="px-4 py-2.5 text-left whitespace-nowrap">Chi nhánh / Điểm trạm</th>
                   <th className="px-4 py-2.5 text-right whitespace-nowrap">Doanh thu ghi nhận</th>
                   <th className="px-4 py-2.5 text-right whitespace-nowrap">Tỷ trọng</th>
                 </tr>
@@ -388,17 +388,17 @@ export default function ReportsAdminPage() {
                   const share = totalRevenue > 0 ? Math.round((r.total_revenue / totalRevenue) * 100) : 0;
                   return (
                     <tr key={r.branch_id} className="hover:bg-surface-soft/60">
-                      <td className="px-4 py-3 font-medium text-ink flex items-center gap-2">
+                      <td className="px-4 py-3 text-left font-medium text-ink flex items-center gap-2">
                         <span
                           className="w-2.5 h-2.5 rounded-full shrink-0"
                           style={{ backgroundColor: BAR_COLORS[idx % BAR_COLORS.length] }}
                         />
                         <span>{r.branch_name}</span>
                       </td>
-                      <td className="px-4 py-3 text-right font-mono font-semibold text-ink whitespace-nowrap">
+                      <td className="px-4 py-3 text-right font-mono tabular-nums font-semibold text-ink whitespace-nowrap">
                         {r.total_revenue.toLocaleString('vi-VN')}&nbsp;đ
                       </td>
-                      <td className="px-4 py-3 text-right font-mono text-muted whitespace-nowrap">
+                      <td className="px-4 py-3 text-right font-mono tabular-nums text-muted whitespace-nowrap">
                         {share}%
                       </td>
                     </tr>

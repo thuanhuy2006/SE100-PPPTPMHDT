@@ -122,51 +122,64 @@ export default function FinanceTransactionsPage() {
       {/* Table */}
       <div className="bg-canvas border border-hairline rounded-md overflow-hidden shadow-subtle">
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm min-w-[820px]">
+          <table className="w-full text-left text-sm">
             <thead className="bg-surface-soft border-b border-hairline text-xs font-medium text-muted">
               <tr>
-                <th className="px-4 py-3 whitespace-nowrap">Mã giao dịch</th>
-                <th className="px-4 py-3 whitespace-nowrap">Loại giao dịch</th>
-                <th className="px-4 py-3 whitespace-nowrap">Phương thức</th>
-                <th className="px-4 py-3 whitespace-nowrap">Tham chiếu</th>
-                <th className="px-4 py-3 text-right whitespace-nowrap">Số tiền</th>
-                <th className="px-4 py-3 whitespace-nowrap">Trạng thái</th>
-                <th className="px-4 py-3 whitespace-nowrap">Thời gian</th>
+                <th className="px-3 py-3 text-left whitespace-nowrap">Mã giao dịch</th>
+                <th className="px-3 py-3 text-left whitespace-nowrap">Loại giao dịch</th>
+                <th className="px-3 py-3 text-left whitespace-nowrap">Phương thức</th>
+                <th className="px-3 py-3 text-left whitespace-nowrap">Tham chiếu</th>
+                <th className="px-3 py-3 text-right whitespace-nowrap">Số tiền</th>
+                <th className="px-3 py-3 text-center whitespace-nowrap">Trạng thái</th>
+                <th className="px-3 py-3 text-left whitespace-nowrap">Thời gian</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-hairline">
               {filtered.map((tx) => (
-                <tr key={tx.transaction_id} className="hover:bg-surface-soft/60">
-                  <td className="px-4 py-3 font-mono text-xs text-link font-medium whitespace-nowrap">
-                    #{tx.transaction_id.slice(0, 8).toUpperCase()}
+                <tr key={tx.transaction_id} className="hover:bg-surface-soft/60 transition-colors">
+                  <td className="px-3 py-3 text-left whitespace-nowrap">
+                    <span className="inline-block font-mono text-xs text-link font-semibold bg-info-bg/60 border border-info-border/40 px-1.5 py-0.5 rounded-xs">
+                      #{tx.transaction_id.slice(0, 8).toUpperCase()}
+                    </span>
                   </td>
-                  <td className="px-4 py-3 text-xs whitespace-nowrap">
+                  <td className="px-3 py-3 text-left text-xs whitespace-nowrap">
                     <StatusBadge
                       meta={TRANSACTION_TYPE_META[tx.transaction_type]}
                       fallback={tx.transaction_type}
                     />
                   </td>
-                  <td className="px-4 py-3 text-xs text-body whitespace-nowrap">
+                  <td className="px-3 py-3 text-left text-xs text-body whitespace-nowrap">
                     {PAYMENT_METHOD_LABELS[tx.payment_method] || tx.payment_method}
                   </td>
-                  <td className="px-4 py-3 text-xs font-mono text-subtle whitespace-nowrap">
+                  <td className="px-3 py-3 text-left text-xs font-mono text-subtle whitespace-nowrap">
                     {tx.agreement_id
                       ? `HĐ #${tx.agreement_id.slice(0, 8).toUpperCase()}`
                       : tx.debt_id
                         ? `Nợ #${tx.debt_id.slice(0, 8).toUpperCase()}`
                         : '--'}
                   </td>
-                  <td className="px-4 py-3 text-xs text-right font-mono tabular-nums font-semibold text-ink whitespace-nowrap">
+                  <td
+                    className={`px-3 py-3 text-xs text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
+                      tx.transaction_type === 'REFUND' ? 'text-danger' : 'text-ink'
+                    }`}
+                  >
+                    {tx.transaction_type === 'REFUND' ? '-' : '+'}
                     {Number(tx.amount).toLocaleString('vi-VN')}&nbsp;đ
                   </td>
-                  <td className="px-4 py-3 text-xs whitespace-nowrap">
+                  <td className="px-3 py-3 text-xs text-center whitespace-nowrap">
                     <StatusBadge
                       meta={TRANSACTION_STATUS_META[tx.status]}
                       fallback={tx.status}
                     />
                   </td>
-                  <td className="px-4 py-3 text-xs text-subtle whitespace-nowrap">
-                    {new Date(tx.created_at).toLocaleString('vi-VN')}
+                  <td className="px-3 py-3 text-left text-xs text-subtle font-mono tabular-nums whitespace-nowrap">
+                    {new Date(tx.created_at).toLocaleString('vi-VN', {
+                      day: '2-digit',
+                      month: '2-digit',
+                      year: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
                   </td>
                 </tr>
               ))}

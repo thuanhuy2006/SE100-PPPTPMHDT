@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { fetchTransferOrders } from '@/services/transfer.service';
 import { fetchBranches } from '@/services/branch.service';
+import { TRANSFER_STATUS_META, StatusBadge } from '@/lib/labels';
 import type { TransferOrder, Branch } from '@shared/types';
 
 export default function TransfersListPage() {
@@ -43,48 +44,7 @@ export default function TransfersListPage() {
 
   const getBranchName = (branchId: string) => {
     const b = branches.find((item) => item.branch_id === branchId);
-    return b ? b.branch_name : branchId.slice(0, 8);
-  };
-
-  const getStatusBadge = (status: string) => {
-    switch (status) {
-      case 'PENDING':
-        return (
-          <span className="px-2 py-0.5 rounded-sm text-xs font-medium bg-warning-bg text-warning border border-warning-border">
-            Chờ duyệt
-          </span>
-        );
-      case 'APPROVED':
-        return (
-          <span className="px-2 py-0.5 rounded-sm text-xs font-medium bg-info-bg text-info border border-info-border">
-            Đã duyệt (Chờ xuất bến)
-          </span>
-        );
-      case 'IN_TRANSIT':
-        return (
-          <span className="px-2 py-0.5 rounded-sm text-xs font-medium bg-link-active text-on-dark font-medium">
-            Đang vận chuyển
-          </span>
-        );
-      case 'COMPLETED':
-        return (
-          <span className="px-2 py-0.5 rounded-sm text-xs font-medium bg-success-bg text-success border border-success-border">
-            Đã hoàn thành
-          </span>
-        );
-      case 'CANCELLED':
-        return (
-          <span className="px-2 py-0.5 rounded-sm text-xs font-medium bg-danger-bg text-danger border border-danger-border">
-            Đã hủy
-          </span>
-        );
-      default:
-        return (
-          <span className="px-2 py-0.5 rounded-sm text-xs font-medium bg-surface-strong text-muted">
-            {status}
-          </span>
-        );
-    }
+    return b ? b.branch_name.replace('Trạm ', '').split(' - ')[0] : branchId.slice(0, 8);
   };
 
   return (
@@ -121,67 +81,84 @@ export default function TransfersListPage() {
 
       {/* Table */}
       <div className="bg-canvas border border-hairline rounded-md overflow-hidden shadow-subtle">
-        <table className="w-full text-left text-sm">
-          <thead className="bg-surface-soft border-b border-hairline text-xs font-medium text-muted">
-            <tr>
-              <th className="px-4 py-3">Mã lệnh</th>
-              <th className="px-4 py-3">Hành trình vận chuyển</th>
-              <th className="px-4 py-3">Phương tiện & Tài xế</th>
-              <th className="px-4 py-3">Số lượng xe</th>
-              <th className="px-4 py-3">Trạng thái</th>
-              <th className="px-4 py-3 text-right">Chi tiết</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-hairline">
-            {loading ? (
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="bg-surface-soft border-b border-hairline text-xs font-medium text-muted">
               <tr>
-                <td colSpan={6} className="px-4 py-12 text-center text-xs text-subtle">
-                  <RefreshCw className="w-5 h-5 text-muted animate-spin mx-auto mb-2" />
-                  <span>Đang tải danh sách lệnh điều chuyển từ Backend...</span>
-                </td>
+                <th className="px-4 py-3 text-left whitespace-nowrap">Mã lệnh</th>
+                <th className="px-4 py-3 text-left whitespace-nowrap">Hành trình vận chuyển</th>
+                <th className="px-4 py-3 text-left whitespace-nowrap">Phương tiện &amp; Tài xế</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">Số lượng xe</th>
+                <th className="px-4 py-3 text-center whitespace-nowrap">Trạng thái</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">Thao tác</th>
               </tr>
-            ) : transfers.length === 0 ? (
-              <tr>
-                <td colSpan={6} className="px-4 py-12 text-center text-xs text-subtle">
-                  Chưa có lệnh điều chuyển nào đang chạy trong hệ thống.
-                </td>
-              </tr>
-            ) : (
-              transfers.map((tr) => (
-                <tr key={tr.transfer_order_id} className="hover:bg-surface-soft/60 transition-colors">
-                  <td className="px-4 py-3 font-mono text-link font-medium text-xs">
-                    #{tr.transfer_order_id.slice(0, 8).toUpperCase()}
-                  </td>
-                  <td className="px-4 py-3 text-xs text-body">
-                    <div className="flex items-center gap-2">
-                      <span className="font-medium text-ink">{getBranchName(tr.from_branch_id)}</span>
-                      <ArrowRight className="w-3.5 h-3.5 text-muted" />
-                      <span className="font-medium text-ink">{getBranchName(tr.to_branch_id)}</span>
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 text-xs text-subtle">
-                    <div>Xe tải: {tr.truck_license_plate || 'Chưa gán'}</div>
-                    <div className="text-[11px]">Tài xế: {tr.driver_name || 'Đội vận chuyển nội bộ'}</div>
-                  </td>
-                  <td className="px-4 py-3 text-xs font-mono font-medium text-ink">
-                    {tr.items?.length || 0} xe
-                  </td>
-                  <td className="px-4 py-3 text-xs">
-                    {getStatusBadge(tr.status)}
-                  </td>
-                  <td className="px-4 py-3 text-xs text-right">
-                    <Link
-                      href={`/transfers/${tr.transfer_order_id}`}
-                      className="text-xs font-medium text-link hover:text-link-active"
-                    >
-                      Xử lý lệnh &rarr;
-                    </Link>
+            </thead>
+            <tbody className="divide-y divide-hairline">
+              {loading ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-12 text-center text-xs text-subtle">
+                    <RefreshCw className="w-5 h-5 text-muted animate-spin mx-auto mb-2" />
+                    <span>Đang tải danh sách lệnh điều chuyển từ Backend...</span>
                   </td>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+              ) : transfers.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-12 text-center text-xs text-subtle">
+                    Chưa có lệnh điều chuyển nào đang chạy trong hệ thống.
+                  </td>
+                </tr>
+              ) : (
+                transfers.map((tr) => (
+                  <tr key={tr.transfer_order_id} className="hover:bg-surface-soft/60 transition-colors">
+                    <td className="px-4 py-3 text-left whitespace-nowrap">
+                      <span className="inline-block font-mono text-link font-semibold text-xs bg-info-bg/60 border border-info-border/40 px-1.5 py-0.5 rounded-xs">
+                        #{tr.transfer_order_id.slice(0, 8).toUpperCase()}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-left text-xs text-body whitespace-nowrap">
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium text-ink">{getBranchName(tr.from_branch_id)}</span>
+                        <ArrowRight className="w-3.5 h-3.5 text-muted shrink-0" />
+                        <span className="font-medium text-ink">{getBranchName(tr.to_branch_id)}</span>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-left text-xs text-subtle whitespace-nowrap">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-muted">Xe tải:</span>
+                        {tr.truck_license_plate ? (
+                          <span className="font-mono font-medium text-ink bg-surface-soft border border-border-strong px-1.5 py-0.5 rounded-xs text-[11px]">
+                            {tr.truck_license_plate}
+                          </span>
+                        ) : (
+                          <span className="px-1.5 py-0.5 rounded-xs text-[11px] text-subtle bg-surface-soft border border-dashed border-hairline">
+                            Chưa gán
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] mt-0.5">
+                        Tài xế: <span className="text-body">{tr.driver_name || 'Đội vận chuyển nội bộ'}</span>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-xs text-right font-mono tabular-nums font-semibold text-ink whitespace-nowrap">
+                      {tr.items?.length || 0}&nbsp;xe
+                    </td>
+                    <td className="px-4 py-3 text-xs text-center whitespace-nowrap">
+                      <StatusBadge meta={TRANSFER_STATUS_META[tr.status]} fallback={tr.status} />
+                    </td>
+                    <td className="px-4 py-3 text-xs text-right whitespace-nowrap">
+                      <Link
+                        href={`/transfers/${tr.transfer_order_id}`}
+                        className="px-2.5 py-1 rounded-sm bg-info-bg text-info border border-info-border hover:bg-info-bg/80 text-xs font-medium inline-block transition-colors"
+                      >
+                        Xử lý lệnh &rarr;
+                      </Link>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );

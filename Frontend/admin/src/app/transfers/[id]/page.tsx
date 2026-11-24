@@ -215,20 +215,22 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
               <table className="w-full text-left text-xs">
                 <thead className="bg-surface-soft border-b border-hairline text-muted">
                   <tr>
-                    <th className="px-3 py-2">Biển số</th>
-                    <th className="px-3 py-2">Dòng xe</th>
-                    <th className="px-3 py-2 text-right">ODO xuất bến</th>
-                    <th className="px-3 py-2 text-right">ODO nhập bến</th>
-                    <th className="px-3 py-2">Trạng thái</th>
+                    <th className="px-3 py-2 text-left whitespace-nowrap">Biển số</th>
+                    <th className="px-3 py-2 text-left whitespace-nowrap">Dòng xe</th>
+                    <th className="px-3 py-2 text-right whitespace-nowrap">ODO xuất bến</th>
+                    <th className="px-3 py-2 text-right whitespace-nowrap">ODO nhập bến</th>
+                    <th className="px-3 py-2 text-center whitespace-nowrap">Trạng thái</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-hairline">
                   {order.items?.map((item) => (
                     <tr key={item.transfer_item_id} className="hover:bg-surface-soft/60">
-                      <td className="px-3 py-2.5 font-mono font-medium text-ink">
-                        {item.vehicle?.license_plate || item.vehicle_id.slice(0, 8)}
+                      <td className="px-3 py-2.5 text-left whitespace-nowrap">
+                        <span className="inline-block font-mono font-semibold text-ink px-2 py-0.5 rounded-xs bg-surface-soft border border-border-strong">
+                          {item.vehicle?.license_plate || item.vehicle_id.slice(0, 8)}
+                        </span>
                       </td>
-                      <td className="px-3 py-2.5 text-body">
+                      <td className="px-3 py-2.5 text-left text-body">
                         {item.vehicle?.model?.model_name || 'Xe máy'}
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono tabular-nums text-subtle">
@@ -284,7 +286,7 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
                           '--'
                         )}
                       </td>
-                      <td className="px-3 py-2.5 whitespace-nowrap">
+                      <td className="px-3 py-2.5 text-center whitespace-nowrap">
                         <StatusBadge
                           meta={TRANSFER_ITEM_STATUS_META[item.status]}
                           fallback={item.status}

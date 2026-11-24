@@ -6,6 +6,7 @@ import {
   fetchSurchargePolicies,
   updateSurchargePolicy,
 } from '@/services/settings.service';
+import { StatusBadge } from '@/lib/labels';
 import type { SurchargePolicy } from '@shared/types';
 
 export default function SurchargesSettingsPage() {
@@ -68,51 +69,69 @@ export default function SurchargesSettingsPage() {
       )}
 
       <div className="bg-canvas border border-hairline rounded-md overflow-hidden shadow-subtle">
-        <table className="w-full text-left text-sm">
-          <thead className="bg-surface-soft border-b border-hairline text-xs font-medium text-muted">
-            <tr>
-              <th className="px-4 py-3">Mã chính sách</th>
-              <th className="px-4 py-3">Tên khoản phụ thu</th>
-              <th className="px-4 py-3 text-right">Đơn giá (VNĐ)</th>
-              <th className="px-4 py-3">Trạng thái</th>
-              <th className="px-4 py-3 text-right">Thao tác</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-hairline">
-            {policies.map((p) => (
-              <tr key={p.policy_id} className="hover:bg-surface-soft/60">
-                <td className="px-4 py-3 font-mono text-xs text-ink font-medium">{p.policy_code}</td>
-                <td className="px-4 py-3 text-xs">
-                  <div className="font-medium text-ink">{p.policy_name}</div>
-                  <div className="text-[11px] text-subtle">{p.description}</div>
-                </td>
-                <td className="px-4 py-3 text-xs text-right">
-                  <input
-                    type="number"
-                    value={amounts[p.policy_id] ?? p.amount}
-                    onChange={(e) =>
-                      setAmounts((prev) => ({ ...prev, [p.policy_id]: Number(e.target.value) }))
-                    }
-                    className="w-28 h-8 px-2 border border-hairline rounded-xs text-right font-mono tabular-nums text-ink bg-canvas"
-                  />
-                </td>
-                <td className="px-4 py-3 text-xs">
-                  <span className="px-2 py-0.5 rounded-sm bg-success-bg text-success border border-success-border font-medium">
-                    {p.is_active ? 'Đang áp dụng' : 'Tạm ngưng'}
-                  </span>
-                </td>
-                <td className="px-4 py-3 text-xs text-right">
-                  <button
-                    onClick={() => handleSave(p)}
-                    className="px-3 py-1 rounded-sm bg-primary text-on-primary hover:bg-primary-active text-xs font-medium"
-                  >
-                    Lưu mức phí
-                  </button>
-                </td>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="bg-surface-soft border-b border-hairline text-xs font-medium text-muted">
+              <tr>
+                <th className="px-4 py-3 text-left whitespace-nowrap">Mã chính sách</th>
+                <th className="px-4 py-3 text-left">Tên khoản phụ thu</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">Đơn giá (VNĐ)</th>
+                <th className="px-4 py-3 text-center whitespace-nowrap">Trạng thái</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">Thao tác</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody className="divide-y divide-hairline">
+              {policies.map((p) => (
+                <tr key={p.policy_id} className="hover:bg-surface-soft/60 transition-colors">
+                  <td className="px-4 py-3 text-left whitespace-nowrap">
+                    <span className="inline-block font-mono text-xs text-ink font-semibold bg-surface-soft border border-border-strong px-2 py-0.5 rounded-xs">
+                      {p.policy_code}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3 text-left text-xs">
+                    <div className="font-medium text-ink">{p.policy_name}</div>
+                    <div className="text-[11px] text-subtle mt-0.5">{p.description}</div>
+                  </td>
+                  <td className="px-4 py-3 text-xs text-right whitespace-nowrap">
+                    <input
+                      type="number"
+                      value={amounts[p.policy_id] ?? p.amount}
+                      onChange={(e) =>
+                        setAmounts((prev) => ({ ...prev, [p.policy_id]: Number(e.target.value) }))
+                      }
+                      className="w-28 h-8 px-2 border border-hairline rounded-xs text-right font-mono tabular-nums text-ink bg-canvas"
+                    />
+                  </td>
+                  <td className="px-4 py-3 text-xs text-center whitespace-nowrap">
+                    <StatusBadge
+                      meta={
+                        p.is_active
+                          ? {
+                              label: 'Đang áp dụng',
+                              className: 'bg-success-bg text-success border-success-border',
+                              dotClass: 'bg-success-border',
+                            }
+                          : {
+                              label: 'Tạm ngưng',
+                              className: 'bg-slate-100 text-slate-600 border-slate-300',
+                              dotClass: 'bg-slate-400',
+                            }
+                      }
+                    />
+                  </td>
+                  <td className="px-4 py-3 text-xs text-right whitespace-nowrap">
+                    <button
+                      onClick={() => handleSave(p)}
+                      className="px-3 py-1 rounded-sm bg-primary text-on-primary hover:bg-primary-active text-xs font-medium"
+                    >
+                      Lưu mức phí
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );

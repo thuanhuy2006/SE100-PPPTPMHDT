@@ -8,6 +8,7 @@ import {
   togglePromotionStatus,
 } from '@/services/promotion.service';
 import { PROMOTION_STATUS_META, StatusBadge } from '@/lib/labels';
+import Modal from '@/components/Modal';
 import type { Promotion } from '@shared/types';
 
 export default function PromotionsAdminPage() {
@@ -91,78 +92,87 @@ export default function PromotionsAdminPage() {
       </div>
 
       <div className="bg-canvas border border-hairline rounded-md overflow-hidden shadow-subtle">
-        <table className="w-full text-left text-sm">
-          <thead className="bg-surface-soft border-b border-hairline text-xs font-medium text-muted">
-            <tr>
-              <th className="px-4 py-3">Mã Code</th>
-              <th className="px-4 py-3">Mức giảm giá</th>
-              <th className="px-4 py-3 text-right">Đơn tối thiểu</th>
-              <th className="px-4 py-3 text-right">Lượt đã dùng</th>
-              <th className="px-4 py-3">Thời hạn áp dụng</th>
-              <th className="px-4 py-3">Trạng thái</th>
-              <th className="px-4 py-3 text-right">Thao tác</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-hairline">
-            {loading ? (
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="bg-surface-soft border-b border-hairline text-xs font-medium text-muted">
               <tr>
-                <td colSpan={7} className="px-4 py-12 text-center text-xs text-subtle">
-                  <RefreshCw className="w-5 h-5 text-muted animate-spin mx-auto mb-2" />
-                  <span>Đang tải danh sách voucher...</span>
-                </td>
+                <th className="px-4 py-3 text-left whitespace-nowrap">Mã Code</th>
+                <th className="px-4 py-3 text-left whitespace-nowrap">Mức giảm giá</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">Đơn tối thiểu</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">Lượt đã dùng</th>
+                <th className="px-4 py-3 text-left whitespace-nowrap">Thời hạn áp dụng</th>
+                <th className="px-4 py-3 text-center whitespace-nowrap">Trạng thái</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">Thao tác</th>
               </tr>
-            ) : promotions.length === 0 ? (
-              <tr>
-                <td colSpan={7} className="px-4 py-12 text-center text-xs text-subtle">
-                  Hiện chưa có mã khuyến mãi nào trong hệ thống.
-                </td>
-              </tr>
-            ) : (
-              promotions.map((p) => (
-                <tr key={p.promotion_id} className="hover:bg-surface-soft/60 transition-colors">
-                  <td className="px-4 py-3">
-                    <span className="font-mono font-medium text-ink text-xs px-2 py-0.5 bg-canvas border border-border-strong rounded-xs inline-block">
-                      {p.code}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-xs text-ink font-medium">
-                    {p.discount_type === 'PERCENTAGE'
-                      ? `${p.discount_value}% ${p.max_discount_amount ? `(Tối đa ${Number(p.max_discount_amount).toLocaleString('vi-VN')} đ)` : ''}`
-                      : `${Number(p.discount_value).toLocaleString('vi-VN')} đ`}
-                  </td>
-                  <td className="px-4 py-3 text-xs text-right font-mono tabular-nums text-muted">
-                    {p.min_rental_amount ? `${Number(p.min_rental_amount).toLocaleString('vi-VN')} đ` : 'Không giới hạn'}
-                  </td>
-                  <td className="px-4 py-3 text-xs text-right font-mono tabular-nums text-body">
-                    {p.used_count || 0} {p.usage_limit ? `/ ${p.usage_limit}` : ''}
-                  </td>
-                  <td className="px-4 py-3 text-xs text-subtle">
-                    {new Date(p.start_date).toLocaleDateString('vi-VN')} - {new Date(p.end_date).toLocaleDateString('vi-VN')}
-                  </td>
-                  <td className="px-4 py-3 text-xs whitespace-nowrap">
-                    <StatusBadge meta={PROMOTION_STATUS_META[p.status]} fallback={p.status} />
-                  </td>
-                  <td className="px-4 py-3 text-xs text-right">
-                    <button
-                      onClick={() => handleToggle(p.promotion_id)}
-                      className="px-2.5 py-1 rounded-sm border border-hairline hover:bg-surface-soft text-xs font-medium text-ink"
-                    >
-                      {p.status === 'ACTIVE' ? 'Tạm dừng' : 'Kích hoạt'}
-                    </button>
+            </thead>
+            <tbody className="divide-y divide-hairline">
+              {loading ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-12 text-center text-xs text-subtle">
+                    <RefreshCw className="w-5 h-5 text-muted animate-spin mx-auto mb-2" />
+                    <span>Đang tải danh sách voucher...</span>
                   </td>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+              ) : promotions.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-12 text-center text-xs text-subtle">
+                    Hiện chưa có mã khuyến mãi nào trong hệ thống.
+                  </td>
+                </tr>
+              ) : (
+                promotions.map((p) => (
+                  <tr key={p.promotion_id} className="hover:bg-surface-soft/60 transition-colors">
+                    <td className="px-4 py-3 text-left whitespace-nowrap">
+                      <span className="font-mono font-semibold text-ink text-xs px-2 py-0.5 bg-surface-soft border border-border-strong rounded-xs inline-block">
+                        {p.code}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-left text-xs whitespace-nowrap">
+                      <div className="font-semibold text-ink tabular-nums">
+                        {p.discount_type === 'PERCENTAGE'
+                          ? `Giảm ${p.discount_value}%`
+                          : `Giảm ${Number(p.discount_value).toLocaleString('vi-VN')} đ`}
+                      </div>
+                      {p.discount_type === 'PERCENTAGE' && p.max_discount_amount && (
+                        <div className="text-[11px] text-subtle tabular-nums mt-0.5">
+                          Tối đa {Number(p.max_discount_amount).toLocaleString('vi-VN')}&nbsp;đ
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-xs text-right font-mono tabular-nums text-muted whitespace-nowrap">
+                      {p.min_rental_amount ? `${Number(p.min_rental_amount).toLocaleString('vi-VN')} đ` : 'Không giới hạn'}
+                    </td>
+                    <td className="px-4 py-3 text-xs text-right font-mono tabular-nums text-body whitespace-nowrap">
+                      <span className="font-medium text-ink">{p.used_count || 0}</span>
+                      {p.usage_limit ? <span className="text-subtle"> / {p.usage_limit}</span> : ''}
+                    </td>
+                    <td className="px-4 py-3 text-left text-xs text-subtle font-mono tabular-nums whitespace-nowrap">
+                      {new Date(p.start_date).toLocaleDateString('vi-VN')} &rarr; {new Date(p.end_date).toLocaleDateString('vi-VN')}
+                    </td>
+                    <td className="px-4 py-3 text-xs text-center whitespace-nowrap">
+                      <StatusBadge meta={PROMOTION_STATUS_META[p.status]} fallback={p.status} />
+                    </td>
+                    <td className="px-4 py-3 text-xs text-right whitespace-nowrap">
+                      <button
+                        onClick={() => handleToggle(p.promotion_id)}
+                        className="px-2.5 py-1 rounded-sm border border-hairline hover:bg-surface-soft text-xs font-medium text-ink"
+                      >
+                        {p.status === 'ACTIVE' ? 'Tạm dừng' : 'Kích hoạt'}
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
 
-      {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-ink/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <form
-            onSubmit={handleCreate}
-            className="bg-canvas border border-hairline rounded-lg w-full max-w-md p-6 space-y-4 shadow-overlay"
-          >
+      <Modal open={modalOpen} onClose={() => setModalOpen(false)} maxWidthClass="max-w-md">
+        <form
+          onSubmit={handleCreate}
+          className="bg-canvas border border-hairline rounded-lg w-full p-6 space-y-4 shadow-overlay"
+        >
             <div className="flex items-center justify-between pb-3 border-b border-hairline">
               <h3 className="text-base font-medium text-ink">Tạo mã khuyến mãi mới</h3>
               <button type="button" onClick={() => setModalOpen(false)} className="text-subtle hover:text-ink">
@@ -239,8 +249,7 @@ export default function PromotionsAdminPage() {
               </button>
             </div>
           </form>
-        </div>
-      )}
+      </Modal>
     </div>
   );
 }

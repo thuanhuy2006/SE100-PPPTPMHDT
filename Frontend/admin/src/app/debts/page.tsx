@@ -206,15 +206,15 @@ export default function DebtsAdminPage() {
       {/* Debts Table */}
       <div className="bg-canvas border border-hairline rounded-md overflow-hidden shadow-subtle">
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm min-w-[860px]">
+          <table className="w-full text-left text-sm">
             <thead className="bg-surface-soft border-b border-hairline text-xs font-medium text-muted">
               <tr>
-                <th className="px-4 py-3 whitespace-nowrap">Khách hàng</th>
-                <th className="px-4 py-3 whitespace-nowrap">Hợp đồng</th>
-                <th className="px-4 py-3">Loại vi phạm & Mô tả</th>
-                <th className="px-4 py-3 text-right whitespace-nowrap">Số tiền nợ</th>
-                <th className="px-4 py-3 whitespace-nowrap">Trạng thái</th>
-                <th className="px-4 py-3 text-right whitespace-nowrap">Thao tác</th>
+                <th className="px-3 py-3 text-left whitespace-nowrap">Khách hàng</th>
+                <th className="px-3 py-3 text-left whitespace-nowrap">Hợp đồng</th>
+                <th className="px-3 py-3 text-left">Loại vi phạm &amp; Mô tả</th>
+                <th className="px-3 py-3 text-right whitespace-nowrap">Số tiền nợ</th>
+                <th className="px-3 py-3 text-center whitespace-nowrap">Trạng thái</th>
+                <th className="px-3 py-3 text-right whitespace-nowrap">Thao tác</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-hairline">
@@ -234,18 +234,24 @@ export default function DebtsAdminPage() {
               ) : (
                 filteredDebts.map((d) => (
                   <tr key={d.debt_id} className="hover:bg-surface-soft/60 transition-colors">
-                    <td className="px-4 py-3 text-xs whitespace-nowrap">
+                    <td className="px-3 py-3 text-left text-xs whitespace-nowrap">
                       <div className="font-medium text-ink">
                         {d.customer?.full_name || `Khách #${d.customer_id.slice(0, 6)}`}
                       </div>
-                      <div className="text-[11px] text-subtle font-mono">
+                      <div className="text-[11px] text-subtle font-mono tabular-nums mt-0.5">
                         {d.customer?.phone || '--'}
                       </div>
                     </td>
-                    <td className="px-4 py-3 font-mono text-link text-xs whitespace-nowrap">
-                      {d.agreement_id ? `#${d.agreement_id.slice(0, 8).toUpperCase()}` : '--'}
+                    <td className="px-3 py-3 text-left text-xs whitespace-nowrap">
+                      {d.agreement_id ? (
+                        <span className="inline-block font-mono text-link font-semibold text-xs bg-info-bg/60 border border-info-border/40 px-1.5 py-0.5 rounded-xs">
+                          #{d.agreement_id.slice(0, 8).toUpperCase()}
+                        </span>
+                      ) : (
+                        <span className="text-subtle">--</span>
+                      )}
                     </td>
-                    <td className="px-4 py-3 text-xs text-body space-y-1">
+                    <td className="px-3 py-3 text-left text-xs text-body space-y-1">
                       <div>
                         <StatusBadge meta={DEBT_TYPE_META[d.debt_type]} fallback={d.debt_type} />
                       </div>
@@ -253,10 +259,14 @@ export default function DebtsAdminPage() {
                         {d.description || 'Chưa có mô tả chi tiết'}
                       </div>
                     </td>
-                    <td className="px-4 py-3 text-xs text-right font-mono tabular-nums font-semibold text-danger whitespace-nowrap">
+                    <td
+                      className={`px-3 py-3 text-xs text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
+                        d.status === 'UNPAID' ? 'text-danger' : 'text-muted line-through'
+                      }`}
+                    >
                       {Number(d.amount).toLocaleString('vi-VN')}&nbsp;đ
                     </td>
-                    <td className="px-4 py-3 text-xs whitespace-nowrap">
+                    <td className="px-3 py-3 text-xs text-center whitespace-nowrap">
                       {d.status === 'UNPAID' ? (
                         <StatusBadge
                           meta={{
@@ -275,11 +285,11 @@ export default function DebtsAdminPage() {
                         />
                       )}
                     </td>
-                    <td className="px-4 py-3 text-xs text-right whitespace-nowrap">
+                    <td className="px-3 py-3 text-xs text-right whitespace-nowrap">
                       {d.status === 'UNPAID' ? (
                         <button
                           onClick={() => setSettleTarget(d)}
-                          className="px-3 py-1.5 bg-primary hover:bg-primary-active text-on-primary rounded-sm text-xs font-medium transition-colors"
+                          className="px-2.5 py-1.5 bg-primary hover:bg-primary-active text-on-primary rounded-sm text-xs font-medium transition-colors"
                         >
                           Thu nợ tại quầy
                         </button>

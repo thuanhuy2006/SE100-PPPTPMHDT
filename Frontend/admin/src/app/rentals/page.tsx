@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import {
   FileText,
@@ -13,6 +14,13 @@ import {
   AlertCircle,
   X,
   ExternalLink,
+  MoreVertical,
+  KeyRound,
+  ClipboardCheck,
+  CalendarPlus,
+  AlertTriangle,
+  Clock,
+  XCircle,
 } from 'lucide-react';
 import {
   fetchRentalAgreements,
@@ -29,6 +37,7 @@ import { fetchCustomers } from '@/services/customer.service';
 import { fetchBranches } from '@/services/branch.service';
 import { AGREEMENT_STATUS_META, StatusBadge } from '@/lib/labels';
 import ConfirmModal from '@/components/ConfirmModal';
+import Modal from '@/components/Modal';
 import { useToast } from '@/components/ToastProvider';
 import type {
   RentalAgreement,
@@ -58,6 +67,50 @@ export default function RentalsAdminPage() {
 
   // Assign vehicle modal state
   const [assignModalOpen, setAssignModalOpen] = useState(false);
+
+  // Row action dropdown menu state (rendered via Portal to avoid table overflow clipping)
+  const [actionMenu, setActionMenu] = useState<{
+    agreement: RentalAgreement;
+    top: number;
+    right: number;
+    openUp: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!actionMenu) return;
+    const close = () => setActionMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('resize', close);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('resize', close);
+    };
+  }, [actionMenu]);
+
+  const handleToggleActionMenu = (
+    e: React.MouseEvent<HTMLButtonElement>,
+    ag: RentalAgreement,
+  ) => {
+    e.stopPropagation();
+    if (actionMenu?.agreement.agreement_id === ag.agreement_id) {
+      setActionMenu(null);
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const openUp = spaceBelow < 210;
+    setActionMenu({
+      agreement: ag,
+      top: openUp ? rect.top - 6 : rect.bottom + 6,
+      right: window.innerWidth - rect.right,
+      openUp,
+    });
+  };
   const [selectedAgreement, setSelectedAgreement] = useState<RentalAgreement | null>(null);
   const [availableVehicles, setAvailableVehicles] = useState<Vehicle[]>([]);
   const [selectedVehicleId, setSelectedVehicleId] = useState('');
@@ -439,13 +492,13 @@ export default function RentalsAdminPage() {
           <table className="w-full text-left text-sm">
             <thead className="bg-surface-soft border-b border-hairline text-xs font-medium text-muted">
               <tr>
-                <th className="px-3 py-3 whitespace-nowrap">Mã đơn</th>
-                <th className="px-3 py-3 whitespace-nowrap">Khách hàng</th>
-                <th className="px-3 py-3 whitespace-nowrap">Trạm nhận / trả</th>
-                <th className="px-3 py-3 whitespace-nowrap">Thời gian</th>
-                <th className="px-3 py-3 whitespace-nowrap">Xe vật lý</th>
-                <th className="px-3 py-3 text-right whitespace-nowrap">Tổng & Cọc</th>
-                <th className="px-3 py-3 whitespace-nowrap">Trạng thái</th>
+                <th className="px-3 py-3 text-left whitespace-nowrap">Mã đơn</th>
+                <th className="px-3 py-3 text-left whitespace-nowrap">Khách hàng</th>
+                <th className="px-3 py-3 text-left whitespace-nowrap">Trạm nhận &rarr; trả</th>
+                <th className="px-3 py-3 text-left whitespace-nowrap">Thời gian thuê</th>
+                <th className="px-3 py-3 text-left whitespace-nowrap">Xe vật lý</th>
+                <th className="px-3 py-3 text-right whitespace-nowrap">Tổng &amp; Cọc</th>
+                <th className="px-3 py-3 text-center whitespace-nowrap">Trạng thái</th>
                 <th className="px-3 py-3 text-right whitespace-nowrap">Thao tác</th>
               </tr>
             </thead>
@@ -469,44 +522,69 @@ export default function RentalsAdminPage() {
                 filteredAgreements.map((ag) => {
                   const firstItem = ag.items?.[0];
                   const hasAssignedVehicle = !!firstItem?.vehicle_id;
+                  const pickupLabel =
+                    ag.pickup_branch?.branch_name?.replace('Trạm ', '').split(' - ')[0] ||
+                    ag.pickup_branch_id.slice(0, 8);
+                  const returnLabel =
+                    ag.return_branch?.branch_name?.replace('Trạm ', '').split(' - ')[0] ||
+                    ag.return_branch_id.slice(0, 8);
+                  const startDate = new Date(ag.expected_pickup_at);
+                  const endDate = new Date(ag.expected_return_at);
+                  const rentalDays = Math.max(
+                    1,
+                    Math.ceil((endDate.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24)),
+                  );
 
                   return (
                     <tr key={ag.agreement_id} className="hover:bg-surface-soft/60 transition-colors">
                       {/* Agreement ID */}
-                      <td className="px-3 py-3 font-mono text-link font-medium text-xs whitespace-nowrap">
-                        #{ag.agreement_id.slice(0, 8).toUpperCase()}
+                      <td className="px-3 py-3 text-left whitespace-nowrap">
+                        <span className="inline-block font-mono text-link font-semibold text-xs bg-info-bg/60 border border-info-border/40 px-1.5 py-0.5 rounded-xs">
+                          #{ag.agreement_id.slice(0, 8).toUpperCase()}
+                        </span>
                       </td>
 
                       {/* Customer */}
-                      <td className="px-3 py-3 text-xs max-w-[155px]">
+                      <td className="px-3 py-3 text-left text-xs max-w-[155px]">
                         <div className="font-medium text-ink truncate" title={ag.customer?.full_name}>
                           {ag.customer?.full_name || 'Khách vãng lai'}
                         </div>
-                        <div className="text-subtle text-[11px] font-mono">
+                        <div className="text-subtle text-[11px] font-mono tabular-nums mt-0.5">
                           {ag.customer?.phone || 'Chưa có SĐT'}
                         </div>
                       </td>
 
                       {/* Branches */}
-                      <td className="px-3 py-3 text-xs text-muted max-w-[165px]">
-                        <div className="truncate" title={ag.pickup_branch?.branch_name}>
-                          Nhận: <span className="text-body">{ag.pickup_branch?.branch_name?.replace('Trạm ', '').split(' - ')[0] || ag.pickup_branch_id.slice(0, 8)}</span>
+                      <td className="px-3 py-3 text-left text-xs max-w-[170px]">
+                        <div className="flex items-center gap-1.5 truncate" title={`Nhận: ${ag.pickup_branch?.branch_name || pickupLabel}`}>
+                          <span className="w-1.5 h-1.5 rounded-full bg-info-border shrink-0" />
+                          <span className="font-medium text-ink truncate">{pickupLabel}</span>
                         </div>
-                        <div className="text-[11px] text-subtle truncate" title={ag.return_branch?.branch_name}>
-                          Trả: {ag.return_branch?.branch_name?.replace('Trạm ', '').split(' - ')[0] || ag.return_branch_id.slice(0, 8)}
+                        <div className="flex items-center gap-1.5 text-[11px] text-subtle truncate mt-0.5" title={`Trả: ${ag.return_branch?.branch_name || returnLabel}`}>
+                          <span className="text-muted shrink-0">&rarr;</span>
+                          <span className="truncate">{returnLabel}</span>
                         </div>
                       </td>
 
                       {/* Rental Period */}
-                      <td className="px-3 py-3 text-xs text-body whitespace-nowrap">
-                        <div>{new Date(ag.expected_pickup_at).toLocaleDateString('vi-VN')}</div>
-                        <div className="text-[11px] text-subtle">đến {new Date(ag.expected_return_at).toLocaleDateString('vi-VN')}</div>
+                      <td className="px-3 py-3 text-left text-xs whitespace-nowrap">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-medium text-ink tabular-nums">
+                            {startDate.toLocaleDateString('vi-VN')}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded-xs bg-surface-soft border border-hairline text-[10px] font-medium text-muted tabular-nums">
+                            {rentalDays} ngày
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-subtle tabular-nums mt-0.5">
+                          &rarr; {endDate.toLocaleDateString('vi-VN')}
+                        </div>
                       </td>
 
                       {/* Assigned Vehicle */}
-                      <td className="px-3 py-3 text-xs whitespace-nowrap">
+                      <td className="px-3 py-3 text-left text-xs whitespace-nowrap">
                         {hasAssignedVehicle ? (
-                          <span className="inline-block whitespace-nowrap font-mono font-medium px-2 py-0.5 rounded-xs bg-canvas border border-border-strong text-ink text-xs">
+                          <span className="inline-block whitespace-nowrap font-mono font-semibold px-2 py-0.5 rounded-xs bg-surface-soft border border-border-strong text-ink text-xs">
                             {firstItem?.vehicle?.license_plate || 'Đã gán xe'}
                           </span>
                         ) : ag.status === 'CONFIRMED' ? (
@@ -517,7 +595,9 @@ export default function RentalsAdminPage() {
                             + Gán xe
                           </button>
                         ) : (
-                          <span className="text-subtle text-xs">Chưa gán</span>
+                          <span className="inline-block whitespace-nowrap px-2 py-0.5 rounded-xs text-[11px] font-medium text-subtle bg-surface-soft border border-dashed border-hairline">
+                            Chưa gán
+                          </span>
                         )}
                       </td>
 
@@ -526,14 +606,17 @@ export default function RentalsAdminPage() {
                         <div className="font-semibold text-ink">
                           {Number(ag.total_rental_amount).toLocaleString('vi-VN')}&nbsp;đ
                         </div>
-                        <div className="text-[11px] text-subtle">
-                          Cọc: {Number(ag.deposit_amount).toLocaleString('vi-VN')}&nbsp;đ
+                        <div className="text-[11px] text-subtle mt-0.5">
+                          <span className="font-sans">Cọc 30%:</span>{' '}
+                          <span className="text-body font-medium">
+                            {Number(ag.deposit_amount).toLocaleString('vi-VN')}&nbsp;đ
+                          </span>
                         </div>
                       </td>
 
                       {/* Status */}
-                      <td className="px-3 py-3 text-xs whitespace-nowrap">
-                        <div className="flex flex-col items-start gap-1">
+                      <td className="px-3 py-3 text-xs text-center whitespace-nowrap">
+                        <div className="inline-flex flex-col items-center gap-1">
                           <StatusBadge meta={AGREEMENT_STATUS_META[ag.status]} fallback={ag.status} />
                           {ag.note?.includes('[QUÁ HẠN]') && (
                             <span className="inline-flex items-center whitespace-nowrap px-1.5 py-0.5 rounded-xs text-[10px] font-medium bg-danger text-white">
@@ -543,89 +626,26 @@ export default function RentalsAdminPage() {
                         </div>
                       </td>
 
-                      {/* Quick Action */}
-                      <td className="px-3 py-3 text-xs text-right">
-                        <div className="inline-flex flex-wrap justify-end gap-1 max-w-[165px]">
-                          {ag.status === 'PENDING_DEPOSIT' ? (
-                            <>
-                              <button
-                                onClick={() => handleConfirmDeposit(ag.agreement_id)}
-                                className="text-[11px] font-medium px-2 py-1 rounded-sm bg-success-bg text-success border border-success-border hover:bg-success-bg/80 whitespace-nowrap"
-                              >
-                                Xác nhận cọc
-                              </button>
-                              <button
-                                onClick={() => handleCancelAgreement(ag.agreement_id)}
-                                className="text-[11px] font-medium px-2 py-1 rounded-sm border border-danger-border text-danger hover:bg-danger-bg whitespace-nowrap"
-                              >
-                                Hủy
-                              </button>
-                            </>
-                          ) : ag.status === 'CONFIRMED' && hasAssignedVehicle ? (
-                            <>
-                              <Link
-                                href={`/operations/checkout?id=${ag.agreement_id}`}
-                                className="text-[11px] font-medium px-2 py-1 rounded-sm bg-primary text-on-primary hover:bg-primary-active transition-colors whitespace-nowrap"
-                              >
-                                Giao xe &rarr;
-                              </Link>
-                              <button
-                                onClick={() => handleCancelAgreement(ag.agreement_id)}
-                                className="text-[11px] font-medium px-2 py-1 rounded-sm border border-danger-border text-danger hover:bg-danger-bg whitespace-nowrap"
-                              >
-                                Hủy
-                              </button>
-                            </>
-                          ) : ag.status === 'CONFIRMED' ? (
-                            <button
-                              onClick={() => handleCancelAgreement(ag.agreement_id)}
-                              className="text-[11px] font-medium px-2 py-1 rounded-sm border border-danger-border text-danger hover:bg-danger-bg whitespace-nowrap"
-                            >
-                              Hủy đơn
-                            </button>
-                          ) : ag.status === 'CHECKED_OUT' ? (
-                            <>
-                              <Link
-                                href={`/operations/checkin?id=${ag.agreement_id}`}
-                                className="text-[11px] font-medium px-2 py-1 rounded-sm bg-primary text-on-primary hover:bg-primary-active transition-colors whitespace-nowrap"
-                              >
-                                Nhận xe
-                              </Link>
-                              <button
-                                onClick={() => {
-                                  setExtendTarget(ag);
-                                  setExtraDays(1);
-                                }}
-                                className="text-[11px] font-medium px-2 py-1 rounded-sm bg-info-bg text-info border border-info-border whitespace-nowrap"
-                              >
-                                Gia hạn
-                              </button>
-                              <button
-                                onClick={() => handleOpenIncidentModal(ag)}
-                                className="text-[11px] font-medium px-2 py-1 rounded-sm bg-warning-bg text-warning border border-warning-border whitespace-nowrap"
-                              >
-                                Sự cố
-                              </button>
-                              {!ag.note?.includes('[QUÁ HẠN]') && (
-                                <button
-                                  onClick={() => handleMarkOverdue(ag.agreement_id)}
-                                  className="text-[11px] font-medium px-2 py-1 rounded-sm border border-danger-border text-danger hover:bg-danger-bg whitespace-nowrap"
-                                >
-                                  Quá hạn
-                                </button>
-                              )}
-                            </>
-                          ) : ag.status === 'INCIDENT_PROCESSING' ? (
-                            <Link
-                              href={`/operations/checkin?id=${ag.agreement_id}`}
-                              className="text-[11px] font-medium px-2 py-1 rounded-sm bg-primary text-on-primary whitespace-nowrap"
-                            >
-                              Quyết toán &rarr;
-                            </Link>
-                          ) : (
-                            <span className="text-subtle">--</span>
-                          )}
-                        </div>
+                      {/* Quick Action Dropdown Trigger */}
+                      <td className="px-3 py-3 text-xs text-right whitespace-nowrap">
+                        {ag.status === 'COMPLETED' || ag.status === 'CANCELLED' ? (
+                          <span className="text-subtle px-2">--</span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={(e) => handleToggleActionMenu(e, ag)}
+                            aria-label={`Thao tác hợp đồng #${ag.agreement_id.slice(0, 8).toUpperCase()}`}
+                            aria-expanded={actionMenu?.agreement.agreement_id === ag.agreement_id}
+                            title="Mở danh sách thao tác"
+                            className={`w-8 h-8 rounded-sm border inline-flex items-center justify-center transition-colors ${
+                              actionMenu?.agreement.agreement_id === ag.agreement_id
+                                ? 'bg-ink text-white border-ink'
+                                : 'bg-canvas border-hairline text-muted hover:text-ink hover:bg-surface-soft'
+                            }`}
+                          >
+                            <MoreVertical className="w-4 h-4" />
+                          </button>
+                        )}
                       </td>
                     </tr>
                   );
@@ -636,12 +656,186 @@ export default function RentalsAdminPage() {
         </div>
       </div>
 
+      {/* PORTAL DROPDOWN MENU: THAO TÁC HỢP ĐỒNG */}
+      {actionMenu &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <>
+            <div
+              className="fixed inset-0 z-[80]"
+              onMouseDown={() => setActionMenu(null)}
+            />
+            <div
+              role="menu"
+              style={{
+                position: 'fixed',
+                top: actionMenu.top,
+                right: actionMenu.right,
+                transform: actionMenu.openUp ? 'translateY(-100%)' : undefined,
+              }}
+              className="z-[90] w-52 bg-canvas border border-hairline rounded-md shadow-overlay py-1.5 text-xs animate-dropdown-in"
+            >
+              <div className="px-3 py-1.5 border-b border-hairline text-[11px] font-mono font-semibold text-muted">
+                HĐ #{actionMenu.agreement.agreement_id.slice(0, 8).toUpperCase()}
+              </div>
+
+              {actionMenu.agreement.status === 'PENDING_DEPOSIT' && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const id = actionMenu.agreement.agreement_id;
+                      setActionMenu(null);
+                      handleConfirmDeposit(id);
+                    }}
+                    className="w-full px-3 py-2 text-left flex items-center gap-2 text-success hover:bg-success-bg/60 font-medium transition-colors"
+                  >
+                    <CheckCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>Xác nhận đã cọc 30%</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const id = actionMenu.agreement.agreement_id;
+                      setActionMenu(null);
+                      handleCancelAgreement(id);
+                    }}
+                    className="w-full px-3 py-2 text-left flex items-center gap-2 text-danger hover:bg-danger-bg/60 font-medium transition-colors"
+                  >
+                    <XCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>Hủy hợp đồng</span>
+                  </button>
+                </>
+              )}
+
+              {actionMenu.agreement.status === 'CONFIRMED' && (
+                <>
+                  {actionMenu.agreement.items?.[0]?.vehicle_id ? (
+                    <Link
+                      role="menuitem"
+                      href={`/operations/checkout?id=${actionMenu.agreement.agreement_id}`}
+                      onClick={() => setActionMenu(null)}
+                      className="w-full px-3 py-2 text-left flex items-center gap-2 text-ink hover:bg-surface-soft font-medium transition-colors"
+                    >
+                      <KeyRound className="w-3.5 h-3.5 shrink-0 text-primary" />
+                      <span>Bàn giao xe (Check-out)</span>
+                    </Link>
+                  ) : (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        const ag = actionMenu.agreement;
+                        setActionMenu(null);
+                        handleOpenAssignModal(ag);
+                      }}
+                      className="w-full px-3 py-2 text-left flex items-center gap-2 text-warning hover:bg-warning-bg/60 font-medium transition-colors"
+                    >
+                      <Bike className="w-3.5 h-3.5 shrink-0" />
+                      <span>Gán xe vật lý</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const id = actionMenu.agreement.agreement_id;
+                      setActionMenu(null);
+                      handleCancelAgreement(id);
+                    }}
+                    className="w-full px-3 py-2 text-left flex items-center gap-2 text-danger hover:bg-danger-bg/60 font-medium transition-colors"
+                  >
+                    <XCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>Hủy hợp đồng</span>
+                  </button>
+                </>
+              )}
+
+              {actionMenu.agreement.status === 'CHECKED_OUT' && (
+                <>
+                  <Link
+                    role="menuitem"
+                    href={`/operations/checkin?id=${actionMenu.agreement.agreement_id}`}
+                    onClick={() => setActionMenu(null)}
+                    className="w-full px-3 py-2 text-left flex items-center gap-2 text-ink hover:bg-surface-soft font-medium transition-colors"
+                  >
+                    <ClipboardCheck className="w-3.5 h-3.5 shrink-0 text-primary" />
+                    <span>Tiếp nhận trả xe (Check-in)</span>
+                  </Link>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const ag = actionMenu.agreement;
+                      setActionMenu(null);
+                      setExtendTarget(ag);
+                      setExtraDays(1);
+                    }}
+                    className="w-full px-3 py-2 text-left flex items-center gap-2 text-info hover:bg-info-bg/60 font-medium transition-colors"
+                  >
+                    <CalendarPlus className="w-3.5 h-3.5 shrink-0" />
+                    <span>Gia hạn ngày thuê</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const ag = actionMenu.agreement;
+                      setActionMenu(null);
+                      handleOpenIncidentModal(ag);
+                    }}
+                    className="w-full px-3 py-2 text-left flex items-center gap-2 text-warning hover:bg-warning-bg/60 font-medium transition-colors"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>Ghi nhận sự cố</span>
+                  </button>
+                  {!actionMenu.agreement.note?.includes('[QUÁ HẠN]') && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        const id = actionMenu.agreement.agreement_id;
+                        setActionMenu(null);
+                        handleMarkOverdue(id);
+                      }}
+                      className="w-full px-3 py-2 text-left flex items-center gap-2 text-danger hover:bg-danger-bg/60 font-medium transition-colors border-t border-hairline mt-1 pt-2"
+                    >
+                      <Clock className="w-3.5 h-3.5 shrink-0" />
+                      <span>Đánh dấu quá hạn</span>
+                    </button>
+                  )}
+                </>
+              )}
+
+              {actionMenu.agreement.status === 'INCIDENT_PROCESSING' && (
+                <Link
+                  role="menuitem"
+                  href={`/operations/checkin?id=${actionMenu.agreement.agreement_id}`}
+                  onClick={() => setActionMenu(null)}
+                  className="w-full px-3 py-2 text-left flex items-center gap-2 text-ink hover:bg-surface-soft font-medium transition-colors"
+                >
+                  <ClipboardCheck className="w-3.5 h-3.5 shrink-0 text-primary" />
+                  <span>Quyết toán sự cố</span>
+                </Link>
+              )}
+            </div>
+          </>,
+          document.body,
+        )}
+
       {/* =========================================================================
           MODAL: GÁN BIỂN SỐ XE VẬT LÝ CHO HỢP ĐỒNG (ASSIGN VEHICLE)
          ========================================================================= */}
-      {assignModalOpen && selectedAgreement && (
-        <div className="fixed inset-0 z-50 bg-ink/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-canvas border border-hairline rounded-lg w-full max-w-lg p-6 space-y-5 shadow-overlay">
+      <Modal
+        open={assignModalOpen && !!selectedAgreement}
+        onClose={() => setAssignModalOpen(false)}
+        closeDisabled={assigning}
+        maxWidthClass="max-w-lg"
+      >
+        {selectedAgreement && (
+          <div className="bg-canvas border border-hairline rounded-lg w-full p-6 space-y-5 shadow-overlay">
             {/* Modal Header */}
             <div className="flex items-center justify-between pb-3 border-b border-hairline">
               <div>
@@ -745,16 +939,19 @@ export default function RentalsAdminPage() {
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
       {/* MODAL: TẠO HỢP ĐỒNG WALK-IN TẠI QUẦY */}
-      {createModalOpen && (
-        <div className="fixed inset-0 z-50 bg-ink/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <form
-            onSubmit={handleCreateWalkIn}
-            className="bg-canvas border border-hairline rounded-lg w-full max-w-md p-6 space-y-4 shadow-overlay"
-          >
+      <Modal
+        open={createModalOpen}
+        onClose={() => setCreateModalOpen(false)}
+        maxWidthClass="max-w-md"
+      >
+        <form
+          onSubmit={handleCreateWalkIn}
+          className="bg-canvas border border-hairline rounded-lg w-full p-6 space-y-4 shadow-overlay"
+        >
             <div className="flex items-center justify-between pb-3 border-b border-hairline">
               <h3 className="text-base font-medium text-ink">Tạo hợp đồng thuê tại quầy (Walk-in)</h3>
               <button type="button" onClick={() => setCreateModalOpen(false)} className="text-subtle hover:text-ink">
@@ -834,15 +1031,18 @@ export default function RentalsAdminPage() {
               </button>
             </div>
           </form>
-        </div>
-      )}
+      </Modal>
 
       {/* MODAL: GIA HẠN NGÀY THUÊ (FR-12) */}
-      {extendTarget && (
-        <div className="fixed inset-0 z-50 bg-ink/50 backdrop-blur-xs flex items-center justify-center p-4">
+      <Modal
+        open={!!extendTarget}
+        onClose={() => setExtendTarget(null)}
+        maxWidthClass="max-w-sm"
+      >
+        {extendTarget && (
           <form
             onSubmit={handleConfirmExtend}
-            className="bg-canvas border border-hairline rounded-lg w-full max-w-sm p-6 space-y-4 shadow-overlay"
+            className="bg-canvas border border-hairline rounded-lg w-full p-6 space-y-4 shadow-overlay"
           >
             <div className="flex items-center justify-between pb-3 border-b border-hairline">
               <h3 className="text-base font-medium text-ink">
@@ -890,15 +1090,19 @@ export default function RentalsAdminPage() {
               </button>
             </div>
           </form>
-        </div>
-      )}
+        )}
+      </Modal>
 
       {/* MODAL: XỬ LÝ SỰ CỐ ĐANG THUÊ (MỤC 6.11) */}
-      {incidentTarget && (
-        <div className="fixed inset-0 z-50 bg-ink/50 backdrop-blur-xs flex items-center justify-center p-4">
+      <Modal
+        open={!!incidentTarget}
+        onClose={() => setIncidentTarget(null)}
+        maxWidthClass="max-w-md"
+      >
+        {incidentTarget && (
           <form
             onSubmit={handleSubmitIncident}
-            className="bg-canvas border border-hairline rounded-lg w-full max-w-md p-6 space-y-4 shadow-overlay"
+            className="bg-canvas border border-hairline rounded-lg w-full p-6 space-y-4 shadow-overlay"
           >
             <div className="flex items-center justify-between pb-3 border-b border-hairline">
               <h3 className="text-base font-medium text-ink">
@@ -975,12 +1179,12 @@ export default function RentalsAdminPage() {
                 type="submit"
                 className="h-9 px-4 rounded-md bg-primary text-on-primary text-xs font-medium"
               >
-                Lưu biên bản & Xử lý
+                Lưu biên bản &amp; Xử lý
               </button>
             </div>
           </form>
-        </div>
-      )}
+        )}
+      </Modal>
 
       {confirmState && (
         <ConfirmModal

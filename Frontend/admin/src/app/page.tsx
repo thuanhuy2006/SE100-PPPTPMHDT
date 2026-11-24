@@ -245,24 +245,26 @@ export default function AdminDashboardPage() {
         ) : (
           <div className="bg-canvas border border-hairline rounded-md overflow-hidden shadow-subtle">
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm min-w-[720px]">
+              <table className="w-full text-left text-sm">
                 <thead className="bg-surface-soft border-b border-hairline text-xs font-medium text-muted">
                   <tr>
-                    <th className="px-4 py-3 whitespace-nowrap">Mã đơn</th>
-                    <th className="px-4 py-3 whitespace-nowrap">Thời gian nhận</th>
-                    <th className="px-4 py-3 whitespace-nowrap">Khách hàng</th>
+                    <th className="px-4 py-3 text-left whitespace-nowrap">Mã đơn</th>
+                    <th className="px-4 py-3 text-left whitespace-nowrap">Thời gian nhận</th>
+                    <th className="px-4 py-3 text-left whitespace-nowrap">Khách hàng</th>
                     <th className="px-4 py-3 text-right whitespace-nowrap">Tiền cọc (30%)</th>
-                    <th className="px-4 py-3 whitespace-nowrap">Trạng thái</th>
+                    <th className="px-4 py-3 text-center whitespace-nowrap">Trạng thái</th>
                     <th className="px-4 py-3 text-right whitespace-nowrap">Thao tác</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-hairline">
                   {activeAgreements.slice(0, 5).map((ag) => (
                     <tr key={ag.agreement_id} className="hover:bg-surface-soft/60 transition-colors">
-                      <td className="px-4 py-3 font-mono text-link font-medium text-xs whitespace-nowrap">
-                        #{ag.agreement_id.slice(0, 8).toUpperCase()}
+                      <td className="px-4 py-3 text-left whitespace-nowrap">
+                        <span className="inline-block font-mono text-link font-semibold text-xs bg-info-bg/60 border border-info-border/40 px-1.5 py-0.5 rounded-xs">
+                          #{ag.agreement_id.slice(0, 8).toUpperCase()}
+                        </span>
                       </td>
-                      <td className="px-4 py-3 text-xs text-body whitespace-nowrap">
+                      <td className="px-4 py-3 text-left text-xs text-body font-mono tabular-nums whitespace-nowrap">
                         {new Date(ag.expected_pickup_at).toLocaleString('vi-VN', {
                           day: '2-digit',
                           month: '2-digit',
@@ -270,17 +272,20 @@ export default function AdminDashboardPage() {
                           minute: '2-digit',
                         })}
                       </td>
-                      <td className="px-4 py-3 text-xs text-ink font-medium whitespace-nowrap">
+                      <td className="px-4 py-3 text-left text-xs text-ink font-medium whitespace-nowrap">
                         {ag.customer?.full_name || ag.customer_id.slice(0, 8)}
                       </td>
-                      <td className="px-4 py-3 text-xs font-mono text-ink tabular-nums text-right whitespace-nowrap">
+                      <td className="px-4 py-3 text-xs font-mono font-semibold text-ink tabular-nums text-right whitespace-nowrap">
                         {Number(ag.deposit_amount).toLocaleString('vi-VN')}&nbsp;đ
                       </td>
-                      <td className="px-4 py-3 text-xs whitespace-nowrap">
+                      <td className="px-4 py-3 text-xs text-center whitespace-nowrap">
                         <StatusBadge meta={AGREEMENT_STATUS_META[ag.status]} fallback={ag.status} />
                       </td>
                       <td className="px-4 py-3 text-xs text-right whitespace-nowrap">
-                        <Link href="/rentals" className="text-xs font-medium text-link hover:underline">
+                        <Link
+                          href="/rentals"
+                          className="px-2.5 py-1 rounded-sm bg-info-bg text-info border border-info-border hover:bg-info-bg/80 text-xs font-medium inline-block transition-colors"
+                        >
                           Xử lý &rarr;
                         </Link>
                       </td>
