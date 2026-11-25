@@ -1,25 +1,14 @@
+import type {
+  Branch,
+  Customer,
+  RentalAgreement,
+  UpdateCustomerDto,
+  VehicleModel,
+} from '@shared/types';
 import { apiClient } from './api-client';
+import { IS_DEMO_MODE, hydrateAgreement, loadDemoDb, makeDemoId, saveDemoDb } from './demo-store';
 
-export interface Branch {
-  branch_id: string;
-  branch_name: string;
-  address: string;
-  phone?: string;
-  max_capacity: number;
-  status: string;
-}
-
-export interface VehicleModel {
-  model_id: string;
-  model_name: string;
-  brand: string;
-  vehicle_type: 'SCOOTER' | 'SEMI_AUTOMATIC' | 'MANUAL_CLUTCH' | 'ELECTRIC';
-  displacement?: number;
-  daily_rent_price: number;
-  thumbnail_url?: string;
-  description?: string;
-  status: string;
-}
+export type { Branch, VehicleModel };
 
 export interface BookingPayload {
   customer_id: string;
@@ -110,14 +99,32 @@ const DEMO_SEEDS: Record<string, User> = {
   },
 };
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 export async function fetchBranches(): Promise<Branch[]> {
+  if (IS_DEMO_MODE) return loadDemoDb().branches.filter((b) => b.status === 'ACTIVE');
   const res = await apiClient<any>('/branches');
   return res.data || res;
 }
 
 export async function fetchVehicleModels(type?: string): Promise<VehicleModel[]> {
+  if (IS_DEMO_MODE) {
+    return loadDemoDb().vehicleModels.filter(
+      (m) => m.status === 'ACTIVE' && (!type || m.vehicle_type === type),
+    );
+  }
   const query = type ? `?type=${type}` : '';
   const res = await apiClient<any>(`/vehicle-models${query}`);
+  return res.data || res;
+}
+
+export async function fetchVehicleModelById(modelId: string): Promise<VehicleModel> {
+  if (IS_DEMO_MODE) {
+    const model = loadDemoDb().vehicleModels.find((m) => m.model_id === modelId);
+    if (!model) throw new Error('Không tìm thấy mẫu xe');
+    return model;
+  }
+  const res = await apiClient<any>(`/vehicle-models/${modelId}`);
   return res.data || res;
 }
 
@@ -133,6 +140,61 @@ export async function checkAvailability(
 }
 
 export async function createBooking(payload: BookingPayload): Promise<BookingResponse> {
+  if (IS_DEMO_MODE) {
+    const db = loadDemoDb();
+    const pickup = new Date(payload.expected_pickup_at).getTime();
+    const ret = new Date(payload.expected_return_at).getTime();
+    const days = Math.max(1, Math.ceil((ret - pickup) / DAY_MS));
+    const agreementId = makeDemoId('ag');
+    const items = payload.items.map((it) => {
+      const model = db.vehicleModels.find((m) => m.model_id === it.model_id);
+      return {
+        item_id: makeDemoId('item'),
+        agreement_id: agreementId,
+        model_id: it.model_id,
+        vehicle_id: null,
+        daily_price: model?.daily_rent_price ?? 0,
+        rental_days: days,
+        discount_amount: 0,
+        accessories: it.accessories,
+        status: 'RESERVED' as const,
+        penalty_amount: 0,
+      };
+    });
+    const total = items.reduce((sum, it) => sum + it.daily_price * it.rental_days, 0);
+    const deposit = Math.round(total * 0.3);
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    db.agreements.unshift({
+      agreement_id: agreementId,
+      customer_id: payload.customer_id,
+      pickup_branch_id: payload.pickup_branch_id,
+      return_branch_id: payload.return_branch_id,
+      rental_channel: 'ONLINE',
+      expected_pickup_at: payload.expected_pickup_at,
+      expected_return_at: payload.expected_return_at,
+      total_rental_amount: total,
+      discount_amount: 0,
+      deposit_amount: deposit,
+      remaining_amount: total - deposit,
+      payment_status: 'UNPAID',
+      status: 'PENDING_DEPOSIT',
+      booking_expires_at: expiresAt,
+      note: payload.note ?? null,
+      created_at: new Date().toISOString(),
+      items,
+    });
+    saveDemoDb(db);
+    return {
+      message: 'Đặt xe thành công (chế độ demo)',
+      agreement_id: agreementId,
+      total_rental_amount: total,
+      deposit_amount: deposit,
+      remaining_amount: total - deposit,
+      booking_expires_at: expiresAt,
+      status: 'PENDING_DEPOSIT',
+      payment_status: 'UNPAID',
+    };
+  }
   const res = await apiClient<any>('/rental-agreements/booking', {
     method: 'POST',
     body: JSON.stringify(payload),
@@ -140,14 +202,77 @@ export async function createBooking(payload: BookingPayload): Promise<BookingRes
   return res.data || res;
 }
 
-export async function getAgreementDetails(agreementId: string): Promise<any> {
+export async function getAgreementDetails(agreementId: string): Promise<RentalAgreement> {
+  if (IS_DEMO_MODE) {
+    const db = loadDemoDb();
+    const ag = db.agreements.find((a) => a.agreement_id === agreementId);
+    if (!ag) throw new Error(`Không tìm thấy đơn thuê ${agreementId}`);
+    return hydrateAgreement(db, ag);
+  }
   const res = await apiClient<any>(`/rental-agreements/${agreementId}`);
   return res.data || res;
 }
 
+/** Danh sach don thue cua khach hang dang dang nhap (moi nhat truoc). */
+export async function fetchMyAgreements(customerId: string): Promise<RentalAgreement[]> {
+  let list: RentalAgreement[];
+  if (IS_DEMO_MODE) {
+    const db = loadDemoDb();
+    list = db.agreements
+      .filter((a) => a.customer_id === customerId)
+      .map((a) => hydrateAgreement(db, a));
+  } else {
+    const res = await apiClient<any>(`/rental-agreements?customerId=${encodeURIComponent(customerId)}`);
+    list = res.data || res;
+  }
+  return [...list].sort((a, b) => b.created_at.localeCompare(a.created_at));
+}
+
 export async function confirmBookingDeposit(agreementId: string): Promise<any> {
+  if (IS_DEMO_MODE) {
+    const db = loadDemoDb();
+    const ag = db.agreements.find((a) => a.agreement_id === agreementId);
+    if (!ag) throw new Error(`Không tìm thấy đơn thuê ${agreementId}`);
+    ag.status = 'CONFIRMED';
+    ag.payment_status = 'DEPOSITED';
+    ag.booking_expires_at = null;
+    saveDemoDb(db);
+    return { success: true, message: 'Xác nhận cọc thành công (chế độ demo)' };
+  }
   const res = await apiClient<any>(`/rental-agreements/${agreementId}/confirm-deposit`, {
     method: 'POST',
+  });
+  return res.data || res;
+}
+
+// ---------------------------------------------------------
+// CUSTOMER PROFILE & KYC
+// ---------------------------------------------------------
+
+export async function fetchCustomerProfile(customerId: string): Promise<Customer> {
+  if (IS_DEMO_MODE) {
+    const customer = loadDemoDb().customers.find((c) => c.customer_id === customerId);
+    if (!customer) throw new Error('Không tìm thấy hồ sơ khách hàng');
+    return customer;
+  }
+  const res = await apiClient<any>(`/customers/${customerId}`);
+  return res.data || res;
+}
+
+/** Gui ho so KYC: luon dua kyc_status ve PENDING de nhan vien duyet lai. */
+export async function updateCustomerKyc(customerId: string, dto: UpdateCustomerDto): Promise<Customer> {
+  const body: UpdateCustomerDto = { ...dto, kyc_status: 'PENDING' };
+  if (IS_DEMO_MODE) {
+    const db = loadDemoDb();
+    const idx = db.customers.findIndex((c) => c.customer_id === customerId);
+    if (idx < 0) throw new Error('Không tìm thấy hồ sơ khách hàng');
+    db.customers[idx] = { ...db.customers[idx], ...body } as Customer;
+    saveDemoDb(db);
+    return db.customers[idx];
+  }
+  const res = await apiClient<any>(`/customers/${customerId}`, {
+    method: 'PUT',
+    body: JSON.stringify(body),
   });
   return res.data || res;
 }

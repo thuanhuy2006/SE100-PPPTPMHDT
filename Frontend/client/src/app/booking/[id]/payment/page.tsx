@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import Navbar from '@/components/Navbar';
+import { formatFullDateTime } from '@/lib/rental-format';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { getAgreementDetails, confirmBookingDeposit } from '@/services/api';
@@ -147,7 +148,7 @@ export default function BookingPaymentPage({ params }: { params: { id: string } 
               <span>Thời gian nhận:</span>
               <span className="font-bold text-slate-900 text-right">
                 {searchParams.get('pickupAt')
-                  ? new Date(searchParams.get('pickupAt')!).toLocaleString('vi-VN', { dateStyle: 'short', timeStyle: 'short' })
+                  ? formatFullDateTime(searchParams.get('pickupAt'))
                   : 'Ngày mai 08:00'}
               </span>
             </div>
@@ -155,7 +156,7 @@ export default function BookingPaymentPage({ params }: { params: { id: string } 
               <span>Thời gian trả:</span>
               <span className="font-bold text-slate-900 text-right">
                 {searchParams.get('returnAt')
-                  ? new Date(searchParams.get('returnAt')!).toLocaleString('vi-VN', { dateStyle: 'short', timeStyle: 'short' })
+                  ? formatFullDateTime(searchParams.get('returnAt'))
                   : '3 ngày sau 18:00'}
               </span>
             </div>

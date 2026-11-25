@@ -2,10 +2,12 @@
 
 import { useState, useEffect } from 'react';
 import Navbar from '@/components/Navbar';
+import DateTimeField from '@/components/DateTimeField';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { fetchBranches, Branch } from '@/services/api';
 import { BLOG_POSTS } from '@/data/blogs';
+import { MOCK_BRANCHES } from '../../../mock-data';
 
 export default function HomePage() {
   const router = useRouter();
@@ -22,8 +24,10 @@ export default function HomePage() {
   returnDay.setDate(returnDay.getDate() + 3);
   returnDay.setHours(18, 0, 0, 0);
 
-  const [pickupAt, setPickupAt] = useState<string>(tomorrow.toISOString().slice(0, 16));
-  const [returnAt, setReturnAt] = useState<string>(returnDay.toISOString().slice(0, 16));
+  // Gio dia phuong (toISOString tra ve UTC nen se lech mui gio)
+  const toLocalInput = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  const [pickupAt, setPickupAt] = useState<string>(toLocalInput(tomorrow));
+  const [returnAt, setReturnAt] = useState<string>(toLocalInput(returnDay));
   const [dateError, setDateError] = useState<string>('');
 
   const minPickupDate = new Date(Date.now() + 60 * 60 * 1000);
@@ -42,29 +46,7 @@ export default function HomePage() {
       })
       .catch((err) => {
         console.warn('Cannot fetch branches directly, using default seeds:', err);
-        const fallbackBranches: Branch[] = [
-          {
-            branch_id: 'b0000000-0000-0000-0000-000000000001',
-            branch_name: 'Chi nhánh Bến Thành - Quận 1 (TP.HCM)',
-            address: '120 Lê Lợi, Phường Bến Thành, Quận 1',
-            max_capacity: 30,
-            status: 'ACTIVE',
-          },
-          {
-            branch_id: 'b0000000-0000-0000-0000-000000000002',
-            branch_name: 'Chi nhánh Cầu Giấy (Hà Nội)',
-            address: '86 Xuân Thủy, Cầu Giấy',
-            max_capacity: 25,
-            status: 'ACTIVE',
-          },
-          {
-            branch_id: 'b0000000-0000-0000-0000-000000000003',
-            branch_name: 'Chi nhánh Hải Châu (Đà Nẵng)',
-            address: '45 Nguyễn Văn Linh, Hải Châu',
-            max_capacity: 20,
-            status: 'ACTIVE',
-          },
-        ];
+        const fallbackBranches: Branch[] = MOCK_BRANCHES;
         setBranches(fallbackBranches);
         setPickupBranch(fallbackBranches[0].branch_id);
         setReturnBranch(fallbackBranches[0].branch_id);
@@ -165,29 +147,29 @@ export default function HomePage() {
 
               <div className="border border-slate-200 rounded-xl p-3 bg-slate-50/50 hover:border-indigo-400 transition">
                 <label className="block text-xs font-semibold text-slate-500 mb-1">Thời gian nhận (Tối thiểu trước 1h)</label>
-                <input
-                  type="datetime-local"
+                <DateTimeField
+                  label="Thời gian nhận"
                   value={pickupAt}
                   min={minPickup}
-                  onChange={(e) => {
-                    setPickupAt(e.target.value);
+                  onChange={(v) => {
+                    setPickupAt(v);
                     setDateError('');
                   }}
-                  className="w-full text-xs font-medium bg-transparent focus:outline-none text-slate-800"
+                  controlClassName="text-xs font-medium bg-transparent focus:outline-none text-slate-800"
                 />
               </div>
 
               <div className="border border-slate-200 rounded-xl p-3 bg-slate-50/50 hover:border-indigo-400 transition">
                 <label className="block text-xs font-semibold text-slate-500 mb-1">Thời gian trả</label>
-                <input
-                  type="datetime-local"
+                <DateTimeField
+                  label="Thời gian trả"
                   value={returnAt}
                   min={pickupAt || minPickup}
-                  onChange={(e) => {
-                    setReturnAt(e.target.value);
+                  onChange={(v) => {
+                    setReturnAt(v);
                     setDateError('');
                   }}
-                  className="w-full text-xs font-medium bg-transparent focus:outline-none text-slate-800"
+                  controlClassName="text-xs font-medium bg-transparent focus:outline-none text-slate-800"
                 />
               </div>
             </div>

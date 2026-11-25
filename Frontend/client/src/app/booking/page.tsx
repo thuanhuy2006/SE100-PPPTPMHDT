@@ -4,6 +4,8 @@ import { useState, useEffect, Suspense } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Navbar from '@/components/Navbar';
+import DateTimeField from '@/components/DateTimeField';
+import { formatFullDateTime } from '@/lib/rental-format';
 import { useAuth } from '@/context/auth-context';
 import {
   fetchBranches,
@@ -12,30 +14,9 @@ import {
   Branch,
   VehicleModel,
 } from '@/services/api';
+import { MOCK_BRANCHES } from '../../../../mock-data';
 
-const FALLBACK_BRANCHES: Branch[] = [
-  {
-    branch_id: 'b0000000-0000-0000-0000-000000000001',
-    branch_name: 'Chi nhánh Bến Thành - Quận 1 (TP.HCM)',
-    address: '120 Lê Lợi, Bến Thành, Quận 1',
-    max_capacity: 30,
-    status: 'ACTIVE',
-  },
-  {
-    branch_id: 'b0000000-0000-0000-0000-000000000002',
-    branch_name: 'Chi nhánh Cầu Giấy (Hà Nội)',
-    address: '86 Xuân Thủy, Cầu Giấy',
-    max_capacity: 25,
-    status: 'ACTIVE',
-  },
-  {
-    branch_id: 'b0000000-0000-0000-0000-000000000003',
-    branch_name: 'Chi nhánh Hải Châu (Đà Nẵng)',
-    address: '45 Nguyễn Văn Linh, Hải Châu',
-    max_capacity: 20,
-    status: 'ACTIVE',
-  },
-];
+const FALLBACK_BRANCHES: Branch[] = MOCK_BRANCHES;
 
 function formatForInput(val: string | null, fallbackDate: Date): string {
   if (!val) {
@@ -344,26 +325,24 @@ function BookingContent() {
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-500 mb-1">Thời gian nhận xe</label>
-                  <input
-                    type="datetime-local"
-                    required
+                  <DateTimeField
+                    label="Thời gian nhận xe"
                     min={minPickup}
                     value={pickupAt}
-                    onChange={(e) => setPickupAt(e.target.value)}
-                    className="w-full p-3 rounded-xl border border-slate-200 text-sm font-medium bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    onChange={setPickupAt}
+                    controlClassName="p-3 rounded-xl border border-slate-200 text-sm font-medium bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                   <span className="text-[11px] text-slate-400 mt-1 block">Yêu cầu đặt trước tối thiểu 1 tiếng</span>
                 </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-500 mb-1">Thời gian trả xe dự kiến</label>
-                  <input
-                    type="datetime-local"
-                    required
+                  <DateTimeField
+                    label="Thời gian trả xe dự kiến"
                     min={pickupAt}
                     value={returnAt}
-                    onChange={(e) => setReturnAt(e.target.value)}
-                    className="w-full p-3 rounded-xl border border-slate-200 text-sm font-medium bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    onChange={setReturnAt}
+                    controlClassName="p-3 rounded-xl border border-slate-200 text-sm font-medium bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
               </div>
@@ -500,7 +479,7 @@ function BookingContent() {
                 <div className="flex justify-between items-center pt-1 border-t border-slate-200/60">
                   <span className="text-slate-500">Lịch trình:</span>
                   <span className="font-mono text-indigo-600 font-bold">
-                    {pickupAt ? pickupAt.replace('T', ' ') : 'N/A'} &rarr; {returnAt ? returnAt.replace('T', ' ') : 'N/A'}
+                    {pickupAt ? formatFullDateTime(pickupAt) : 'N/A'} &rarr; {returnAt ? formatFullDateTime(returnAt) : 'N/A'}
                   </span>
                 </div>
               </div>
