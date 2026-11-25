@@ -15,7 +15,11 @@ export interface LoginResponse {
   };
 }
 
-export async function loginAdmin(identifier: string, password: string): Promise<LoginResponse> {
+export async function loginAdmin(
+  identifier: string,
+  password: string,
+  rememberMe = true,
+): Promise<LoginResponse> {
   if (IS_DEMO_MODE) {
     const ident = identifier.trim().toLowerCase();
     const matched =
@@ -32,8 +36,8 @@ export async function loginAdmin(identifier: string, password: string): Promise<
       access_token: `demo-jwt-${matched.id}`,
       user: matched,
     };
-    setAdminToken(demoResponse.access_token);
-    setAdminUser(demoResponse.user);
+    setAdminToken(demoResponse.access_token, rememberMe);
+    setAdminUser(demoResponse.user, rememberMe);
     return demoResponse;
   }
 
@@ -43,21 +47,24 @@ export async function loginAdmin(identifier: string, password: string): Promise<
   });
 
   if (data?.access_token) {
-    setAdminToken(data.access_token);
-    setAdminUser(data.user);
+    setAdminToken(data.access_token, rememberMe);
+    setAdminUser(data.user, rememberMe);
   }
 
   return data;
 }
 
-export async function quickLoginAdmin(role: 'ADMIN' | 'MANAGER' | 'STAFF'): Promise<LoginResponse> {
+export async function quickLoginAdmin(
+  role: 'ADMIN' | 'MANAGER' | 'STAFF',
+  rememberMe = true,
+): Promise<LoginResponse> {
   const account = MOCK_STAFF_ACCOUNTS[role];
   const response: LoginResponse = {
     access_token: `demo-jwt-${account.id}`,
     user: account,
   };
-  setAdminToken(response.access_token);
-  setAdminUser(response.user);
+  setAdminToken(response.access_token, rememberMe);
+  setAdminUser(response.user, rememberMe);
   return response;
 }
 

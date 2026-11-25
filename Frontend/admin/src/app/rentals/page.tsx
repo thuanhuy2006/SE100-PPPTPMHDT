@@ -168,7 +168,7 @@ export default function RentalsAdminPage() {
       setTimeout(() => setActionSuccessMessage(null), 4000);
       loadAgreements();
     } catch (err: any) {
-      alert(err.message || 'Không thể gia hạn hợp đồng');
+      toast.error('Không thể gia hạn hợp đồng', err.message);
     }
   };
 
@@ -205,7 +205,7 @@ export default function RentalsAdminPage() {
       setTimeout(() => setActionSuccessMessage(null), 5000);
       loadAgreements();
     } catch (err: any) {
-      alert(err.message || 'Lỗi xử lý sự cố');
+      toast.error('Lỗi xử lý sự cố', err.message);
     }
   };
 
@@ -224,26 +224,31 @@ export default function RentalsAdminPage() {
       fetchVehicleModels(),
     ]);
     const eligibleCusts = (cList || []).filter((c) => !c.is_restricted);
+    const activeModels = (mList || []).filter((m) => m.status === 'ACTIVE');
     setCustomers(eligibleCusts);
     setBranches(bList || []);
-    setModels((mList || []).filter((m) => m.status === 'ACTIVE'));
+    setModels(activeModels);
     if (eligibleCusts.length) setWalkInCustomerId(eligibleCusts[0].customer_id);
     if (bList?.length) setWalkInBranchId(bList[0].branch_id);
-    if (mList?.length) setWalkInModelId(mList[0].model_id);
+    if (activeModels.length) setWalkInModelId(activeModels[0].model_id);
   };
 
   const handleCreateWalkIn = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!walkInCustomerId || !walkInBranchId || !walkInModelId) return;
-    await createWalkInDemoAgreement({
-      customer_id: walkInCustomerId,
-      pickup_branch_id: walkInBranchId,
-      model_id: walkInModelId,
-      rental_days: Number(walkInDays),
-    });
-    setCreateModalOpen(false);
-    toast.success('Tạo hợp đồng Walk-in thành công', 'Đơn đã ở trạng thái Đã cọc 30%, sẵn sàng gán biển số xe.');
-    loadAgreements();
+    try {
+      await createWalkInDemoAgreement({
+        customer_id: walkInCustomerId,
+        pickup_branch_id: walkInBranchId,
+        model_id: walkInModelId,
+        rental_days: Number(walkInDays),
+      });
+      setCreateModalOpen(false);
+      toast.success('Tạo hợp đồng Walk-in thành công', 'Đơn đã ở trạng thái Đã cọc 30%, sẵn sàng gán biển số xe.');
+      loadAgreements();
+    } catch (err: any) {
+      toast.error('Không thể tạo hợp đồng tại quầy', err.message);
+    }
   };
 
   const handleConfirmDeposit = (agreementId: string) => {
@@ -415,7 +420,7 @@ export default function RentalsAdminPage() {
             Quản lý hợp đồng thuê xe
           </h1>
           <p className="text-sm text-muted mt-0.5">
-            Dữ liệu trực tiếp từ API Backend: tra cứu tiến độ đơn, gán xe vật lý và kiểm tra thanh toán
+            Tra cứu tiến độ đơn, gán xe vật lý, gia hạn và xử lý sự cố trong ca trực
           </p>
         </div>
 

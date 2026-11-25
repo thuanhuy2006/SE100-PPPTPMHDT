@@ -81,3 +81,17 @@ export async function updateBranch(branchId: string, dto: UpdateBranchDto): Prom
     body: JSON.stringify(dto),
   });
 }
+
+export async function deleteBranch(branchId: string): Promise<void> {
+  if (IS_DEMO_MODE) {
+    const db = loadDemoDb();
+    const hasVehicles = db.vehicles.some((v) => v.current_branch_id === branchId);
+    if (hasVehicles) {
+      throw new Error('Không thể xóa chi nhánh đang còn xe vật lý trực thuộc. Hãy điều chuyển xe hoặc tạm dừng chi nhánh.');
+    }
+    db.branches = db.branches.filter((b) => b.branch_id !== branchId);
+    saveDemoDb(db);
+    return;
+  }
+  await adminApiClient(`/branches/${branchId}`, { method: 'DELETE' });
+}

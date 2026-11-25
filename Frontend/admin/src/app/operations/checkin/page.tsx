@@ -46,13 +46,17 @@ export default function CheckinWizardPage() {
 
   const loadActiveRentals = async () => {
     try {
-      const list = await fetchRentalAgreements({ status: 'CHECKED_OUT' });
-      setActiveRentals(list || []);
+      const [checkedOutList, incidentList] = await Promise.all([
+        fetchRentalAgreements({ status: 'CHECKED_OUT' }),
+        fetchRentalAgreements({ status: 'INCIDENT_PROCESSING' }),
+      ]);
+      const list = [...(checkedOutList || []), ...(incidentList || [])];
+      setActiveRentals(list);
       const preselectId =
         typeof window !== 'undefined'
           ? new URLSearchParams(window.location.search).get('id')
           : null;
-      if (preselectId && list) {
+      if (preselectId && list.length > 0) {
         const found = list.find((a) => a.agreement_id === preselectId);
         if (found) selectAgreement(found);
       }
@@ -123,7 +127,7 @@ export default function CheckinWizardPage() {
       const all = await fetchRentalAgreements();
       const match = all.find(
         (a) =>
-          a.status === 'CHECKED_OUT' &&
+          (a.status === 'CHECKED_OUT' || a.status === 'INCIDENT_PROCESSING') &&
           (a.agreement_id.toLowerCase().includes(searchQuery.toLowerCase()) ||
             a.customer?.phone?.includes(searchQuery.trim()) ||
             a.customer?.full_name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -133,7 +137,7 @@ export default function CheckinWizardPage() {
       );
 
       if (!match) {
-        setErrorMsg('Không tìm thấy hợp đồng đang thuê xe (CHECKED_OUT) phù hợp với thông tin tra cứu.');
+        setErrorMsg('Không tìm thấy hợp đồng đang thuê hoặc đang xử lý sự cố phù hợp với thông tin tra cứu.');
       } else {
         selectAgreement(match);
       }
@@ -149,7 +153,7 @@ export default function CheckinWizardPage() {
 
     const firstItem = agreement.items?.[0];
     if (!firstItem) {
-      alert('Không tìm thấy chi tiết xe thuê.');
+      toast.error('Không tìm thấy chi tiết xe thuê.');
       return;
     }
 
@@ -230,7 +234,7 @@ export default function CheckinWizardPage() {
               Bước 1: Tra cứu hợp đồng đang cho thuê (CHECKED_OUT)
             </h2>
             <p className="text-xs text-muted">
-              Nhập biển số xe (VD: 59-B1...), số điện thoại, mã đơn hoặc chọn nhanh đơn đang thuê bên dưới
+              Nhập biển số xe (VD: 49-B1...), số điện thoại, mã đơn hoặc chọn nhanh đơn đang thuê / xử lý sự cố bên dưới
             </p>
           </div>
 

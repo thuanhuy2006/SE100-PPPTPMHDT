@@ -2,6 +2,7 @@ import { adminApiClient } from './api-client';
 import { IS_DEMO_MODE, loadDemoDb, saveDemoDb, makeDemoId } from './demo-store';
 import type {
   SurchargePolicy,
+  CreateSurchargePolicyDto,
   UpdateSurchargePolicyDto,
   Staff,
   CreateStaffDto,
@@ -13,6 +14,38 @@ export async function fetchSurchargePolicies(): Promise<SurchargePolicy[]> {
     return loadDemoDb().surchargePolicies;
   }
   return adminApiClient<SurchargePolicy[]>('/surcharge-policies');
+}
+
+export async function createSurchargePolicy(
+  dto: CreateSurchargePolicyDto,
+): Promise<SurchargePolicy> {
+  if (IS_DEMO_MODE) {
+    const db = loadDemoDb();
+    const code = dto.policy_code.trim().toUpperCase();
+    if (db.surchargePolicies.some((p) => p.policy_code.toUpperCase() === code)) {
+      throw new Error(`Mã chính sách ${code} đã tồn tại.`);
+    }
+    const nowIso = new Date().toISOString();
+    const created: SurchargePolicy = {
+      policy_id: makeDemoId('pol'),
+      policy_code: code,
+      policy_name: dto.policy_name.trim(),
+      charge_type: dto.charge_type || 'FIXED_AMOUNT',
+      amount: Number(dto.amount) || 0,
+      branch_id: dto.branch_id ?? null,
+      is_active: dto.is_active ?? true,
+      description: dto.description?.trim() || null,
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+    db.surchargePolicies.unshift(created);
+    saveDemoDb(db);
+    return created;
+  }
+  return adminApiClient<SurchargePolicy>('/surcharge-policies', {
+    method: 'POST',
+    body: JSON.stringify(dto),
+  });
 }
 
 export async function updateSurchargePolicy(
@@ -37,6 +70,16 @@ export async function updateSurchargePolicy(
   });
 }
 
+export async function deleteSurchargePolicy(policyId: string): Promise<void> {
+  if (IS_DEMO_MODE) {
+    const db = loadDemoDb();
+    db.surchargePolicies = db.surchargePolicies.filter((p) => p.policy_id !== policyId);
+    saveDemoDb(db);
+    return;
+  }
+  await adminApiClient(`/surcharge-policies/${policyId}`, { method: 'DELETE' });
+}
+
 export async function fetchStaffs(): Promise<Staff[]> {
   if (IS_DEMO_MODE) {
     return loadDemoDb().staffs;
@@ -50,10 +93,10 @@ export async function createStaff(dto: CreateStaffDto): Promise<Staff> {
     const created: Staff = {
       staff_id: makeDemoId('st'),
       user_id: dto.user_id || makeDemoId('usr'),
-      branch_id: dto.branch_id || null,
-      full_name: dto.full_name,
-      phone: dto.phone,
-      email: dto.email,
+      branch_id: dto.role === 'ADMIN' ? null : dto.branch_id || null,
+      full_name: dto.full_name.trim(),
+      phone: dto.phone.trim(),
+      email: dto.email?.trim() || undefined,
       role: dto.role,
       status: 'ACTIVE',
     };
@@ -72,7 +115,12 @@ export async function updateStaff(staffId: string, dto: UpdateStaffDto): Promise
     const db = loadDemoDb();
     const idx = db.staffs.findIndex((s) => s.staff_id === staffId);
     if (idx === -1) throw new Error('Không tìm thấy nhân viên');
-    db.staffs[idx] = { ...db.staffs[idx], ...dto };
+    const nextRole = dto.role ?? db.staffs[idx].role;
+    db.staffs[idx] = {
+      ...db.staffs[idx],
+      ...dto,
+      branch_id: nextRole === 'ADMIN' ? null : dto.branch_id ?? db.staffs[idx].branch_id,
+    };
     saveDemoDb(db);
     return db.staffs[idx];
   }
@@ -80,4 +128,14 @@ export async function updateStaff(staffId: string, dto: UpdateStaffDto): Promise
     method: 'PUT',
     body: JSON.stringify(dto),
   });
+}
+
+export async function deleteStaff(staffId: string): Promise<void> {
+  if (IS_DEMO_MODE) {
+    const db = loadDemoDb();
+    db.staffs = db.staffs.filter((s) => s.staff_id !== staffId);
+    saveDemoDb(db);
+    return;
+  }
+  await adminApiClient(`/staffs/${staffId}`, { method: 'DELETE' });
 }

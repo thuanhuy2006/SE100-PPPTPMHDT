@@ -119,7 +119,11 @@ export default function CheckoutWizardPage() {
 
     const firstItem = agreement.items?.[0];
     if (!firstItem) {
-      alert('Hợp đồng không có chi tiết xe.');
+      toast.error('Hợp đồng không có chi tiết xe.');
+      return;
+    }
+    if (checkedPhotos.length < PHOTO_ANGLES.length) {
+      toast.warning('Thiếu ảnh bàn giao', 'Bắt buộc chụp đủ 4 góc xe trước khi bàn giao.');
       return;
     }
 
@@ -482,6 +486,14 @@ export default function CheckoutWizardPage() {
             <SignaturePad label="Chữ ký Khách hàng xác nhận nhận xe" />
           </div>
 
+          <ValidationMessage
+            message={
+              checkedPhotos.length < PHOTO_ANGLES.length
+                ? `Bắt buộc kiểm tra và chụp đủ ${PHOTO_ANGLES.length} góc xe trước khi bàn giao (hiện mới có ${checkedPhotos.length}/4 góc).`
+                : null
+            }
+          />
+
           <div className="flex justify-between pt-4 border-t border-hairline">
             <button
               onClick={() => setStep(2)}
@@ -490,9 +502,9 @@ export default function CheckoutWizardPage() {
               &larr; Quay lại
             </button>
             <button
-              disabled={submitting}
+              disabled={submitting || checkedPhotos.length < PHOTO_ANGLES.length}
               onClick={() => setConfirmOpen(true)}
-              className="h-10 px-5 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium flex items-center gap-2"
+              className="h-10 px-5 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium flex items-center gap-2 disabled:opacity-50"
             >
               <KeyRound className="w-4 h-4" />
               <span>{submitting ? 'Đang xử lý...' : 'Xác nhận bàn giao & Giao chìa khóa'}</span>

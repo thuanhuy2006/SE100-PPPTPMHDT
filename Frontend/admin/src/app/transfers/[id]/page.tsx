@@ -23,9 +23,11 @@ import {
   StatusBadge,
 } from '@/lib/labels';
 import ConfirmModal from '@/components/ConfirmModal';
+import { useToast } from '@/components/ToastProvider';
 import type { TransferOrder } from '@shared/types';
 
 export default function TransferDetailPage({ params }: { params: { id: string } }) {
+  const toast = useToast();
   const [order, setOrder] = useState<TransferOrder | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -79,7 +81,7 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
       await approveTransferOrder(order.transfer_order_id);
       showSuccess('Lệnh điều chuyển đã được phê duyệt thành công!');
     } catch (err: any) {
-      alert(err.message || 'Lỗi phê duyệt lệnh');
+      toast.error('Lỗi phê duyệt lệnh', err.message);
     } finally {
       setProcessing(false);
     }
@@ -97,7 +99,7 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
       });
       showSuccess('Đã ghi nhận ODO xuất bến! Xe đã chuyển sang trạng thái IN_TRANSIT.');
     } catch (err: any) {
-      alert(err.message || 'Lỗi xuất bến');
+      toast.error('Lỗi xuất bến', err.message);
     } finally {
       setProcessing(false);
     }
@@ -121,7 +123,7 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
       });
       showSuccess('Đã nhập bến thành công! Xe đã cập nhật về trạm đích.');
     } catch (err: any) {
-      alert(err.message || 'Lỗi nhập bến');
+      toast.error('Lỗi nhập bến', err.message);
     } finally {
       setProcessing(false);
     }
@@ -134,7 +136,7 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
       await cancelTransferOrder(order.transfer_order_id);
       showSuccess('Đã hủy lệnh điều chuyển.');
     } catch (err: any) {
-      alert(err.message || 'Lỗi hủy lệnh');
+      toast.error('Lỗi hủy lệnh', err.message);
     } finally {
       setProcessing(false);
     }
