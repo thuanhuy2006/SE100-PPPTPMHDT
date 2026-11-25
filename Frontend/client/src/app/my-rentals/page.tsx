@@ -2,15 +2,17 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { ArrowRight, CalendarDays, Clock, MapPin, Plus } from 'lucide-react';
-import type { AgreementStatus, RentalAgreement } from '@shared/types';
+import { AlertTriangle, ArrowRight, CalendarDays, Clock, MapPin, Plus } from 'lucide-react';
+import type { AgreementStatus, ReceivableDebt, RentalAgreement } from '@shared/types';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/auth-context';
-import { cancelBooking, fetchMyAgreements } from '@/services/api';
+import { useToast } from '@/components/ToastProvider';
+import { cancelBooking, fetchMyAgreements, fetchMyDebts } from '@/services/api';
 import {
   STATUS_BADGE,
   formatDateTime,
+  formatDebtType,
   formatMmSs,
   formatMoney,
   shortCode,
@@ -59,6 +61,7 @@ function MessageCard({
 }
 
 function RentalCard({ ag, onCancelled }: { ag: RentalAgreement; onCancelled: () => void }) {
+  const toast = useToast();
   const left = useCountdown(ag.status === 'PENDING_DEPOSIT' ? ag.booking_expires_at : null);
   const [confirmingCancel, setConfirmingCancel] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -75,7 +78,10 @@ function RentalCard({ ag, onCancelled }: { ag: RentalAgreement; onCancelled: () 
     try {
       await cancelBooking(ag.agreement_id);
       setConfirmingCancel(false);
+      toast.warning('Đã hủy đơn thuê xe', `Đơn ${shortCode(ag.agreement_id)} đã được hủy.`);
       onCancelled();
+    } catch (err: any) {
+      toast.error('Không thể hủy đơn thuê', err?.message || 'Vui lòng thử lại sau.');
     } finally {
       setCancelling(false);
     }
@@ -218,6 +224,7 @@ function RentalCard({ ag, onCancelled }: { ag: RentalAgreement; onCancelled: () 
 export default function MyRentalsPage() {
   const { user, isAuthenticated, isLoading } = useAuth();
   const [agreements, setAgreements] = useState<RentalAgreement[] | null>(null);
+  const [unpaidDebts, setUnpaidDebts] = useState<ReceivableDebt[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<TabKey>('ALL');
 
@@ -227,8 +234,14 @@ export default function MyRentalsPage() {
     if (!customerId) return;
     setError(null);
     setAgreements(null);
-    fetchMyAgreements(customerId)
-      .then(setAgreements)
+    Promise.all([
+      fetchMyAgreements(customerId),
+      fetchMyDebts(customerId).catch(() => [] as ReceivableDebt[]),
+    ])
+      .then(([agList, debtList]) => {
+        setAgreements(agList);
+        setUnpaidDebts((debtList || []).filter((d) => d.status === 'UNPAID'));
+      })
       .catch((e: unknown) =>
         setError(e instanceof Error ? e.message : 'Không thể tải danh sách đơn thuê'),
       );
@@ -312,6 +325,49 @@ export default function MyRentalsPage() {
           Đặt xe mới
         </Link>
       </div>
+
+      {/* Unpaid Debts Banner (synced with Admin /debts) */}
+      {unpaidDebts.length > 0 && (
+        <section className="bg-rose-50 border border-rose-200 rounded-2xl p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-rose-800">
+              <AlertTriangle className="w-5 h-5 shrink-0" />
+              <h2 className="text-sm sm:text-base font-bold">
+                Bạn có {unpaidDebts.length} khoản công nợ chưa thanh toán
+              </h2>
+            </div>
+            <span className="text-base font-extrabold text-rose-700">
+              Tổng: {formatMoney(unpaidDebts.reduce((s, d) => s + Number(d.amount || 0), 0))}
+            </span>
+          </div>
+          <div className="space-y-2">
+            {unpaidDebts.map((d) => (
+              <div
+                key={d.debt_id}
+                className="bg-white border border-rose-200/80 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <div className="space-y-0.5">
+                  <span className="inline-block font-bold text-rose-700">
+                    {formatDebtType(d.debt_type)}
+                  </span>
+                  {d.description && <p className="text-[#6a6a74]">{d.description}</p>}
+                </div>
+                <div className="text-right">
+                  <div className="font-bold text-rose-700 text-sm">{formatMoney(d.amount)}</div>
+                  {d.due_date && (
+                    <div className="text-[11px] text-[#8a8a94]">
+                      Hạn: {new Date(d.due_date).toLocaleDateString('vi-VN')}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+          <p className="text-xs text-rose-800/85">
+            Tài khoản tạm thời không thể đặt xe mới cho đến khi tất toán công nợ tại trạm MotoRental gần nhất.
+          </p>
+        </section>
+      )}
 
       {/* Filter Tabs */}
       <div

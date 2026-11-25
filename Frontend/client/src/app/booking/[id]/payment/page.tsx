@@ -16,6 +16,7 @@ import {
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/auth-context';
+import { useToast } from '@/components/ToastProvider';
 import { formatFullDateTime, shortCode } from '@/lib/rental-format';
 import { getAgreementDetails, confirmBookingDeposit } from '@/services/api';
 
@@ -26,12 +27,14 @@ export default function BookingPaymentPage({ params }: { params: { id: string } 
   const searchParams = useSearchParams();
   const isMock = searchParams.get('mock') === 'true';
   const { isAuthenticated, isLoading } = useAuth();
+  const toast = useToast();
 
   const [agreement, setAgreement] = useState<any>(null);
   const [timeLeft, setTimeLeft] = useState<number>(15 * 60);
   const [method, setMethod] = useState<PaymentMethod>('BANK_QR');
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [isPaid, setIsPaid] = useState<boolean>(false);
+  const [paymentError, setPaymentError] = useState<string>('');
 
   useEffect(() => {
     getAgreementDetails(params.id)
@@ -79,19 +82,24 @@ export default function BookingPaymentPage({ params }: { params: { id: string } 
 
   const handleConfirmPayment = async () => {
     setIsProcessing(true);
+    setPaymentError('');
     try {
       if (!isMock) {
-        await confirmBookingDeposit(params.id);
+        await confirmBookingDeposit(
+          params.id,
+          method === 'VNPAY' ? 'VNPAY' : 'BANK_TRANSFER',
+        );
       }
       setIsPaid(true);
+      toast.success('Đặt cọc 30% thành công', `Đơn ${orderCode} đã được xác nhận giữ xe.`);
       setTimeout(() => {
         router.push(`/my-rentals/${params.id}`);
       }, 1400);
-    } catch {
-      setIsPaid(true);
-      setTimeout(() => {
-        router.push(`/my-rentals/${params.id}`);
-      }, 1400);
+    } catch (err: any) {
+      const msg =
+        err?.message || 'Không thể xác nhận giao dịch đặt cọc. Vui lòng thử lại hoặc liên hệ trạm.';
+      setPaymentError(msg);
+      toast.error('Thanh toán cọc thất bại', msg);
     } finally {
       setIsProcessing(false);
     }
@@ -313,6 +321,12 @@ export default function BookingPaymentPage({ params }: { params: { id: string } 
                 ) : (
                   <div className="p-5 rounded-2xl bg-[#fafafa] border border-[#ebebef] text-sm text-[#6a6a74] leading-relaxed">
                     Bạn sẽ được chuyển sang cổng thanh toán VNPAY để thanh toán bằng thẻ nội địa ATM, thẻ quốc tế Visa/Mastercard hoặc ứng dụng ngân hàng.
+                  </div>
+                )}
+
+                {paymentError && (
+                  <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                    {paymentError}
                   </div>
                 )}
 

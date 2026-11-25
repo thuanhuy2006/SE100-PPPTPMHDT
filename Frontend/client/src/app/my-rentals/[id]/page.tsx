@@ -7,9 +7,11 @@ import type { RentalAgreement, RentalAgreementItem } from '@shared/types';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/auth-context';
+import { useToast } from '@/components/ToastProvider';
 import { cancelBooking, getAgreementDetails } from '@/services/api';
 import {
   STATUS_BADGE,
+  formatCancelReason,
   formatFullDateTime,
   formatDateTime,
   formatMmSs,
@@ -249,6 +251,7 @@ function PendingNotice({ ag }: { ag: RentalAgreement }) {
 
 export default function RentalDetailPage({ params }: { params: { id: string } }) {
   const { user, isAuthenticated, isLoading } = useAuth();
+  const toast = useToast();
   const [ag, setAg] = useState<RentalAgreement | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notFound, setNotFound] = useState(false);
@@ -361,7 +364,10 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
     try {
       await cancelBooking(ag.agreement_id);
       setConfirmingCancel(false);
+      toast.warning('Đã hủy đơn thuê xe', `Đơn ${shortCode(ag.agreement_id)} đã được hủy.`);
       load();
+    } catch (err: any) {
+      toast.error('Không thể hủy đơn thuê', err?.message || 'Vui lòng thử lại sau.');
     } finally {
       setCancelling(false);
     }
@@ -421,7 +427,8 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
 
       {ag.status === 'CANCELLED' ? (
         <div className="bg-rose-50 border border-rose-200 rounded-2xl p-5 text-sm text-rose-900">
-          <strong>Đơn đã bị hủy.</strong> {ag.cancel_reason ? `Lý do: ${ag.cancel_reason}` : ''}
+          <strong>Đơn đã bị hủy.</strong>{' '}
+          {ag.cancel_reason ? `Lý do: ${formatCancelReason(ag.cancel_reason)}` : ''}
         </div>
       ) : (
         <Progress ag={ag} />
@@ -534,7 +541,9 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
                 </div>
               )}
               <div className={`${row} pt-3 border-t border-dashed border-[#ced4da] text-base`}>
-                {ag.payment_status === 'FULLY_PAID' ? (
+                {ag.status === 'CANCELLED' ? (
+                  <dt className="font-bold text-rose-700">Đơn đã hủy — Không cần thanh toán</dt>
+                ) : ag.payment_status === 'FULLY_PAID' ? (
                   <dt className="font-bold text-[#12a05c]">Đã thanh toán đủ</dt>
                 ) : (
                   <>

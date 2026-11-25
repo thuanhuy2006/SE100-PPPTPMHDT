@@ -112,6 +112,7 @@ export default function RentalsAdminPage() {
     });
   };
   const [selectedAgreement, setSelectedAgreement] = useState<RentalAgreement | null>(null);
+  const [selectedAssignItemId, setSelectedAssignItemId] = useState<string>('');
   const [availableVehicles, setAvailableVehicles] = useState<Vehicle[]>([]);
   const [selectedVehicleId, setSelectedVehicleId] = useState('');
   const [assigning, setAssigning] = useState(false);
@@ -299,54 +300,56 @@ export default function RentalsAdminPage() {
     loadAgreements();
   }, [activeTab]);
 
-  const handleOpenAssignModal = async (agreement: RentalAgreement) => {
-    setSelectedAgreement(agreement);
+  const loadVehiclesForAssignItem = async (agreement: RentalAgreement, itemId: string) => {
+    setSelectedAssignItemId(itemId);
     setSelectedVehicleId('');
     setModalError(null);
-    setAssignModalOpen(true);
-
+    const targetItem = (agreement.items || []).find((i) => i.item_id === itemId);
     try {
-      // Find model_id from first item if present
-      const firstItem = agreement.items?.[0];
-      const modelId = firstItem?.model_id;
-
       const vehicles = await fetchVehicles({
         branchId: agreement.pickup_branch_id,
-        modelId,
+        modelId: targetItem?.model_id,
         status: 'AVAILABLE',
       });
       setAvailableVehicles(vehicles || []);
       if (vehicles && vehicles.length > 0) {
         setSelectedVehicleId(vehicles[0].vehicle_id);
       }
-    } catch (err: any) {
+    } catch {
       setModalError('Không thể tải danh sách xe sẵn sàng tại trạm.');
     }
   };
 
-  const handleConfirmAssign = async () => {
-    if (!selectedAgreement || !selectedVehicleId) return;
-
-    const firstItem = selectedAgreement.items?.[0];
-    if (!firstItem) {
+  const handleOpenAssignModal = async (agreement: RentalAgreement) => {
+    setSelectedAgreement(agreement);
+    setAssignModalOpen(true);
+    const items = agreement.items || [];
+    const targetItem = items.find((i) => !i.vehicle_id) || items[0];
+    if (!targetItem) {
       setModalError('Hợp đồng không có chi tiết xe cần gán.');
+      setAvailableVehicles([]);
       return;
     }
+    await loadVehiclesForAssignItem(agreement, targetItem.item_id);
+  };
+
+  const handleConfirmAssign = async () => {
+    if (!selectedAgreement || !selectedVehicleId || !selectedAssignItemId) return;
 
     setAssigning(true);
     setModalError(null);
 
     try {
       await assignVehicleToAgreement({
-        item_id: firstItem.item_id,
+        item_id: selectedAssignItemId,
         vehicle_id: selectedVehicleId,
       });
 
       setAssignModalOpen(false);
-      setActionSuccessMessage(
-        `Gán xe thành công cho đơn #${selectedAgreement.agreement_id.slice(0, 8).toUpperCase()}`,
+      toast.success(
+        'Gán xe vật lý thành công',
+        `Đơn #${selectedAgreement.agreement_id.slice(0, 8).toUpperCase()}`,
       );
-      setTimeout(() => setActionSuccessMessage(null), 4000);
       loadAgreements();
     } catch (err: any) {
       setModalError(err.message || 'Lỗi khi gán xe vật lý.');
@@ -429,7 +432,7 @@ export default function RentalsAdminPage() {
             onClick={loadAgreements}
             disabled={loading}
             className="h-10 px-3 rounded-md bg-canvas border border-hairline hover:bg-surface-soft text-ink text-sm font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
-            title="Tải lại từ Backend"
+            title="Làm mới danh sách"
           >
             <RefreshCw className={`w-4 h-4 text-muted ${loading ? 'animate-spin' : ''}`} />
             <span>Làm mới</span>
@@ -525,8 +528,9 @@ export default function RentalsAdminPage() {
                 </tr>
               ) : (
                 filteredAgreements.map((ag) => {
-                  const firstItem = ag.items?.[0];
-                  const hasAssignedVehicle = !!firstItem?.vehicle_id;
+                  const items = ag.items || [];
+                  const assignedItems = items.filter((it) => !!it.vehicle_id);
+                  const allAssigned = items.length > 0 && assignedItems.length === items.length;
                   const pickupLabel =
                     ag.pickup_branch?.branch_name?.replace('Trạm ', '').split(' - ')[0] ||
                     ag.pickup_branch_id.slice(0, 8);
@@ -586,18 +590,30 @@ export default function RentalsAdminPage() {
                         </div>
                       </td>
 
-                      {/* Assigned Vehicle */}
+                      {/* Assigned Vehicle(s) */}
                       <td className="px-3 py-3 text-left text-xs whitespace-nowrap">
-                        {hasAssignedVehicle ? (
-                          <span className="inline-block whitespace-nowrap font-mono font-semibold px-2 py-0.5 rounded-xs bg-surface-soft border border-border-strong text-ink text-xs">
-                            {firstItem?.vehicle?.license_plate || 'Đã gán xe'}
-                          </span>
+                        {allAssigned ? (
+                          <div className="flex flex-col gap-1">
+                            {assignedItems.slice(0, 2).map((it) => (
+                              <span
+                                key={it.item_id}
+                                className="inline-block w-fit whitespace-nowrap font-mono font-semibold px-2 py-0.5 rounded-xs bg-surface-soft border border-border-strong text-ink text-xs"
+                              >
+                                {it.vehicle?.license_plate || 'Đã gán xe'}
+                              </span>
+                            ))}
+                            {assignedItems.length > 2 && (
+                              <span className="text-[10px] text-subtle">
+                                +{assignedItems.length - 2} xe khác
+                              </span>
+                            )}
+                          </div>
                         ) : ag.status === 'CONFIRMED' ? (
                           <button
                             onClick={() => handleOpenAssignModal(ag)}
                             className="inline-flex items-center whitespace-nowrap px-2 py-1 rounded-xs text-xs font-medium bg-warning-bg text-warning border border-warning-border hover:bg-warning-bg/80 transition-colors"
                           >
-                            + Gán xe
+                            + Gán xe ({assignedItems.length}/{items.length || 1})
                           </button>
                         ) : (
                           <span className="inline-block whitespace-nowrap px-2 py-0.5 rounded-xs text-[11px] font-medium text-subtle bg-surface-soft border border-dashed border-hairline">
@@ -717,7 +733,8 @@ export default function RentalsAdminPage() {
 
               {actionMenu.agreement.status === 'CONFIRMED' && (
                 <>
-                  {actionMenu.agreement.items?.[0]?.vehicle_id ? (
+                  {(actionMenu.agreement.items || []).length > 0 &&
+                  (actionMenu.agreement.items || []).every((it) => !!it.vehicle_id) ? (
                     <Link
                       role="menuitem"
                       href={`/operations/checkout?id=${actionMenu.agreement.agreement_id}`}
@@ -867,10 +884,36 @@ export default function RentalsAdminPage() {
               </div>
             )}
 
+            {/* Multi-item selector when agreement has > 1 vehicle */}
+            {(selectedAgreement.items || []).length > 1 && (
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-muted">
+                  Chọn xe trong hợp đồng cần gán ({(selectedAgreement.items || []).length} xe):
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {(selectedAgreement.items || []).map((it, idx) => (
+                    <button
+                      key={it.item_id}
+                      type="button"
+                      onClick={() => loadVehiclesForAssignItem(selectedAgreement, it.item_id)}
+                      className={`px-2.5 py-1.5 rounded-sm border text-xs font-medium transition-colors ${
+                        selectedAssignItemId === it.item_id
+                          ? 'bg-ink text-white border-ink'
+                          : 'bg-surface-soft border-hairline text-ink hover:bg-canvas'
+                      }`}
+                    >
+                      Xe #{idx + 1}: {it.model?.model_name || 'Xe máy'}{' '}
+                      {it.vehicle?.license_plate ? `(${it.vehicle.license_plate})` : '(Chưa gán)'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Vehicle Options */}
             <div className="space-y-3">
               <label className="block text-xs font-medium text-muted">
-                Chọn biển số xe sẵn sàng (`AVAILABLE`) tại trạm:
+                Chọn biển số xe sẵn sàng tại trạm:
               </label>
 
               {availableVehicles.length === 0 ? (
@@ -1127,7 +1170,7 @@ export default function RentalsAdminPage() {
                 >
                   <option value="SWAP_VEHICLE">Đổi xe tương đương để khách đi tiếp</option>
                   <option value="RESCUE_STOP">Cứu hộ dừng chuyến (đưa xe đi sửa gara bên thứ 3)</option>
-                  <option value="VEHICLE_LOST">Xe không thu hồi được / Thất lạc (LOST)</option>
+                  <option value="VEHICLE_LOST">Xe không thu hồi được / Thất lạc</option>
                 </select>
               </div>
 

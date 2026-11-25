@@ -97,7 +97,7 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
           odometer_at_dispatch: Number(odoInputs[item.vehicle_id] ?? item.vehicle?.odometer ?? 0),
         })),
       });
-      showSuccess('Đã ghi nhận ODO xuất bến! Xe đã chuyển sang trạng thái IN_TRANSIT.');
+      showSuccess('Đã ghi nhận ODO xuất bến! Xe đã chuyển sang trạng thái Đang chuyển trạm.');
     } catch (err: any) {
       toast.error('Lỗi xuất bến', err.message);
     } finally {
