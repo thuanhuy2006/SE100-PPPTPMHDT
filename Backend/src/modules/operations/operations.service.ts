@@ -1,8 +1,12 @@
-import { Injectable, NotImplementedException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { CheckoutAgreementDto } from './dto/checkout.dto';
 import { CheckinAgreementDto } from './dto/checkin.dto';
+import { CalculateSurchargeDto } from './dto/calculate-surcharge.dto';
 import { VehiclesService } from '../vehicles/vehicles.service';
+import { DebtsService } from '../debts/debts.service';
+import { SurchargePoliciesService } from '../surcharge-policies/surcharge-policies.service';
+import { SurchargeCalculationResult } from '@shared/types';
 
 /**
  * ============================================================================
@@ -17,6 +21,8 @@ export class OperationsService {
   constructor(
     private supabaseService: SupabaseService,
     private vehiclesService: VehiclesService,
+    private debtsService: DebtsService,
+    private surchargePoliciesService: SurchargePoliciesService,
   ) {}
 
   /**
@@ -28,34 +34,126 @@ export class OperationsService {
    * exterior condition, attaches 4-angle photos, hands over accessories, and transitions vehicle to RENTED.
    *
    * Input: `dto: CheckoutAgreementDto`, `staffId: string`
-   *
-   * Step-by-step Implementation:
-   * 1. Query `rental_agreements` by `dto.agreement_id`.
-   *    - Verify agreement status is `CONFIRMED`.
-   *    - If not, throw BadRequestException('Agreement must be in CONFIRMED status to checkout').
-   *
-   * 2. For each item in `dto.items`:
-   *    - Ensure item has an assigned `vehicle_id`. If not, throw BadRequestException.
-   *    - Verify `checkout_odometer` is valid (>= current vehicle odometer).
-   *    - Update `rental_agreement_items`:
-   *      - `checkout_odometer = item.checkout_odometer`
-   *      - `checkout_condition = item.checkout_condition`
-   *      - `checkout_photos = item.checkout_photos`
-   *      - `accessories = item.accessories`
-   *      - `checkout_staff_id = staffId`
-   *      - `actual_pickup_at = now()`
-   *      - `status = 'CHECKED_OUT'`
-   *    - Update `vehicles`:
-   *      - `status = 'RENTED'`
-   *      - `odometer = item.checkout_odometer`
-   *
-   * 3. Update `rental_agreements`:
-   *    - `status = 'CHECKED_OUT'`
-   *
-   * 4. Return checkout confirmation.
    */
   async checkoutAgreement(dto: CheckoutAgreementDto, staffId: string): Promise<any> {
-    throw new NotImplementedException('TODO [OPERATIONS-01]: Implement checkoutAgreement');
+    // 1. Query agreement and verify status
+    const { data: agreement, error: agError } = await this.supabaseService
+      .getClient()
+      .from('rental_agreements')
+      .select('*, rental_agreement_items(*)')
+      .eq('agreement_id', dto.agreement_id)
+      .single();
+
+    if (agError || !agreement) {
+      throw new NotFoundException(`Rental agreement with ID ${dto.agreement_id} not found`);
+    }
+
+    if (agreement.status !== 'CONFIRMED') {
+      throw new BadRequestException('Agreement must be in CONFIRMED status to checkout');
+    }
+
+    // Resolve actual staff_id for database foreign key relation
+    const actualStaffId = await this.resolveStaffId(staffId);
+    const now = new Date().toISOString();
+
+    // 2. Process checkout for each vehicle item
+    for (const item of dto.items) {
+      const dbItem = (agreement.rental_agreement_items || []).find(
+        (i: any) => i.item_id === item.item_id,
+      );
+
+      if (!dbItem) {
+        throw new NotFoundException(`Item with ID ${item.item_id} not found in this agreement`);
+      }
+
+      const vehicleId = item.vehicle_id !== undefined ? item.vehicle_id : dbItem.vehicle_id;
+      if (!vehicleId) {
+        throw new BadRequestException(`No physical vehicle assigned for item ${item.item_id}`);
+      }
+
+      // Verify current vehicle odometer and availability
+      const { data: vehicle, error: vError } = await this.supabaseService
+        .getClient()
+        .from('vehicles')
+        .select('vehicle_id, odometer, status')
+        .eq('vehicle_id', vehicleId)
+        .single();
+
+      if (vError || !vehicle) {
+        throw new NotFoundException(`Vehicle with ID ${vehicleId} not found`);
+      }
+
+      if (!['AVAILABLE', 'RESERVED'].includes(vehicle.status)) {
+        throw new BadRequestException(
+          `Vehicle with ID ${vehicleId} is currently in '${vehicle.status}' status and cannot be checked out`,
+        );
+      }
+
+      if (item.checkout_odometer < vehicle.odometer) {
+        throw new BadRequestException(
+          `Checkout odometer (${item.checkout_odometer}) cannot be less than vehicle current odometer (${vehicle.odometer})`,
+        );
+      }
+
+      // Update rental_agreement_items
+      const { error: updateItemError } = await this.supabaseService
+        .getClient()
+        .from('rental_agreement_items')
+        .update({
+          vehicle_id: vehicleId,
+          checkout_odometer: item.checkout_odometer,
+          checkout_condition: item.checkout_condition || null,
+          checkout_photos: item.checkout_photos || [],
+          accessories: item.accessories || dbItem.accessories,
+          checkout_staff_id: actualStaffId,
+          actual_pickup_at: now,
+          status: 'CHECKED_OUT',
+          updated_at: now,
+        })
+        .eq('item_id', item.item_id);
+
+      if (updateItemError) {
+        throw new BadRequestException(`Failed to update item ${item.item_id}: ${updateItemError.message}`);
+      }
+
+      // Update vehicles status and odometer
+      const { error: updateVehicleError } = await this.supabaseService
+        .getClient()
+        .from('vehicles')
+        .update({
+          status: 'RENTED',
+          odometer: item.checkout_odometer,
+          updated_at: now,
+        })
+        .eq('vehicle_id', vehicleId);
+
+      if (updateVehicleError) {
+        throw new BadRequestException(`Failed to update vehicle ${vehicleId}: ${updateVehicleError.message}`);
+      }
+    }
+
+    // 3. Update rental agreement status to CHECKED_OUT
+    const { data: updatedAgreement, error: updateAgError } = await this.supabaseService
+      .getClient()
+      .from('rental_agreements')
+      .update({
+        status: 'CHECKED_OUT',
+        updated_at: now,
+      })
+      .eq('agreement_id', dto.agreement_id)
+      .select()
+      .single();
+
+    if (updateAgError) {
+      throw new BadRequestException(`Failed to update agreement status: ${updateAgError.message}`);
+    }
+
+    return {
+      success: true,
+      message: 'Vehicle checkout completed successfully',
+      agreement_id: dto.agreement_id,
+      agreement: updatedAgreement,
+    };
   }
 
   /**
@@ -68,39 +166,286 @@ export class OperationsService {
    * and transitions vehicle to CLEANING at the return branch.
    *
    * Input: `dto: CheckinAgreementDto`, `staffId: string`
-   *
-   * Step-by-step Implementation:
-   * 1. Query `rental_agreements` by `dto.agreement_id` joining items.
-   *    - Verify agreement status is `CHECKED_OUT`.
-   *
-   * 2. Calculate late return penalty:
-   *    - Compare `now()` with `agreement.expected_return_at`.
-   *    - If late by > 2 hours, calculate overtime penalty (e.g., 50% of daily rate).
-   *
-   * 3. For each item in `dto.items`:
-   *    - Verify `checkin_odometer >= checkout_odometer`.
-   *    - Calculate total item penalty = `latePenalty + damage_penalty`.
-   *    - Update `rental_agreement_items`:
-   *      - `checkin_odometer = item.checkin_odometer`
-   *      - `checkin_condition = item.checkin_condition`
-   *      - `checkin_photos = item.checkin_photos`
-   *      - `checkin_staff_id = staffId`
-   *      - `actual_return_at = now()`
-   *      - `penalty_amount = totalItemPenalty`
-   *      - `status = 'CHECKED_IN'`
-   *    - Update `vehicles`:
-   *      - `current_branch_id = agreement.return_branch_id` (relocate vehicle)
-   *      - `status = 'CLEANING'`
-   *      - `odometer = item.checkin_odometer`
-   *    - If `damage_penalty > 0`, insert record into `receivable_debts` (`debt_type = 'DAMAGE_COMPENSATION'`, `status = 'UNPAID'`).
-   *    - If `latePenalty > 0`, insert record into `receivable_debts` (`debt_type = 'LATE_RETURN'`, `status = 'UNPAID'`).
-   *
-   * 4. Check if all items in agreement are `CHECKED_IN`:
-   *    - If yes, update `rental_agreements.status = 'COMPLETED'`.
-   *
-   * 5. Return checkin summary and inspection report.
    */
   async checkinAgreement(dto: CheckinAgreementDto, staffId: string): Promise<any> {
-    throw new NotImplementedException('TODO [OPERATIONS-02]: Implement checkinAgreement');
+    // 1. Query agreement and verify status
+    const { data: agreement, error: agError } = await this.supabaseService
+      .getClient()
+      .from('rental_agreements')
+      .select('*, rental_agreement_items(*)')
+      .eq('agreement_id', dto.agreement_id)
+      .single();
+
+    if (agError || !agreement) {
+      throw new NotFoundException(`Rental agreement with ID ${dto.agreement_id} not found`);
+    }
+
+    if (!['CHECKED_OUT', 'INCIDENT_PROCESSING'].includes(agreement.status)) {
+      throw new BadRequestException('Rental agreement must be in CHECKED_OUT or INCIDENT_PROCESSING status to check in');
+    }
+
+    const actualStaffId = await this.resolveStaffId(staffId);
+    const now = new Date();
+    const nowIso = now.toISOString();
+
+    // 2. Calculate late return penalty
+    const expectedReturn = new Date(agreement.expected_return_at);
+    let lateHours = 0;
+    if (now > expectedReturn) {
+      const diffMs = now.getTime() - expectedReturn.getTime();
+      lateHours = diffMs / (1000 * 60 * 60);
+    }
+
+    // 3. Process check-in for each item
+    for (const item of dto.items) {
+      const dbItem = (agreement.rental_agreement_items || []).find(
+        (i: any) => i.item_id === item.item_id,
+      );
+
+      if (!dbItem) {
+        throw new NotFoundException(`Item with ID ${item.item_id} not found in this agreement`);
+      }
+
+      const checkoutOdo = dbItem.checkout_odometer || 0;
+      if (item.checkin_odometer < checkoutOdo) {
+        throw new BadRequestException(
+          `Checkin odometer (${item.checkin_odometer}) cannot be less than checkout odometer (${checkoutOdo})`,
+        );
+      }
+
+      // Compute late fee per item if delayed by > 2 hours
+      let itemLateFee = 0;
+      if (lateHours > 2) {
+        const dailyPrice = Number(dbItem.daily_price) || 0;
+        if (lateHours <= 6) {
+          itemLateFee = Math.round(dailyPrice * 0.5);
+        } else {
+          const extraDays = Math.ceil(lateHours / 24);
+          itemLateFee = Math.round(dailyPrice * extraDays);
+        }
+      }
+
+      const damageFee = Number(item.damage_penalty) || 0;
+      const totalItemPenalty = itemLateFee + damageFee;
+
+      // Update rental_agreement_items
+      const { error: updateItemError } = await this.supabaseService
+        .getClient()
+        .from('rental_agreement_items')
+        .update({
+          checkin_odometer: item.checkin_odometer,
+          checkin_condition: item.checkin_condition || null,
+          checkin_photos: item.checkin_photos || [],
+          checkin_staff_id: actualStaffId,
+          actual_return_at: nowIso,
+          penalty_amount: totalItemPenalty,
+          status: 'CHECKED_IN',
+          updated_at: nowIso,
+        })
+        .eq('item_id', item.item_id);
+
+      if (updateItemError) {
+        throw new BadRequestException(`Failed to update item ${item.item_id}: ${updateItemError.message}`);
+      }
+
+      // Update vehicle location to return branch; route damaged vehicle to MAINTENANCE, healthy to CLEANING
+      if (dbItem.vehicle_id) {
+        const targetVehicleStatus = damageFee > 0 ? 'MAINTENANCE' : 'CLEANING';
+        await this.supabaseService
+          .getClient()
+          .from('vehicles')
+          .update({
+            current_branch_id: agreement.return_branch_id,
+            status: targetVehicleStatus,
+            odometer: item.checkin_odometer,
+            updated_at: nowIso,
+          })
+          .eq('vehicle_id', dbItem.vehicle_id);
+      }
+
+      // Create penalty debts if damage or overtime occurred (Standard English descriptions)
+      if (damageFee > 0) {
+        await this.debtsService.create({
+          customer_id: agreement.customer_id,
+          agreement_id: agreement.agreement_id,
+          item_id: dbItem.item_id,
+          debt_type: 'DAMAGE_COMPENSATION',
+          amount: damageFee,
+          description: item.penalty_reason || 'Compensation for vehicle damage or missing accessories upon return',
+        });
+      }
+
+      if (itemLateFee > 0) {
+        await this.debtsService.create({
+          customer_id: agreement.customer_id,
+          agreement_id: agreement.agreement_id,
+          item_id: dbItem.item_id,
+          debt_type: 'LATE_RETURN',
+          amount: itemLateFee,
+          description: `Late return surcharge (${lateHours.toFixed(1)} hours overdue)`,
+        });
+      }
+    }
+
+    // 4. Check if all items in this agreement are now CHECKED_IN
+    const { data: remainingItems } = await this.supabaseService
+      .getClient()
+      .from('rental_agreement_items')
+      .select('item_id')
+      .eq('agreement_id', dto.agreement_id)
+      .neq('status', 'CHECKED_IN');
+
+    let isCompleted = false;
+    if (!remainingItems || remainingItems.length === 0) {
+      isCompleted = true;
+      await this.supabaseService
+        .getClient()
+        .from('rental_agreements')
+        .update({
+          status: 'COMPLETED',
+          updated_at: nowIso,
+        })
+        .eq('agreement_id', dto.agreement_id);
+    }
+
+    return {
+      success: true,
+      message: isCompleted
+        ? 'All vehicles checked in and agreement marked COMPLETED'
+        : 'Vehicle checked in successfully',
+      agreement_id: dto.agreement_id,
+      status: isCompleted ? 'COMPLETED' : 'CHECKED_OUT',
+      lateHours: Math.round(lateHours * 10) / 10,
+    };
+  }
+
+  /**
+   * [OPERATIONS-03] Calculate Check-in Surcharge & Penalty Quotation
+   *
+   * Business Rules:
+   * 1. Late return fee (Option B - % of daily rent price):
+   *    - <= 2 hours: Free (grace period for bad weather/traffic)
+   *    - 2 to 6 hours: 50% of 1 day rent price (dailyPrice * 0.5)
+   *    - > 6 hours: Full extra day(s) charged (dailyPrice * ceil(hoursLate / 24))
+   * 2. New damage / accident: Mandatory approved Garage Repair Quote from workshop.
+   * 3. Missing accessories & dirty vehicle: Configured dynamically via SurchargePolicy table (Admin managed).
+   * 4. Motorbikes: NO fuel deduction penalty (customers self-refuel).
+   * 5. Strict adherence: NO counter discounts or manager exemptions.
+   */
+  async calculateCheckinSurcharge(
+    dto: CalculateSurchargeDto,
+    branchId?: string,
+  ): Promise<SurchargeCalculationResult> {
+    const dailyPrice = Math.max(0, Number(dto.dailyPrice) || 0);
+    const hoursLate = Math.max(0, Number(dto.hoursLate) || 0);
+
+    // 1. Mandatory garage repair quote verification when new damage is reported
+    if (dto.hasNewDamage) {
+      if (
+        dto.garageRepairQuoteAmount === undefined ||
+        dto.garageRepairQuoteAmount === null ||
+        Number(dto.garageRepairQuoteAmount) <= 0
+      ) {
+        throw new BadRequestException(
+          'New damage requires an approved Garage Repair Quote from repair workshop',
+        );
+      }
+    }
+
+    // 2. Compute late return fee according to Option B
+    let lateFee = 0;
+    if (hoursLate > 2) {
+      if (hoursLate <= 6) {
+        lateFee = Math.round(dailyPrice * 0.5);
+      } else {
+        const extraDays = Math.ceil(hoursLate / 24);
+        lateFee = Math.round(dailyPrice * extraDays);
+      }
+    }
+
+    // 3. Load active surcharge policies for branch (or fallback to defaults)
+    let policyMap: Record<string, number> = {};
+    try {
+      if (this.surchargePoliciesService?.getActivePolicyMap) {
+        policyMap = await this.surchargePoliciesService.getActivePolicyMap(branchId);
+      }
+    } catch {
+      policyMap = {};
+    }
+
+    const helmetRate = policyMap['HELMET_LOST'] ?? 150000;
+    const raincoatRate = policyMap['RAINCOAT_LOST'] ?? 50000;
+    const phoneHolderRate = policyMap['PHONE_HOLDER_LOST'] ?? 100000;
+    const cleaningRate = policyMap['HEAVY_DIRT_CLEANING'] ?? 70000;
+
+    // 4. Missing accessories surcharge
+    const missingHelmets = Math.max(0, Number(dto.missingHelmets) || 0);
+    const missingRaincoats = Math.max(0, Number(dto.missingRaincoats) || 0);
+    const missingPhoneHolders = Math.max(0, Number(dto.missingPhoneHolders) || 0);
+
+    const helmetFee = missingHelmets * helmetRate;
+    const raincoatFee = missingRaincoats * raincoatRate;
+    const phoneHolderFee = missingPhoneHolders * phoneHolderRate;
+    const accessoryFee = helmetFee + raincoatFee + phoneHolderFee;
+
+    // 5. Deep cleaning fee for heavy mud/dirt
+    const cleaningFee = dto.isHeavyDirt ? cleaningRate : 0;
+
+    // 6. Damage compensation fee
+    const damageFee = dto.hasNewDamage ? Math.max(0, Number(dto.garageRepairQuoteAmount) || 0) : 0;
+
+    // Total surcharge
+    const totalSurcharge = lateFee + damageFee + accessoryFee + cleaningFee;
+
+    return {
+      lateFee,
+      damageFee,
+      accessoryFee,
+      cleaningFee,
+      totalSurcharge,
+      breakdown: {
+        lateHours: Math.round(hoursLate * 10) / 10,
+        lateFee,
+        damageFee,
+        missingHelmets,
+        helmetFee,
+        missingRaincoats,
+        raincoatFee,
+        missingPhoneHolders,
+        phoneHolderFee,
+        cleaningFee,
+      },
+    };
+  }
+
+  /**
+   * Helper to resolve staff UUID from either staff_id or auth user_id
+   */
+  private async resolveStaffId(identifier: string): Promise<string | null> {
+    if (!identifier) return null;
+
+    const { data: staffByStaffId } = await this.supabaseService
+      .getClient()
+      .from('staffs')
+      .select('staff_id')
+      .eq('staff_id', identifier)
+      .maybeSingle();
+
+    if (staffByStaffId) {
+      return staffByStaffId.staff_id;
+    }
+
+    const { data: staffByUserId } = await this.supabaseService
+      .getClient()
+      .from('staffs')
+      .select('staff_id')
+      .eq('user_id', identifier)
+      .maybeSingle();
+
+    if (staffByUserId) {
+      return staffByUserId.staff_id;
+    }
+
+    return null;
   }
 }

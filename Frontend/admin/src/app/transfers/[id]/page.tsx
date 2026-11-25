@@ -1,57 +1,412 @@
-/**
- * ============================================================================
- * ROUTE: /transfers/[id] (TRANSFER ORDER EXECUTION & AUDITING)
- * ============================================================================
- * Objective: Manage the 4 lifecycle stages of an active transfer order.
- *
- * TODO [ADMIN-PAGE-TRANSFER-DETAIL]:
- * 1. Fetch transfer order: GET /api/v1/transfer-orders/{id}
- * 2. Action based on status:
- *    - If PENDING: Nút "Phê duyệt lệnh" (PUT /api/v1/transfer-orders/{id}/approve)
- *      (Hệ thống kiểm tra lại max_capacity trạm đích).
- *    - If APPROVED: Form nhập `odometer_at_dispatch` cho từng xe -> Nút "Xác nhận xuất bến" (PUT /api/v1/transfer-orders/{id}/dispatch).
- *    - If IN_TRANSIT: Form nhập `odometer_at_receipt` (phải >= ODO xuất bến) -> Nút "Hoàn tất nhận xe" (PUT /api/v1/transfer-orders/{id}/receive).
- *    - If COMPLETED: Hiển thị bảng tổng kết ODO và thời gian nhận.
- * ============================================================================
- */
+'use client';
+
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
+import {
+  ArrowRight,
+  RefreshCw,
+  CheckCircle2,
+  XCircle,
+  Truck,
+} from 'lucide-react';
+import {
+  fetchTransferOrderById,
+  approveTransferOrder,
+  dispatchTransferOrder,
+  receiveTransferOrder,
+  cancelTransferOrder,
+} from '@/services/transfer.service';
+import { getAdminUser } from '@/services/api-client';
+import {
+  TRANSFER_STATUS_META,
+  TRANSFER_ITEM_STATUS_META,
+  StatusBadge,
+} from '@/lib/labels';
+import ConfirmModal from '@/components/ConfirmModal';
+import type { TransferOrder } from '@shared/types';
 
 export default function TransferDetailPage({ params }: { params: { id: string } }) {
+  const [order, setOrder] = useState<TransferOrder | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+  const [processing, setProcessing] = useState(false);
+  const [canApprove, setCanApprove] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<'APPROVE' | 'DISPATCH' | 'RECEIVE' | 'CANCEL' | null>(null);
+
+  useEffect(() => {
+    const role = getAdminUser()?.role;
+    setCanApprove(role === 'ADMIN' || role === 'MANAGER');
+  }, []);
+
+  // Per-vehicle ODO inputs for dispatch & receipt
+  const [odoInputs, setOdoInputs] = useState<Record<string, number>>({});
+  const [damagedMap, setDamagedMap] = useState<Record<string, boolean>>({});
+
+  const loadOrder = async () => {
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const data = await fetchTransferOrderById(params.id);
+      setOrder(data);
+      const initialOdos: Record<string, number> = {};
+      for (const item of data.items || []) {
+        initialOdos[item.vehicle_id] =
+          item.odometer_at_dispatch ?? item.vehicle?.odometer ?? 1000;
+      }
+      setOdoInputs(initialOdos);
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Không thể tải thông tin lệnh điều chuyển.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadOrder();
+  }, [params.id]);
+
+  const showSuccess = (msg: string) => {
+    setActionSuccess(msg);
+    setTimeout(() => setActionSuccess(null), 4000);
+    loadOrder();
+  };
+
+  const handleApprove = async () => {
+    if (!order) return;
+    setProcessing(true);
+    try {
+      await approveTransferOrder(order.transfer_order_id);
+      showSuccess('Lệnh điều chuyển đã được phê duyệt thành công!');
+    } catch (err: any) {
+      alert(err.message || 'Lỗi phê duyệt lệnh');
+    } finally {
+      setProcessing(false);
+    }
+  };
+
+  const handleDispatch = async () => {
+    if (!order) return;
+    setProcessing(true);
+    try {
+      await dispatchTransferOrder(order.transfer_order_id, {
+        items: (order.items || []).map((item) => ({
+          vehicle_id: item.vehicle_id,
+          odometer_at_dispatch: Number(odoInputs[item.vehicle_id] ?? item.vehicle?.odometer ?? 0),
+        })),
+      });
+      showSuccess('Đã ghi nhận ODO xuất bến! Xe đã chuyển sang trạng thái IN_TRANSIT.');
+    } catch (err: any) {
+      alert(err.message || 'Lỗi xuất bến');
+    } finally {
+      setProcessing(false);
+    }
+  };
+
+  const handleReceive = async () => {
+    if (!order) return;
+    setProcessing(true);
+    try {
+      await receiveTransferOrder(order.transfer_order_id, {
+        items: (order.items || []).map((item) => ({
+          vehicle_id: item.vehicle_id,
+          odometer_at_receipt: Number(
+            odoInputs[item.vehicle_id] ?? item.odometer_at_dispatch ?? item.vehicle?.odometer ?? 0,
+          ),
+          is_damaged: !!damagedMap[item.vehicle_id],
+          condition_note: damagedMap[item.vehicle_id]
+            ? 'Phát sinh trầy xước khi vận chuyển, chuyển bảo dưỡng'
+            : 'Xe nguyên vẹn khi nhập trạm đích',
+        })),
+      });
+      showSuccess('Đã nhập bến thành công! Xe đã cập nhật về trạm đích.');
+    } catch (err: any) {
+      alert(err.message || 'Lỗi nhập bến');
+    } finally {
+      setProcessing(false);
+    }
+  };
+
+  const handleCancel = async () => {
+    if (!order) return;
+    setProcessing(true);
+    try {
+      await cancelTransferOrder(order.transfer_order_id);
+      showSuccess('Đã hủy lệnh điều chuyển.');
+    } catch (err: any) {
+      alert(err.message || 'Lỗi hủy lệnh');
+    } finally {
+      setProcessing(false);
+    }
+  };
+
   return (
-    <div className="max-w-4xl mx-auto space-y-8">
-      <Link href="/transfers" className="text-sm font-semibold text-indigo-600 hover:underline">
+    <div className="max-w-4xl mx-auto space-y-6 font-sans">
+      <Link href="/transfers" className="text-xs font-medium text-link hover:text-link-active inline-flex items-center gap-1">
         &larr; Quay lại danh sách điều chuyển
       </Link>
 
-      <div className="bg-white p-8 rounded-3xl border border-slate-200 shadow-sm space-y-6">
-        <div className="flex justify-between items-start">
-          <div>
-            <span className="text-xs font-mono text-slate-400">Chi tiết lệnh điều chuyển</span>
-            <h1 className="text-2xl font-bold text-slate-900">Mã lệnh: {params.id}</h1>
-          </div>
-          <span className="px-3 py-1 bg-blue-100 text-blue-700 text-xs font-bold rounded-full">
-            ĐANG VẬN CHUYỂN (IN_TRANSIT)
-          </span>
+      {actionSuccess && (
+        <div className="p-3 bg-success-bg border border-success-border text-success text-xs rounded-sm flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4" />
+          <span>{actionSuccess}</span>
         </div>
+      )}
 
-        <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 text-sm space-y-2">
-          <div className="flex justify-between">
-            <span className="text-slate-500">Chi nhánh xuất phát:</span>
-            <strong className="text-slate-800">Chi nhánh Quận 1</strong>
-          </div>
-          <div className="flex justify-between">
-            <span className="text-slate-500">Chi nhánh tiếp nhận:</span>
-            <strong className="text-slate-800">Chi nhánh Thủ Đức</strong>
-          </div>
+      {loading ? (
+        <div className="p-12 text-center text-xs text-subtle bg-canvas border border-hairline rounded-md">
+          <RefreshCw className="w-5 h-5 text-muted animate-spin mx-auto mb-2" />
+          <span>Đang tải chi tiết lệnh điều chuyển...</span>
         </div>
+      ) : errorMsg || !order ? (
+        <div className="p-8 text-center text-xs text-danger bg-danger-bg border border-danger-border rounded-md">
+          {errorMsg || 'Không tìm thấy lệnh điều chuyển.'}
+        </div>
+      ) : (
+        <div className="bg-canvas p-6 sm:p-8 rounded-md border border-hairline shadow-subtle space-y-6">
+          {/* Header */}
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-hairline">
+            <div>
+              <span className="text-xs font-mono text-subtle">Mã điều chuyển:</span>
+              <h1 className="text-xl font-medium text-ink font-mono">
+                #{order.transfer_order_id.slice(0, 8).toUpperCase()}
+              </h1>
+              <p className="text-xs text-subtle mt-0.5">
+                Khởi tạo ngày: {new Date(order.created_at).toLocaleString('vi-VN')}
+              </p>
+            </div>
+            <div>
+              <StatusBadge meta={TRANSFER_STATUS_META[order.status]} fallback={order.status} />
+            </div>
+          </div>
 
-        <div className="space-y-4 pt-4 border-t border-slate-100">
-          <h3 className="font-bold text-slate-800 text-sm">Danh sách xe trong đoàn điều chuyển</h3>
-          <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 text-xs text-slate-600">
-            [Bảng danh sách xe kèm ô nhập số ODO lúc trạm đích nhận bàn giao]
+          {/* Journey Information */}
+          <div className="p-4 bg-surface-soft border border-hairline rounded-sm space-y-3 text-xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <span className="text-muted block text-[11px]">Trạm xuất phát:</span>
+                <span className="font-medium text-ink text-sm">
+                  {order.from_branch?.branch_name || order.from_branch_id.slice(0, 8)}
+                </span>
+              </div>
+              <ArrowRight className="hidden sm:block w-4 h-4 text-subtle" />
+              <div>
+                <span className="text-muted block text-[11px]">Trạm đích tiếp nhận:</span>
+                <span className="font-medium text-ink text-sm">
+                  {order.to_branch?.branch_name || order.to_branch_id.slice(0, 8)}
+                </span>
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-hairline grid grid-cols-1 sm:grid-cols-3 gap-2 text-subtle">
+              <div>Xe tải: <strong>{order.truck_license_plate || 'Chưa gán'}</strong></div>
+              <div>Tài xế: <strong>{order.driver_name || 'Nội bộ'}</strong></div>
+              <div>SĐT: <strong>{order.driver_phone || '--'}</strong></div>
+            </div>
           </div>
+
+          {/* Vehicle Items Table */}
+          <div className="space-y-2">
+            <h3 className="text-xs font-medium text-muted uppercase">
+              Danh sách xe trong lệnh vận chuyển ({order.items?.length || 0} xe)
+            </h3>
+
+            <div className="border border-hairline rounded-sm overflow-hidden">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-surface-soft border-b border-hairline text-muted">
+                  <tr>
+                    <th className="px-3 py-2 text-left whitespace-nowrap">Biển số</th>
+                    <th className="px-3 py-2 text-left whitespace-nowrap">Dòng xe</th>
+                    <th className="px-3 py-2 text-right whitespace-nowrap">ODO xuất bến</th>
+                    <th className="px-3 py-2 text-right whitespace-nowrap">ODO nhập bến</th>
+                    <th className="px-3 py-2 text-center whitespace-nowrap">Trạng thái</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-hairline">
+                  {order.items?.map((item) => (
+                    <tr key={item.transfer_item_id} className="hover:bg-surface-soft/60">
+                      <td className="px-3 py-2.5 text-left whitespace-nowrap">
+                        <span className="inline-block font-mono font-semibold text-ink px-2 py-0.5 rounded-xs bg-surface-soft border border-border-strong">
+                          {item.vehicle?.license_plate || item.vehicle_id.slice(0, 8)}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5 text-left text-body">
+                        {item.vehicle?.model?.model_name || 'Xe máy'}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums text-subtle">
+                        {order.status === 'APPROVED' ? (
+                          <input
+                            type="number"
+                            value={odoInputs[item.vehicle_id] ?? 0}
+                            onChange={(e) =>
+                              setOdoInputs((prev) => ({
+                                ...prev,
+                                [item.vehicle_id]: Number(e.target.value),
+                              }))
+                            }
+                            className="w-24 h-7 px-2 border border-hairline rounded-xs text-right text-ink bg-canvas"
+                          />
+                        ) : item.odometer_at_dispatch ? (
+                          `${Number(item.odometer_at_dispatch).toLocaleString('vi-VN')} km`
+                        ) : (
+                          '--'
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums text-subtle">
+                        {order.status === 'IN_TRANSIT' ? (
+                          <div className="inline-flex items-center gap-2">
+                            <input
+                              type="number"
+                              value={odoInputs[item.vehicle_id] ?? 0}
+                              onChange={(e) =>
+                                setOdoInputs((prev) => ({
+                                  ...prev,
+                                  [item.vehicle_id]: Number(e.target.value),
+                                }))
+                              }
+                              className="w-24 h-7 px-2 border border-hairline rounded-xs text-right text-ink bg-canvas"
+                            />
+                            <label className="inline-flex items-center gap-1 text-[11px] text-danger cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={!!damagedMap[item.vehicle_id]}
+                                onChange={(e) =>
+                                  setDamagedMap((prev) => ({
+                                    ...prev,
+                                    [item.vehicle_id]: e.target.checked,
+                                  }))
+                                }
+                              />
+                              Hư hỏng
+                            </label>
+                          </div>
+                        ) : item.odometer_at_receipt ? (
+                          `${Number(item.odometer_at_receipt).toLocaleString('vi-VN')} km`
+                        ) : (
+                          '--'
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 text-center whitespace-nowrap">
+                        <StatusBadge
+                          meta={TRANSFER_ITEM_STATUS_META[item.status]}
+                          fallback={item.status}
+                        />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Workflow Action Bars */}
+          {order.status === 'PENDING' && (
+            <div className="p-4 bg-surface-soft border border-hairline rounded-sm flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-muted">
+                {canApprove
+                  ? 'Lệnh đang chờ Quản lý chi nhánh hoặc Admin phê duyệt sức chứa bãi xe.'
+                  : 'Lệnh đang chờ Quản lý chi nhánh hoặc Admin phê duyệt (Nhân viên không có quyền duyệt).'}
+              </div>
+              {canApprove && (
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setConfirmAction('CANCEL')}
+                    disabled={processing}
+                    className="h-9 px-3 rounded-md border border-danger-border text-danger hover:bg-danger-bg text-xs font-medium inline-flex items-center gap-1"
+                  >
+                    <XCircle className="w-3.5 h-3.5" />
+                    Hủy lệnh
+                  </button>
+                  <button
+                    onClick={() => setConfirmAction('APPROVE')}
+                    disabled={processing}
+                    className="h-9 px-4 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium disabled:opacity-50 transition-colors"
+                  >
+                    {processing ? 'Đang duyệt...' : 'Phê duyệt lệnh'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {order.status === 'APPROVED' && (
+            <div className="p-4 bg-info-bg/50 border border-info-border rounded-sm flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-info">
+                Nhập ODO xuất bến ở bảng trên và xác nhận cho xe tải rời trạm nguồn.
+              </div>
+              <div className="flex items-center gap-2">
+                {canApprove && (
+                  <button
+                    onClick={() => setConfirmAction('CANCEL')}
+                    disabled={processing}
+                    className="h-9 px-3 rounded-md border border-danger-border text-danger bg-canvas hover:bg-danger-bg text-xs font-medium"
+                  >
+                    Hủy lệnh
+                  </button>
+                )}
+                <button
+                  onClick={() => setConfirmAction('DISPATCH')}
+                  disabled={processing}
+                  className="h-9 px-4 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium inline-flex items-center gap-1.5"
+                >
+                  <Truck className="w-3.5 h-3.5" />
+                  <span>{processing ? 'Đang xử lý...' : 'Xác nhận Xuất bến'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {order.status === 'IN_TRANSIT' && (
+            <div className="p-4 bg-success-bg/50 border border-success-border rounded-sm flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-success">
+                Khi xe đến trạm đích, kiểm tra ODO nhập bến và xác nhận hoàn tất điều chuyển.
+              </div>
+              <button
+                onClick={() => setConfirmAction('RECEIVE')}
+                disabled={processing}
+                className="h-9 px-4 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium inline-flex items-center gap-1.5"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>{processing ? 'Đang xử lý...' : 'Xác nhận Nhập bến & Hoàn tất'}</span>
+              </button>
+            </div>
+          )}
         </div>
-      </div>
+      )}
+
+      <ConfirmModal
+        open={!!confirmAction}
+        variant={confirmAction === 'CANCEL' ? 'danger' : 'primary'}
+        loading={processing}
+        title={
+          confirmAction === 'APPROVE'
+            ? 'Phê duyệt lệnh điều chuyển?'
+            : confirmAction === 'DISPATCH'
+              ? 'Xác nhận xe tải xuất bến?'
+              : confirmAction === 'RECEIVE'
+                ? 'Xác nhận nhập bến tại trạm đích?'
+                : 'Hủy lệnh điều chuyển này?'
+        }
+        description={
+          confirmAction === 'APPROVE'
+            ? 'Lệnh sẽ chuyển sang trạng thái Đã duyệt để nhân viên trạm nguồn tiến hành bốc xe lên xe tải.'
+            : confirmAction === 'DISPATCH'
+              ? 'Trạng thái các xe trong lệnh sẽ chuyển sang Đang chuyển trạm cùng chỉ số ODO xuất bến vừa nhập.'
+              : confirmAction === 'RECEIVE'
+                ? 'Các xe nguyên vẹn sẽ cập nhật vị trí sang trạm đích ở trạng thái Sẵn sàng; xe đánh dấu hư hỏng sẽ chuyển Bảo dưỡng.'
+                : 'Lệnh điều chuyển sẽ bị hủy và giải phóng toàn bộ xe đang giữ trong lệnh.'
+        }
+        confirmLabel={confirmAction === 'CANCEL' ? 'Hủy lệnh' : 'Xác nhận'}
+        onCancel={() => setConfirmAction(null)}
+        onConfirm={async () => {
+          const act = confirmAction;
+          setConfirmAction(null);
+          if (act === 'APPROVE') await handleApprove();
+          else if (act === 'DISPATCH') await handleDispatch();
+          else if (act === 'RECEIVE') await handleReceive();
+          else if (act === 'CANCEL') await handleCancel();
+        }}
+      />
     </div>
   );
 }

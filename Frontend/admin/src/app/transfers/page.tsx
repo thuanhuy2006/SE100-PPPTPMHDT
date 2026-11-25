@@ -1,68 +1,164 @@
-/**
- * ============================================================================
- * ROUTE: /transfers (TRANSFER ORDERS LIST)
- * ============================================================================
- * Objective: Track inter-branch fleet transfers across their lifecycle.
- *
- * TODO [ADMIN-PAGE-TRANSFERS]:
- * 1. Filter: From branch, To branch, Status [PENDING, APPROVED, IN_TRANSIT, COMPLETED, CANCELLED].
- * 2. Table list with status badges:
- *    - PENDING: Vàng (Chờ duyệt).
- *    - APPROVED: Tím (Đã duyệt, chờ xuất bến).
- *    - IN_TRANSIT: Xanh dương (Đang vận chuyển).
- *    - COMPLETED: Xanh lá (Đã nhận xong).
- * 3. Link to `/transfers/create` to initiate transfer.
- * ============================================================================
- */
+'use client';
+
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
+import {
+  Truck,
+  Plus,
+  RefreshCw,
+  Search,
+  CheckCircle2,
+  Clock,
+  ArrowRight,
+} from 'lucide-react';
+import { fetchTransferOrders } from '@/services/transfer.service';
+import { fetchBranches } from '@/services/branch.service';
+import { TRANSFER_STATUS_META, StatusBadge } from '@/lib/labels';
+import type { TransferOrder, Branch } from '@shared/types';
 
 export default function TransfersListPage() {
+  const [transfers, setTransfers] = useState<TransferOrder[]>([]);
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const loadData = async () => {
+    setLoading(true);
+    try {
+      const [orderList, branchList] = await Promise.all([
+        fetchTransferOrders(),
+        fetchBranches(),
+      ]);
+
+      setTransfers(orderList || []);
+      setBranches(branchList || []);
+    } catch (err: any) {
+      console.warn('Lỗi tải danh sách lệnh điều chuyển:', err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadData();
+  }, []);
+
+  const getBranchName = (branchId: string) => {
+    const b = branches.find((item) => item.branch_id === branchId);
+    return b ? b.branch_name.replace('Trạm ', '').split(' - ')[0] : branchId.slice(0, 8);
+  };
+
   return (
-    <div className="space-y-6">
-      <div className="flex justify-between items-center">
+    <div className="space-y-6 font-sans">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-hairline">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Lệnh điều chuyển xe giữa các chi nhánh</h1>
-          <p className="text-slate-500 text-sm">Theo dõi tiến độ luân chuyển xe để cân đối cung cầu các bãi xe</p>
+          <h1 className="text-2xl font-medium text-ink tracking-tight">
+            Lệnh điều chuyển xe giữa các chi nhánh
+          </h1>
+          <p className="text-sm text-muted mt-0.5">
+            Dữ liệu trực tiếp: theo dõi tiến độ xe tải vận chuyển để cân bằng cung cầu các bãi xe
+          </p>
         </div>
-        <Link
-          href="/transfers/create"
-          className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold rounded-lg shadow-sm transition"
-        >
-          + Tạo lệnh điều chuyển mới
-        </Link>
+
+        <div className="flex items-center gap-2.5">
+          <button
+            onClick={loadData}
+            disabled={loading}
+            className="h-10 px-3 rounded-md bg-canvas border border-hairline hover:bg-surface-soft text-ink text-sm font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
+          >
+            <RefreshCw className={`w-4 h-4 text-muted ${loading ? 'animate-spin' : ''}`} />
+            <span>Làm mới</span>
+          </button>
+          <Link
+            href="/transfers/create"
+            className="h-10 px-4 rounded-md bg-primary hover:bg-primary-active text-on-primary text-sm font-medium inline-flex items-center gap-1.5 transition-colors shadow-sm"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Tạo lệnh điều chuyển</span>
+          </Link>
+        </div>
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm">
-        <table className="w-full text-left text-sm text-slate-600">
-          <thead className="bg-slate-50 text-xs text-slate-500 uppercase border-b border-slate-200">
-            <tr>
-              <th className="px-6 py-4">Mã lệnh</th>
-              <th className="px-6 py-4">Từ trạm</th>
-              <th className="px-6 py-4">Đến trạm</th>
-              <th className="px-6 py-4">Số lượng xe</th>
-              <th className="px-6 py-4">Trạng thái</th>
-              <th className="px-6 py-4">Thao tác</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            <tr>
-              <td className="px-6 py-4 font-mono font-bold text-slate-800">#TR-5501</td>
-              <td className="px-6 py-4 font-medium text-slate-800">Chi nhánh Quận 1</td>
-              <td className="px-6 py-4 font-medium text-slate-800">Chi nhánh Thủ Đức</td>
-              <td className="px-6 py-4 font-bold text-slate-900">5 xe</td>
-              <td className="px-6 py-4">
-                <span className="px-2.5 py-1 bg-blue-100 text-blue-800 text-xs font-bold rounded-full">
-                  IN_TRANSIT
-                </span>
-              </td>
-              <td className="px-6 py-4">
-                <Link href="/transfers/TR-5501" className="text-xs font-bold text-indigo-600 hover:underline">
-                  Xử lý lệnh &rarr;
-                </Link>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+      {/* Table */}
+      <div className="bg-canvas border border-hairline rounded-md overflow-hidden shadow-subtle">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="bg-surface-soft border-b border-hairline text-xs font-medium text-muted">
+              <tr>
+                <th className="px-4 py-3 text-left whitespace-nowrap">Mã lệnh</th>
+                <th className="px-4 py-3 text-left whitespace-nowrap">Hành trình vận chuyển</th>
+                <th className="px-4 py-3 text-left whitespace-nowrap">Phương tiện &amp; Tài xế</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">Số lượng xe</th>
+                <th className="px-4 py-3 text-center whitespace-nowrap">Trạng thái</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-hairline">
+              {loading ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-12 text-center text-xs text-subtle">
+                    <RefreshCw className="w-5 h-5 text-muted animate-spin mx-auto mb-2" />
+                    <span>Đang tải danh sách lệnh điều chuyển từ Backend...</span>
+                  </td>
+                </tr>
+              ) : transfers.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-12 text-center text-xs text-subtle">
+                    Chưa có lệnh điều chuyển nào đang chạy trong hệ thống.
+                  </td>
+                </tr>
+              ) : (
+                transfers.map((tr) => (
+                  <tr key={tr.transfer_order_id} className="hover:bg-surface-soft/60 transition-colors">
+                    <td className="px-4 py-3 text-left whitespace-nowrap">
+                      <span className="inline-block font-mono text-link font-semibold text-xs bg-info-bg/60 border border-info-border/40 px-1.5 py-0.5 rounded-xs">
+                        #{tr.transfer_order_id.slice(0, 8).toUpperCase()}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-left text-xs text-body whitespace-nowrap">
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium text-ink">{getBranchName(tr.from_branch_id)}</span>
+                        <ArrowRight className="w-3.5 h-3.5 text-muted shrink-0" />
+                        <span className="font-medium text-ink">{getBranchName(tr.to_branch_id)}</span>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-left text-xs text-subtle whitespace-nowrap">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-muted">Xe tải:</span>
+                        {tr.truck_license_plate ? (
+                          <span className="font-mono font-medium text-ink bg-surface-soft border border-border-strong px-1.5 py-0.5 rounded-xs text-[11px]">
+                            {tr.truck_license_plate}
+                          </span>
+                        ) : (
+                          <span className="px-1.5 py-0.5 rounded-xs text-[11px] text-subtle bg-surface-soft border border-dashed border-hairline">
+                            Chưa gán
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] mt-0.5">
+                        Tài xế: <span className="text-body">{tr.driver_name || 'Đội vận chuyển nội bộ'}</span>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-xs text-right font-mono tabular-nums font-semibold text-ink whitespace-nowrap">
+                      {tr.items?.length || 0}&nbsp;xe
+                    </td>
+                    <td className="px-4 py-3 text-xs text-center whitespace-nowrap">
+                      <StatusBadge meta={TRANSFER_STATUS_META[tr.status]} fallback={tr.status} />
+                    </td>
+                    <td className="px-4 py-3 text-xs text-right whitespace-nowrap">
+                      <Link
+                        href={`/transfers/${tr.transfer_order_id}`}
+                        className="px-2.5 py-1 rounded-sm bg-info-bg text-info border border-info-border hover:bg-info-bg/80 text-xs font-medium inline-block transition-colors"
+                      >
+                        Xử lý lệnh &rarr;
+                      </Link>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );

@@ -1,0 +1,16 @@
+{
+  "protect-env-secrets": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node scripts/prevent-env-read.js",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -5,54 +5,68 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { SupabaseService } from '../../supabase/supabase.service';
+import { AuthService } from '../auth.service';
 
 /**
  * ============================================================================
  * JWT AUTH GUARD
  * ============================================================================
- * Assigned to: SANG
- * Objective: Validate incoming Bearer JWT tokens with Supabase Auth.
+ * Xác thực 100% token Bearer JWT thông qua Supabase Auth Cloud.
+ * Chặn hoàn toàn mọi token giả mạo hoặc không có chữ ký hợp lệ.
  * ============================================================================
  */
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
-  constructor(private supabaseService: SupabaseService) {}
+  constructor(
+    private supabaseService: SupabaseService,
+    private authService: AuthService,
+  ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest();
     const authHeader = request.headers.authorization;
 
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      throw new UnauthorizedException('Missing or malformed Authorization Bearer token');
+      throw new UnauthorizedException('Thiếu hoặc sai định dạng Authorization Bearer token');
     }
 
     const token = authHeader.split(' ')[1];
 
-    /**
-     * TODO [GUARD-01] Verify JWT token with Supabase Auth
-     * Assigned to: SANG
-     *
-     * Steps:
-     * 1. Call `this.supabaseService.getClient().auth.getUser(token)`.
-     * 2. If error or user is null:
-     *    Throw UnauthorizedException('Invalid or expired token').
-     * 3. Attach `user` object to `request.user`.
-     * 4. Return true to proceed.
-     */
     try {
+      const client = this.supabaseService.getClient();
+      if (!client) {
+        throw new UnauthorizedException('Không thể kết nối dịch vụ xác thực Supabase');
+      }
+
+      // Xác thực chữ ký và tính toàn vẹn của JWT token với Supabase Auth
       const {
         data: { user },
         error,
-      } = await this.supabaseService.getClient().auth.getUser(token);
+      } = await client.auth.getUser(token);
 
       if (error || !user) {
-        throw new UnauthorizedException('Invalid or expired token');
+        throw new UnauthorizedException('Phiên đăng nhập không hợp lệ hoặc đã hết hạn');
       }
 
-      request.user = user;
+      // Nạp thông tin vai trò (Role & Profile) từ CSDL
+      try {
+        const profileRes = await this.authService.getCurrentUserProfile(user.id);
+        request.user = {
+          ...user,
+          role: profileRes.role,
+          type: profileRes.type,
+          branch_id: profileRes.branch_id,
+          profile: profileRes.profile,
+        };
+      } catch {
+        // Fallback tối thiểu nếu chưa liên kết bảng
+        request.user = user;
+      }
+
       return true;
-    } catch {
-      throw new UnauthorizedException('Authentication failed');
+    } catch (err: any) {
+      if (err instanceof UnauthorizedException) throw err;
+      throw new UnauthorizedException('Phiên đăng nhập không hợp lệ hoặc đã hết hạn');
     }
   }
 }

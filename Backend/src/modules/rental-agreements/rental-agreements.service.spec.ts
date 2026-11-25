@@ -1,0 +1,499 @@
+import * as assert from 'node:assert/strict';
+import { BadRequestException, ConflictException, NotImplementedException } from '@nestjs/common';
+import { RentalAgreementsService } from './rental-agreements.service';
+
+function createMockSupabase(initialState?: Partial<Record<string, any[]>>) {
+  const db: Record<string, any[]> = {
+    branches: [
+      { branch_id: 'bA', branch_name: 'Trạm Đà Lạt Trung Tâm', address: '1 Lê Thị Hồng Gấm', max_capacity: 50, target_capacity_rate: 85, status: 'ACTIVE' },
+      { branch_id: 'bB', branch_name: 'Trạm Bến Xe Liên Tỉnh', address: '1 Tô Hiến Thành', max_capacity: 50, target_capacity_rate: 85, status: 'ACTIVE' },
+    ],
+    vehicle_models: [
+      { model_id: 'm-vision', model_name: 'Honda Vision', brand: 'Honda', vehicle_type: 'SCOOTER', displacement: 110, daily_rent_price: 150000, status: 'ACTIVE' },
+      { model_id: 'm-airblade', model_name: 'Honda Air Blade', brand: 'Honda', vehicle_type: 'SCOOTER', displacement: 125, daily_rent_price: 200000, status: 'ACTIVE' },
+      { model_id: 'm-exciter', model_name: 'Yamaha Exciter 155', brand: 'Yamaha', vehicle_type: 'MANUAL_CLUTCH', displacement: 155, daily_rent_price: 250000, status: 'ACTIVE' },
+    ],
+    vehicles: [
+      { vehicle_id: 'v-vis-1', model_id: 'm-vision', current_branch_id: 'bA', license_plate: '49-B1 111.11', odometer: 1200, last_maintenance_odo: 0, maintenance_interval_km: 5000, insurance_expiry_date: '2027-12-31', status: 'AVAILABLE' },
+      { vehicle_id: 'v-ab-1', model_id: 'm-airblade', current_branch_id: 'bA', license_plate: '49-B1 222.22', odometer: 2000, last_maintenance_odo: 0, maintenance_interval_km: 5000, insurance_expiry_date: '2027-12-31', status: 'AVAILABLE' },
+      { vehicle_id: 'v-vis-bB', model_id: 'm-vision', current_branch_id: 'bB', license_plate: '49-B1 333.33', odometer: 800, last_maintenance_odo: 0, maintenance_interval_km: 5000, insurance_expiry_date: '2027-12-31', status: 'AVAILABLE' },
+    ],
+    customers: [
+      { customer_id: 'cust-1', full_name: 'Nguyễn Văn Thuận', phone: '0909123456', id_type: 'CCCD', id_number: '079200001234', date_of_birth: '2000-05-10', license_number: '79001122', license_class: 'A1', license_issue_date: '2025-02-01', license_expiry_date: '2035-01-01', is_restricted: false },
+    ],
+    promotions: [
+      { promotion_id: 'promo-10', code: 'FESTIVAL10', discount_type: 'PERCENTAGE', discount_value: 10, min_rental_amount: 100000, min_rental_days: 1, used_count: 0, usage_limit: 100, start_date: '2020-01-01', end_date: '2030-12-31', status: 'ACTIVE' },
+    ],
+    rental_agreements: [],
+    rental_agreement_items: [],
+    transfer_orders: [],
+    transfer_order_items: [],
+    receivable_debts: [],
+    payment_transactions: [],
+    ...(initialState || {}),
+  };
+
+  let idSeq = 1;
+
+  function buildQuery(table: string) {
+    let op: 'SELECT' | 'INSERT' | 'UPDATE' | 'DELETE' = 'SELECT';
+    let filters: ((row: any) => boolean)[] = [];
+    let payload: any = null;
+    let isSingle = false;
+
+    const builder: any = {
+      select() {
+        return builder;
+      },
+      insert(data: any) {
+        op = 'INSERT';
+        payload = data;
+        return builder;
+      },
+      update(data: any) {
+        op = 'UPDATE';
+        payload = data;
+        return builder;
+      },
+      delete() {
+        op = 'DELETE';
+        return builder;
+      },
+      eq(col: string, val: any) {
+        filters.push((r) => r[col] === val);
+        return builder;
+      },
+      neq(col: string, val: any) {
+        filters.push((r) => r[col] !== val);
+        return builder;
+      },
+      in(col: string, vals: any[]) {
+        filters.push((r) => vals.includes(r[col]));
+        return builder;
+      },
+      lt(col: string, val: any) {
+        filters.push((r) => r[col] < val);
+        return builder;
+      },
+      gt(col: string, val: any) {
+        filters.push((r) => r[col] > val);
+        return builder;
+      },
+      lte(col: string, val: any) {
+        filters.push((r) => r[col] <= val);
+        return builder;
+      },
+      gte(col: string, val: any) {
+        filters.push((r) => r[col] >= val);
+        return builder;
+      },
+      order() {
+        return builder;
+      },
+      single() {
+        isSingle = true;
+        return builder;
+      },
+      maybeSingle() {
+        isSingle = true;
+        return builder;
+      },
+      then(resolve: any, reject: any) {
+        try {
+          const rows = db[table] || [];
+          const match = (r: any) => filters.every((f) => f(r));
+
+          if (op === 'INSERT') {
+            const items = Array.isArray(payload) ? payload : [payload];
+            const inserted = items.map((item) => {
+              const pkMap: Record<string, string> = {
+                rental_agreements: 'agreement_id',
+                rental_agreement_items: 'item_id',
+                payment_transactions: 'transaction_id',
+                receivable_debts: 'debt_id',
+              };
+              const pk = pkMap[table] || 'id';
+              const record = {
+                [pk]: item[pk] || `${table}-${idSeq++}`,
+                created_at: new Date().toISOString(),
+                ...item,
+              };
+              db[table].push(record);
+              return record;
+            });
+            const data = isSingle ? inserted[0] : inserted;
+            return Promise.resolve({ data, error: null }).then(resolve, reject);
+          }
+
+          if (op === 'UPDATE') {
+            const updated: any[] = [];
+            for (let i = 0; i < rows.length; i++) {
+              if (match(rows[i])) {
+                rows[i] = { ...rows[i], ...payload };
+                updated.push(rows[i]);
+              }
+            }
+            const data = isSingle ? updated[0] || null : updated;
+            return Promise.resolve({ data, error: null }).then(resolve, reject);
+          }
+
+          if (op === 'DELETE') {
+            db[table] = rows.filter((r) => !match(r));
+            return Promise.resolve({ data: null, error: null }).then(resolve, reject);
+          }
+
+          const matched = rows.filter(match).map((r) => {
+            if (table === 'rental_agreements') {
+              return {
+                ...r,
+                items: db.rental_agreement_items.filter((it) => it.agreement_id === r.agreement_id),
+                customer: db.customers.find((c) => c.customer_id === r.customer_id),
+              };
+            }
+            if (table === 'rental_agreement_items') {
+              return {
+                ...r,
+                agreement: db.rental_agreements.find((a) => a.agreement_id === r.agreement_id),
+              };
+            }
+            return { ...r };
+          });
+
+          if (isSingle) {
+            return Promise.resolve({
+              data: matched[0] || null,
+              error: matched[0] ? null : { message: 'Not found' },
+            }).then(resolve, reject);
+          }
+          return Promise.resolve({ data: matched, error: null }).then(resolve, reject);
+        } catch (err) {
+          return Promise.reject(err).then(resolve, reject);
+        }
+      },
+    };
+    return builder;
+  }
+
+  return {
+    db,
+    supabaseService: {
+      getClient: () => ({
+        from: (table: string) => buildQuery(table),
+      }),
+    },
+    promotionsService: {
+      validateAndCalculate: async () => {
+        throw new NotImplementedException();
+      },
+      incrementUsage: async () => {
+        throw new NotImplementedException();
+      },
+    },
+    customersService: {
+      checkEligibility: async () => {
+        throw new NotImplementedException();
+      },
+    },
+  };
+}
+
+describe('RentalAgreementsService', () => {
+  it('returns alternative models and alternative branches when requested quantity exceeds available slots', async () => {
+    const mock = createMockSupabase();
+    const service = new RentalAgreementsService(
+      mock.supabaseService as any,
+      mock.promotionsService as any,
+      mock.customersService as any,
+    );
+
+    // Branch bA only has 1 Honda Vision, request 2 -> available: false, suggests Air Blade at bA and Vision at bB
+    const res = await service.checkModelAvailability(
+      'bA',
+      'm-vision',
+      '2026-11-10T08:00:00Z',
+      '2026-11-12T18:00:00Z',
+      1,
+    );
+    assert.equal(res.available, true);
+    assert.equal(res.remainingSlots, 1);
+
+    const resShortage = await service.checkModelAvailability(
+      'bA',
+      'm-vision',
+      '2026-11-10T08:00:00Z',
+      '2026-11-12T18:00:00Z',
+      2,
+    );
+    assert.equal(resShortage.available, false);
+    assert.ok(resShortage.alternatives);
+    assert.ok(
+      resShortage.alternatives.alternativeModels.some((m: any) => m.model_id === 'm-airblade'),
+    );
+  });
+
+  it('creates ONLINE booking with 15m lock + 30% deposit + best holiday promo, and WALK_IN immediate checkout without 15m lock', async () => {
+    const mock = createMockSupabase();
+    const service = new RentalAgreementsService(
+      mock.supabaseService as any,
+      mock.promotionsService as any,
+      mock.customersService as any,
+    );
+
+    // 1. Online booking (2 days * 150,000 = 300,000; auto 10% FESTIVAL10 = 30,000 discount -> net 270,000; deposit 30% = 81,000)
+    const onlineBooking = await service.createBooking({
+      customer_id: 'cust-1',
+      pickup_branch_id: 'bA',
+      return_branch_id: 'bA',
+      expected_pickup_at: '2026-11-10T08:00:00Z',
+      expected_return_at: '2026-11-12T08:00:00Z',
+      items: [{ model_id: 'm-vision' }],
+    });
+    assert.equal(onlineBooking.total_rental_amount, 300000);
+    assert.equal(onlineBooking.discount_amount, 30000);
+    assert.equal(onlineBooking.deposit_amount, 81000);
+    assert.equal(onlineBooking.remaining_amount, 189000);
+    assert.ok(onlineBooking.booking_expires_at);
+
+    // 2. Walk-in immediate checkout at bA for Air Blade
+    const walkIn = await service.createBooking({
+      customer_id: 'cust-1',
+      pickup_branch_id: 'bA',
+      return_branch_id: 'bA',
+      expected_pickup_at: '2026-11-10T08:00:00Z',
+      expected_return_at: '2026-11-11T08:00:00Z',
+      rental_channel: 'WALK_IN',
+      immediate_checkout: true,
+      items: [{ model_id: 'm-airblade', vehicle_id: 'v-ab-1' }],
+    });
+    assert.equal(walkIn.deposit_amount, 0);
+    assert.equal(walkIn.booking_expires_at, null);
+    assert.equal(walkIn.status, 'CONFIRMED');
+  });
+
+  it('rejects post-2025 A1 license customer from booking 155cc Exciter', async () => {
+    const mock = createMockSupabase();
+    const service = new RentalAgreementsService(
+      mock.supabaseService as any,
+      mock.promotionsService as any,
+      mock.customersService as any,
+    );
+
+    await assert.rejects(
+      () =>
+        service.createBooking({
+          customer_id: 'cust-1',
+          pickup_branch_id: 'bA',
+          return_branch_id: 'bA',
+          expected_pickup_at: '2026-11-10T08:00:00Z',
+          expected_return_at: '2026-11-12T08:00:00Z',
+          items: [{ model_id: 'm-exciter' }],
+        }),
+      BadRequestException,
+    );
+  });
+
+  it('modifies booking excluding self from demand and retains paid deposit when rental price decreases', async () => {
+    const mock = createMockSupabase();
+    const service = new RentalAgreementsService(
+      mock.supabaseService as any,
+      mock.promotionsService as any,
+      mock.customersService as any,
+    );
+
+    const created = await service.createBooking({
+      customer_id: 'cust-1',
+      pickup_branch_id: 'bA',
+      return_branch_id: 'bA',
+      expected_pickup_at: '2026-11-10T08:00:00Z',
+      expected_return_at: '2026-11-14T08:00:00Z', // 4 days * 150k = 600k -> -10% = 540k -> deposit = 162k
+      items: [{ model_id: 'm-vision' }],
+    });
+    await service.confirmDeposit(created.agreement_id);
+
+    // Modify from 4 days down to 2 days on the ONLY Vision at bA (must not self-conflict, and must keep 162k deposit!)
+    const modified = await service.modifyBooking(created.agreement_id, {
+      expected_pickup_at: '2026-11-10T08:00:00Z',
+      expected_return_at: '2026-11-12T08:00:00Z',
+    });
+    assert.equal(modified.deposit_amount, 162000);
+    assert.equal(modified.additional_deposit_required, 0);
+    assert.equal(modified.remaining_amount, 270000 - 162000);
+  });
+
+  it('extends active rental checking insurance and maintenance ODO and warns on upcoming slot shortage', async () => {
+    const mock = createMockSupabase({
+      rental_agreements: [
+        {
+          agreement_id: 'ag-active',
+          customer_id: 'cust-1',
+          pickup_branch_id: 'bA',
+          return_branch_id: 'bA',
+          expected_pickup_at: '2026-11-01T08:00:00Z',
+          expected_return_at: '2026-11-03T18:00:00Z',
+          total_rental_amount: 300000,
+          discount_amount: 0,
+          deposit_amount: 90000,
+          remaining_amount: 0,
+          payment_status: 'FULLY_PAID',
+          status: 'CHECKED_OUT',
+          buffer_days: 1,
+        },
+        {
+          agreement_id: 'ag-upcoming',
+          customer_id: 'cust-1',
+          pickup_branch_id: 'bA',
+          return_branch_id: 'bA',
+          expected_pickup_at: '2026-11-05T08:00:00Z',
+          expected_return_at: '2026-11-06T18:00:00Z',
+          total_rental_amount: 150000,
+          discount_amount: 0,
+          deposit_amount: 45000,
+          remaining_amount: 105000,
+          payment_status: 'DEPOSITED',
+          status: 'CONFIRMED',
+          buffer_days: 1,
+        },
+      ],
+      rental_agreement_items: [
+        {
+          item_id: 'item-active',
+          agreement_id: 'ag-active',
+          model_id: 'm-vision',
+          vehicle_id: 'v-vis-1',
+          daily_price: 150000,
+          rental_days: 2,
+          discount_amount: 0,
+          status: 'CHECKED_OUT',
+          penalty_amount: 0,
+        },
+        {
+          item_id: 'item-upcoming',
+          agreement_id: 'ag-upcoming',
+          model_id: 'm-vision',
+          vehicle_id: null,
+          daily_price: 150000,
+          rental_days: 1,
+          discount_amount: 0,
+          status: 'RESERVED',
+          penalty_amount: 0,
+        },
+      ],
+    });
+    const service = new RentalAgreementsService(
+      mock.supabaseService as any,
+      mock.promotionsService as any,
+      mock.customersService as any,
+    );
+
+    // Extending to Nov 5 causes a buffer conflict with ag-upcoming -> allowed with shortageWarning: true
+    const ext = await service.extendRental('ag-active', {
+      new_expected_return_at: '2026-11-05T18:00:00Z',
+    });
+    assert.equal(ext.additional_rental_amount, 300000);
+    assert.equal(ext.shortageWarning, true);
+
+    // If vehicle is at maintenance ODO threshold (5000km), extending is blocked
+    mock.db.vehicles[0].odometer = 5000;
+    await assert.rejects(
+      () =>
+        service.extendRental('ag-active', {
+          new_expected_return_at: '2026-11-06T18:00:00Z',
+        }),
+      ConflictException,
+    );
+  });
+
+  it('cancels booking with 100% deposit refund for CUSTOMER_CANCELLED and 0 refund for NO_SHOW', async () => {
+    const mock = createMockSupabase();
+    const service = new RentalAgreementsService(
+      mock.supabaseService as any,
+      mock.promotionsService as any,
+      mock.customersService as any,
+    );
+
+    const b1 = await service.createBooking({
+      customer_id: 'cust-1',
+      pickup_branch_id: 'bA',
+      return_branch_id: 'bA',
+      expected_pickup_at: '2026-11-10T08:00:00Z',
+      expected_return_at: '2026-11-12T08:00:00Z',
+      items: [{ model_id: 'm-vision' }],
+    });
+    await service.confirmDeposit(b1.agreement_id);
+    const cancel1 = await service.cancelBooking(
+      b1.agreement_id,
+      'Đổi lịch trình',
+      'CUSTOMER_CANCELLED',
+    );
+    assert.equal(cancel1.refund_amount, b1.deposit_amount);
+
+    const b2 = await service.createBooking({
+      customer_id: 'cust-1',
+      pickup_branch_id: 'bA',
+      return_branch_id: 'bA',
+      expected_pickup_at: '2026-11-15T08:00:00Z',
+      expected_return_at: '2026-11-17T08:00:00Z',
+      items: [{ model_id: 'm-vision' }],
+    });
+    await service.confirmDeposit(b2.agreement_id);
+    const cancel2 = await service.cancelBooking(b2.agreement_id, 'Khách không đến', 'NO_SHOW');
+    assert.equal(cancel2.refund_amount, 0);
+  });
+
+  it('swaps vehicle to higher-tier model without increasing customer daily_price and evaluates >24h overdue as LOST incident', async () => {
+    const mock = createMockSupabase({
+      rental_agreements: [
+        {
+          agreement_id: 'ag-swap',
+          customer_id: 'cust-1',
+          pickup_branch_id: 'bA',
+          return_branch_id: 'bA',
+          expected_pickup_at: '2026-11-01T08:00:00Z',
+          expected_return_at: '2026-11-02T18:00:00Z',
+          total_rental_amount: 150000,
+          discount_amount: 0,
+          deposit_amount: 45000,
+          remaining_amount: 0,
+          payment_status: 'FULLY_PAID',
+          status: 'CHECKED_OUT',
+        },
+      ],
+      rental_agreement_items: [
+        {
+          item_id: 'item-swap',
+          agreement_id: 'ag-swap',
+          model_id: 'm-vision',
+          vehicle_id: 'v-vis-1',
+          daily_price: 150000,
+          rental_days: 1,
+          discount_amount: 0,
+          status: 'CHECKED_OUT',
+          penalty_amount: 0,
+        },
+      ],
+    });
+    const service = new RentalAgreementsService(
+      mock.supabaseService as any,
+      mock.promotionsService as any,
+      mock.customersService as any,
+    );
+
+    // Swap Vision (150k) -> Air Blade (200k) due to breakdown: daily_price stays 150k, old vehicle -> MAINTENANCE
+    const swapRes = await service.swapVehicle('ag-swap', {
+      item_id: 'item-swap',
+      new_vehicle_id: 'v-ab-1',
+      mark_old_vehicle_maintenance: true,
+    });
+    assert.equal(swapRes.daily_price, 150000);
+    assert.equal(mock.db.vehicles.find((v) => v.vehicle_id === 'v-vis-1')?.status, 'MAINTENANCE');
+    assert.equal(mock.db.vehicles.find((v) => v.vehicle_id === 'v-ab-1')?.status, 'RENTED');
+
+    // Evaluate overdue at 2026-11-05 (>24h past 2026-11-02 20:00 + 2h grace) -> INCIDENT_PROCESSING & vehicle LOST
+    const evalRes = await service.evaluateOverdueAndIncidents({
+      nowIso: '2026-11-05T12:00:00Z',
+    });
+    assert.equal(evalRes.incidentAgreements.length, 1);
+    assert.equal(mock.db.rental_agreements[0].status, 'INCIDENT_PROCESSING');
+    assert.equal(mock.db.vehicles.find((v) => v.vehicle_id === 'v-ab-1')?.status, 'LOST');
+  });
+});

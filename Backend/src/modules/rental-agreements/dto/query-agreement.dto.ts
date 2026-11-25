@@ -1,5 +1,6 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsOptional, IsUUID, IsIn, IsDateString } from 'class-validator';
+import { IsOptional, IsUUID, IsIn } from 'class-validator';
+import { AgreementStatus, PaymentStatus } from '@shared/types';
 
 export class QueryAgreementDto {
   @ApiPropertyOptional({ description: 'Lọc theo khách hàng' })
@@ -18,12 +19,12 @@ export class QueryAgreementDto {
   returnBranchId?: string;
 
   @ApiPropertyOptional({
-    enum: ['PENDING_DEPOSIT', 'CONFIRMED', 'CHECKED_OUT', 'COMPLETED', 'CANCELLED'],
+    enum: ['PENDING_DEPOSIT', 'CONFIRMED', 'CHECKED_OUT', 'INCIDENT_PROCESSING', 'COMPLETED', 'CANCELLED'],
     description: 'Trạng thái hợp đồng',
   })
   @IsOptional()
-  @IsIn(['PENDING_DEPOSIT', 'CONFIRMED', 'CHECKED_OUT', 'COMPLETED', 'CANCELLED'])
-  status?: string;
+  @IsIn(['PENDING_DEPOSIT', 'CONFIRMED', 'CHECKED_OUT', 'INCIDENT_PROCESSING', 'COMPLETED', 'CANCELLED'])
+  status?: AgreementStatus;
 
   @ApiPropertyOptional({
     enum: ['UNPAID', 'DEPOSITED', 'FULLY_PAID'],
@@ -31,5 +32,5 @@ export class QueryAgreementDto {
   })
   @IsOptional()
   @IsIn(['UNPAID', 'DEPOSITED', 'FULLY_PAID'])
-  paymentStatus?: string;
+  paymentStatus?: PaymentStatus;
 }

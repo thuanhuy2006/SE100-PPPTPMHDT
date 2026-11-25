@@ -1,7 +1,8 @@
-import { Injectable, NotImplementedException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { CreateDebtDto } from './dto/create-debt.dto';
 import { UpdateDebtDto } from './dto/update-debt.dto';
+import { ReceivableDebt } from '@shared/types';
 
 /**
  * ============================================================================
@@ -19,16 +20,42 @@ export class DebtsService {
    * TODO [DEBT-01] Query Debts with Filters
    * Assigned to: TRẠNG
    */
-  async findAll(filters?: { customerId?: string; status?: string }): Promise<any[]> {
-    throw new NotImplementedException('TODO [DEBT-01]: Implement findAll debts');
+  async findAll(filters?: { customerId?: string; status?: string }): Promise<ReceivableDebt[]> {
+    let query = this.supabaseService.getClient().from('receivable_debts').select('*');
+
+    if (filters?.customerId) {
+      query = query.eq('customer_id', filters.customerId);
+    }
+    if (filters?.status) {
+      query = query.eq('status', filters.status);
+    }
+
+    const { data, error } = await query.order('created_at', { ascending: false });
+
+    if (error) {
+      throw new BadRequestException(`Failed to retrieve debts: ${error.message}`);
+    }
+
+    return (data || []) as ReceivableDebt[];
   }
 
   /**
    * TODO [DEBT-02] Get Debt Detail
    * Assigned to: TRẠNG
    */
-  async findOne(debtId: string): Promise<any> {
-    throw new NotImplementedException('TODO [DEBT-02]: Implement findOne debt');
+  async findOne(debtId: string): Promise<ReceivableDebt> {
+    const { data, error } = await this.supabaseService
+      .getClient()
+      .from('receivable_debts')
+      .select('*')
+      .eq('debt_id', debtId)
+      .single();
+
+    if (error || !data) {
+      throw new NotFoundException(`Debt with ID ${debtId} not found`);
+    }
+
+    return data as ReceivableDebt;
   }
 
   /**
@@ -43,8 +70,29 @@ export class DebtsService {
    * 1. Insert `dto` into `receivable_debts` table with `status = 'UNPAID'`.
    * 2. Return created debt record.
    */
-  async create(dto: CreateDebtDto): Promise<any> {
-    throw new NotImplementedException('TODO [DEBT-03]: Implement create debt');
+  async create(dto: CreateDebtDto): Promise<ReceivableDebt> {
+    const { data, error } = await this.supabaseService
+      .getClient()
+      .from('receivable_debts')
+      .insert({
+        customer_id: dto.customer_id,
+        agreement_id: dto.agreement_id || null,
+        item_id: dto.item_id || null,
+        debt_type: dto.debt_type,
+        amount: dto.amount,
+        due_date: dto.due_date || null,
+        description: dto.description || null,
+        evidence_url: dto.evidence_url || null,
+        status: 'UNPAID',
+      })
+      .select()
+      .single();
+
+    if (error) {
+      throw new BadRequestException(`Failed to create debt: ${error.message}`);
+    }
+
+    return data as ReceivableDebt;
   }
 
   /**
@@ -63,7 +111,52 @@ export class DebtsService {
    *      - Update `customers` table setting `is_restricted = false`.
    * 3. Return updated debt record.
    */
-  async update(debtId: string, dto: UpdateDebtDto): Promise<any> {
-    throw new NotImplementedException('TODO [DEBT-04]: Implement update debt');
+  async update(debtId: string, dto: UpdateDebtDto): Promise<ReceivableDebt> {
+    const existingDebt = await this.findOne(debtId);
+
+    const updatePayload: Record<string, any> = {};
+    if (dto.customer_id !== undefined) updatePayload.customer_id = dto.customer_id;
+    if (dto.agreement_id !== undefined) updatePayload.agreement_id = dto.agreement_id;
+    if (dto.item_id !== undefined) updatePayload.item_id = dto.item_id;
+    if (dto.debt_type !== undefined) updatePayload.debt_type = dto.debt_type;
+    if (dto.amount !== undefined) updatePayload.amount = dto.amount;
+    if (dto.due_date !== undefined) updatePayload.due_date = dto.due_date;
+    if (dto.description !== undefined) updatePayload.description = dto.description;
+    if (dto.evidence_url !== undefined) updatePayload.evidence_url = dto.evidence_url;
+    if (dto.status !== undefined) updatePayload.status = dto.status;
+    updatePayload.updated_at = new Date().toISOString();
+
+    const { data: updatedDebt, error } = await this.supabaseService
+      .getClient()
+      .from('receivable_debts')
+      .update(updatePayload)
+      .eq('debt_id', debtId)
+      .select()
+      .single();
+
+    if (error) {
+      throw new BadRequestException(`Failed to update debt: ${error.message}`);
+    }
+
+    // Release customer restriction if all debts are settled
+    if (dto.status === 'PAID') {
+      const customerId = existingDebt.customer_id;
+      const { count, error: countError } = await this.supabaseService
+        .getClient()
+        .from('receivable_debts')
+        .select('debt_id', { count: 'exact', head: true })
+        .eq('customer_id', customerId)
+        .eq('status', 'UNPAID');
+
+      if (!countError && count === 0) {
+        await this.supabaseService
+          .getClient()
+          .from('customers')
+          .update({ is_restricted: false, updated_at: new Date().toISOString() })
+          .eq('customer_id', customerId);
+      }
+    }
+
+    return updatedDebt as ReceivableDebt;
   }
 }

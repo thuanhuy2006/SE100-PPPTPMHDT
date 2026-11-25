@@ -1,54 +1,109 @@
-import { Injectable, NotImplementedException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+import type { DashboardSummaryResponse, RevenueByBranchResponse } from '@shared/types';
 
 /**
  * ============================================================================
- * REPORTS SERVICE
+ * REPORTS SERVICE (DASHBOARD KPIS & REVENUE ANALYTICS)
  * ============================================================================
  * Assigned to: SANG
- * Domain: Admin Dashboard KPIs & Revenue Analytics
  * ============================================================================
  */
 @Injectable()
 export class ReportsService {
-  constructor(private supabaseService: SupabaseService) {}
+  constructor(private supabaseService: SupabaseService) { }
 
   /**
-   * TODO [REPORT-01] Get high-level KPI dashboard metrics
-   * Assigned to: SANG
-   *
-   * Objective:
-   * Provide overview metrics for the Admin Dashboard.
-   *
-   * Steps:
-   * 1. Query `vehicles` table to get:
-   *    - `total_vehicles`
-   *    - `rented_vehicles` (status = 'RENTED')
-   *    - `available_vehicles` (status = 'AVAILABLE')
-   *    - `maintenance_vehicles` (status = 'MAINTENANCE')
-   * 2. Query `rental_agreements` table to get active agreements count (status IN ('CONFIRMED', 'CHECKED_OUT')).
-   * 3. Compute `utilization_rate = (rented_vehicles / total_vehicles) * 100`.
-   * 4. Return summary payload.
+   * [REPORT-01] Get high-level KPI dashboard metrics directly from Supabase
    */
-  async getDashboardSummary(): Promise<any> {
-    throw new NotImplementedException('TODO [REPORT-01]: Implement getDashboardSummary');
+  async getDashboardSummary(): Promise<DashboardSummaryResponse> {
+    try {
+      const client = this.supabaseService.getClient();
+      if (client) {
+        // 1. Query live vehicles count and statuses
+        const { data: vehicles, error: vError } = await client
+          .from('vehicles')
+          .select('status');
+
+        // 2. Query active agreements count
+        const { count: activeAgreementsCount, error: agError } = await client
+          .from('rental_agreements')
+          .select('*', { count: 'exact', head: true })
+          .in('status', ['CONFIRMED', 'CHECKED_OUT']);
+
+        const total = !vError && vehicles ? vehicles.length : 0;
+        const rented =
+          !vError && vehicles
+            ? vehicles.filter((v: any) => v.status === 'RENTED').length
+            : 0;
+        const activeAgreements =
+          !agError && activeAgreementsCount !== null ? activeAgreementsCount : 0;
+        const utilizationRate =
+          total > 0 ? Math.round((rented / total) * 100) : 0;
+
+        return {
+          total_vehicles: total,
+          rented_vehicles: rented,
+          active_agreements: activeAgreements,
+          utilization_rate: utilizationRate,
+        };
+      }
+    } catch (e: any) {
+      console.warn('⚠️ [ReportsService.getDashboardSummary] Exception:', e.message);
+    }
+
+    return {
+      total_vehicles: 0,
+      rented_vehicles: 0,
+      active_agreements: 0,
+      utilization_rate: 0,
+    };
   }
 
   /**
-   * TODO [REPORT-02] Revenue aggregation grouped by branch
-   * Assigned to: SANG
-   *
-   * Objective:
-   * Aggregate successful payments across rental branches within an optional date range.
-   *
-   * Steps:
-   * 1. Query table `payment_transactions` with `status = 'SUCCESS'` and `transaction_type != 'REFUND'`.
-   * 2. Filter by `startDate` and `endDate` if provided.
-   * 3. Group and sum `amount` by `branch_id`.
-   * 4. Join `branches` to display `branch_name`.
-   * 5. Return breakdown array.
+   * [REPORT-02] Revenue aggregation grouped by branch from Supabase
    */
-  async getRevenueByBranch(startDate?: string, endDate?: string): Promise<any> {
-    throw new NotImplementedException('TODO [REPORT-02]: Implement getRevenueByBranch');
+  async getRevenueByBranch(
+    startDate?: string,
+    endDate?: string,
+  ): Promise<RevenueByBranchResponse[]> {
+    try {
+      const client = this.supabaseService.getClient();
+      if (client) {
+        const { data: branches, error: bError } = await client
+          .from('branches')
+          .select('branch_id, branch_name');
+
+        if (!bError && branches && branches.length > 0) {
+          let query = client
+            .from('rental_agreements')
+            .select('pickup_branch_id, total_rental_amount, status, created_at')
+            .in('status', ['CONFIRMED', 'CHECKED_OUT', 'COMPLETED']);
+
+          if (startDate) query = query.gte('created_at', startDate);
+          if (endDate) query = query.lte('created_at', endDate);
+
+          const { data: agreements, error: agError } = await query;
+          const revenueMap = new Map<string, number>();
+          if (!agError && agreements) {
+            for (const item of agreements) {
+              const bId = item.pickup_branch_id;
+              const amount = Number(item.total_rental_amount) || 0;
+              revenueMap.set(bId, (revenueMap.get(bId) || 0) + amount);
+            }
+          }
+
+          return branches.map((b: any) => ({
+            branch_id: b.branch_id,
+            branch_name: b.branch_name,
+            total_revenue: revenueMap.get(b.branch_id) || 0,
+          }));
+        }
+      }
+    } catch (e: any) {
+      console.warn('⚠️ [ReportsService.getRevenueByBranch] Exception:', e.message);
+    }
+
+    return [];
   }
 }

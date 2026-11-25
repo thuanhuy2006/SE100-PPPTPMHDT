@@ -7,16 +7,24 @@ import {
   ValidateNested,
   IsOptional,
   IsString,
+  IsIn,
+  IsBoolean,
   IsInt,
   Min,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import { RentalChannel } from '@shared/types';
 
 export class BookingItemDto {
   @ApiProperty({ description: 'ID dòng xe khách muốn thuê', example: 'uuid-of-model' })
   @IsNotEmpty()
   @IsUUID()
   model_id: string;
+
+  @ApiPropertyOptional({ description: 'ID xe vật lý cụ thể (nếu khách Walk-in nhận xe ngay tại quầy)' })
+  @IsOptional()
+  @IsUUID()
+  vehicle_id?: string;
 
   @ApiPropertyOptional({
     description: 'Phụ kiện kèm theo (Mũ bảo hiểm, Áo mưa, Giá đỡ điện thoại)',
@@ -27,7 +35,7 @@ export class BookingItemDto {
     ],
   })
   @IsOptional()
-  accessories?: any[];
+  accessories?: { name: string; quantity: number }[];
 }
 
 export class CreateBookingDto {
@@ -56,10 +64,26 @@ export class CreateBookingDto {
   @IsDateString()
   expected_return_at: string;
 
-  @ApiPropertyOptional({ description: 'Mã khuyến mãi (nếu có)', example: 'HELLOSUMMER2026' })
+  @ApiPropertyOptional({ description: 'Mã khuyến mãi (nếu bỏ trống hệ thống tự chọn chương trình lễ ưu đãi cao nhất)', example: 'HELLOSUMMER2026' })
   @IsOptional()
   @IsString()
   promotion_code?: string;
+
+  @ApiPropertyOptional({ description: 'Kênh giao dịch (ONLINE hoặc WALK_IN)', enum: ['ONLINE', 'WALK_IN'] })
+  @IsOptional()
+  @IsIn(['ONLINE', 'WALK_IN'])
+  rental_channel?: RentalChannel;
+
+  @ApiPropertyOptional({ description: 'Khách Walk-in nhận xe ngay tại quầy (không giữ chỗ 15p, không thu cọc riêng)' })
+  @IsOptional()
+  @IsBoolean()
+  immediate_checkout?: boolean;
+
+  @ApiPropertyOptional({ description: 'Số ngày đệm tối thiểu giữa hai hợp đồng (mặc định 1 ngày)' })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  buffer_days?: number;
 
   @ApiProperty({ description: 'Danh sách các xe cần thuê', type: [BookingItemDto] })
   @IsArray()

@@ -1,73 +1,104 @@
-import { Injectable, NotImplementedException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { CreateVehicleModelDto } from './dto/create-vehicle-model.dto';
 import { UpdateVehicleModelDto } from './dto/update-vehicle-model.dto';
 
-/**
- * ============================================================================
- * VEHICLE MODELS SERVICE
- * ============================================================================
- * Assigned to: SANG
- * Domain: Vehicle Catalog & Pricing Definition
- * ============================================================================
- */
 @Injectable()
 export class VehicleModelsService {
   constructor(private supabaseService: SupabaseService) {}
 
-  /**
-   * TODO [VMODEL-01] List vehicle models with optional catalog filters
-   * Assigned to: SANG
-   *
-   * Objective:
-   * Provide the public catalog of motorcycle models with prices and specs.
-   *
-   * Steps:
-   * 1. Query table `vehicle_models`.
-   * 2. Apply filters:
-   *    - `type` (SCOOTER, SEMI_AUTOMATIC, MANUAL_CLUTCH, ELECTRIC) if provided.
-   *    - `status` (default to 'ACTIVE' for public client).
-   * 3. Order by `daily_rent_price` ascending.
-   * 4. Return array of model records.
-   */
   async findAll(filters?: { type?: string; branchId?: string; status?: string }): Promise<any[]> {
-    throw new NotImplementedException('TODO [VMODEL-01]: Implement findAll vehicle models');
+    try {
+      const client = this.supabaseService.getClient();
+      if (!client) return [];
+
+      let query = client.from('vehicle_models').select('*');
+
+      const status = filters?.status || 'ACTIVE';
+      query = query.eq('status', status);
+
+      if (filters?.type && filters.type !== 'ALL') {
+        query = query.eq('vehicle_type', filters.type);
+      }
+
+      const { data, error } = await query.order('daily_rent_price', { ascending: true });
+      if (error) {
+        console.warn('⚠️ [VehicleModelsService.findAll] Supabase query warning:', error.message);
+        return [];
+      }
+      return data || [];
+    } catch (e: any) {
+      console.warn('⚠️ [VehicleModelsService.findAll] Supabase exception:', e.message);
+      return [];
+    }
   }
 
-  /**
-   * TODO [VMODEL-02] Get vehicle model details by ID
-   * Assigned to: SANG
-   *
-   * Steps:
-   * 1. Query table `vehicle_models` where `model_id = modelId`.
-   * 2. If not found, throw NotFoundException('Vehicle model not found').
-   * 3. Return model record.
-   */
   async findOne(modelId: string): Promise<any> {
-    throw new NotImplementedException('TODO [VMODEL-02]: Implement findOne vehicle model');
+    const client = this.supabaseService.getClient();
+    if (!client) {
+      throw new NotFoundException(`Vehicle model with ID ${modelId} not found`);
+    }
+
+    const { data, error } = await client
+      .from('vehicle_models')
+      .select('*')
+      .eq('model_id', modelId)
+      .single();
+
+    if (error || !data) {
+      throw new NotFoundException(`Vehicle model with ID ${modelId} not found in Supabase`);
+    }
+
+    return data;
   }
 
-  /**
-   * TODO [VMODEL-03] Create new vehicle model
-   * Assigned to: SANG
-   *
-   * Steps:
-   * 1. Insert `dto` into `vehicle_models` table.
-   * 2. Return created model record.
-   */
   async create(dto: CreateVehicleModelDto): Promise<any> {
-    throw new NotImplementedException('TODO [VMODEL-03]: Implement create vehicle model');
+    const client = this.supabaseService.getClient();
+    if (!client) {
+      throw new BadRequestException('Kết nối CSDL Supabase chưa sẵn sàng');
+    }
+
+    const payload = {
+      model_name: dto.model_name,
+      brand: dto.brand,
+      vehicle_type: dto.vehicle_type,
+      displacement: dto.displacement,
+      daily_rent_price: dto.daily_rent_price,
+      thumbnail_url: dto.thumbnail_url || null,
+      status: 'ACTIVE',
+    };
+
+    const { data, error } = await client
+      .from('vehicle_models')
+      .insert([payload])
+      .select()
+      .single();
+
+    if (error || !data) {
+      throw new BadRequestException(`Không thể tạo dòng xe mới: ${error?.message || 'Lỗi không xác định'}`);
+    }
+
+    return data;
   }
 
-  /**
-   * TODO [VMODEL-04] Update existing vehicle model and pricing
-   * Assigned to: SANG
-   *
-   * Steps:
-   * 1. Update `vehicle_models` table where `model_id = modelId`.
-   * 2. Return updated model record.
-   */
   async update(modelId: string, dto: UpdateVehicleModelDto): Promise<any> {
-    throw new NotImplementedException('TODO [VMODEL-04]: Implement update vehicle model');
+    const client = this.supabaseService.getClient();
+    if (!client) {
+      throw new BadRequestException('Kết nối CSDL Supabase chưa sẵn sàng');
+    }
+
+    const updatePayload = { ...dto, updated_at: new Date().toISOString() };
+    const { data, error } = await client
+      .from('vehicle_models')
+      .update(updatePayload)
+      .eq('model_id', modelId)
+      .select()
+      .single();
+
+    if (error || !data) {
+      throw new BadRequestException(`Không thể cập nhật dòng xe: ${error?.message || 'Lỗi không xác định'}`);
+    }
+
+    return data;
   }
 }

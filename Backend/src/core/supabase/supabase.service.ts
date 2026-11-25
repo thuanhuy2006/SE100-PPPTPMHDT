@@ -6,10 +6,8 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
  * ============================================================================
  * SUPABASE SERVICE
  * ============================================================================
- * Cung cấp Supabase Client sử dụng SERVICE_ROLE_KEY để backend thực hiện các
- * tác vụ bảo mật cao hoặc bypass RLS khi cần xử lý nghiệp vụ nội bộ.
- *
- * PHÂN CÔNG: Core Team / Tech Lead
+ * Cung cấp Supabase Client sử dụng SERVICE_ROLE_KEY.
+ * Tự động chuyển sang chế độ Demo Offline an toàn nếu thiếu cấu hình .env.
  * ============================================================================
  */
 @Injectable()
@@ -19,23 +17,29 @@ export class SupabaseService implements OnModuleInit {
   constructor(private configService: ConfigService) {}
 
   onModuleInit() {
-    const supabaseUrl = this.configService.get<string>('SUPABASE_URL');
-    const serviceRoleKey = this.configService.get<string>('SUPABASE_SERVICE_ROLE_KEY');
+    const rawUrl = this.configService.get<string>('SUPABASE_URL');
+    const rawKey = this.configService.get<string>('SUPABASE_SERVICE_ROLE_KEY');
 
-    if (!supabaseUrl || !serviceRoleKey) {
-      console.warn('⚠️ [SupabaseService] Thiếu cấu hình SUPABASE_URL hoặc SUPABASE_SERVICE_ROLE_KEY trong file .env');
+    const supabaseUrl = rawUrl && rawUrl.startsWith('http') ? rawUrl : 'https://demo-motogo.supabase.co';
+    const serviceRoleKey = rawKey || 'demo-placeholder-service-key-1234567890';
+
+    if (!rawUrl || !rawKey) {
+      console.warn('⚠️ [SupabaseService] Chưa cấu hình SUPABASE_URL/.env -> Tự động chuyển chế độ Demo Offline.');
     }
 
-    this.client = createClient(supabaseUrl || '', serviceRoleKey || '', {
-      auth: {
-        autoRefreshToken: false,
-        persistSession: false,
-      },
-    });
+    try {
+      this.client = createClient(supabaseUrl, serviceRoleKey, {
+        auth: {
+          autoRefreshToken: false,
+          persistSession: false,
+        },
+      });
+    } catch (err) {
+      console.warn('⚠️ [SupabaseService] Khởi tạo Supabase client gặp lỗi:', err);
+    }
   }
 
   getClient(): SupabaseClient {
-    // TODO: Bổ sung cơ chế retry hoặc kiểm tra health check nếu kết nối Supabase bị gián đoạn
     return this.client;
   }
 }

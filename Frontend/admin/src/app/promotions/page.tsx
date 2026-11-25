@@ -1,56 +1,255 @@
-/**
- * ============================================================================
- * ROUTE: /promotions (DISCOUNT VOUCHERS MANAGEMENT)
- * ============================================================================
- * Objective: Manage discount voucher codes and track campaign redemptions.
- *
- * TODO [ADMIN-PAGE-PROMOTIONS]:
- * 1. Query vouchers: GET /api/v1/promotions.
- * 2. Table: Code, Discount Type (% or Fixed VNĐ), Value, Min rental amount, Usage limit, Used count, Status.
- * 3. Modal Create Voucher: Form calling POST /api/v1/promotions.
- * ============================================================================
- */
+'use client';
+
+import React, { useEffect, useState } from 'react';
+import { RefreshCw, Plus, X } from 'lucide-react';
+import {
+  fetchPromotions,
+  createPromotion,
+  togglePromotionStatus,
+} from '@/services/promotion.service';
+import { PROMOTION_STATUS_META, StatusBadge } from '@/lib/labels';
+import Modal from '@/components/Modal';
+import type { Promotion } from '@shared/types';
+
 export default function PromotionsAdminPage() {
+  const [promotions, setPromotions] = useState<Promotion[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [modalOpen, setModalOpen] = useState(false);
+
+  const [code, setCode] = useState('');
+  const [discountType, setDiscountType] = useState<'PERCENTAGE' | 'FIXED_AMOUNT'>('PERCENTAGE');
+  const [discountValue, setDiscountValue] = useState(10);
+  const [minAmount, setMinAmount] = useState(150000);
+  const [usageLimit, setUsageLimit] = useState(100);
+
+  const loadData = async () => {
+    setLoading(true);
+    try {
+      const data = await fetchPromotions();
+      setPromotions(data || []);
+    } catch (err: any) {
+      console.warn('Lỗi tải danh mục khuyến mãi:', err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadData();
+  }, []);
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!code.trim()) return;
+    await createPromotion({
+      code: code.trim().toUpperCase(),
+      discount_type: discountType,
+      discount_value: Number(discountValue),
+      min_rental_amount: Number(minAmount),
+      usage_limit: Number(usageLimit),
+      start_date: new Date().toISOString().slice(0, 10),
+      end_date: '2027-12-31',
+    });
+    setModalOpen(false);
+    setCode('');
+    loadData();
+  };
+
+  const handleToggle = async (id: string) => {
+    await togglePromotionStatus(id);
+    loadData();
+  };
+
   return (
-    <div className="space-y-6">
-      <div className="flex justify-between items-center">
+    <div className="space-y-6 font-sans">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-hairline">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Quản lý mã khuyến mãi & Voucher</h1>
-          <p className="text-slate-500 text-sm">Thiết lập các chiến dịch giảm giá kích cầu thuê xe</p>
+          <h1 className="text-2xl font-medium text-ink tracking-tight">
+            Quản lý mã khuyến mãi & Voucher
+          </h1>
+          <p className="text-sm text-muted mt-0.5">
+            Thiết lập chiến dịch giảm giá và theo dõi số lượt áp dụng voucher
+          </p>
         </div>
-        <button className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold rounded-lg shadow-sm transition">
-          + Tạo mã khuyến mãi mới
-        </button>
+
+        <div className="flex items-center gap-2.5">
+          <button
+            onClick={loadData}
+            disabled={loading}
+            className="h-10 px-3 rounded-md bg-canvas border border-hairline hover:bg-surface-soft text-ink text-sm font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
+          >
+            <RefreshCw className={`w-4 h-4 text-muted ${loading ? 'animate-spin' : ''}`} />
+            <span>Làm mới</span>
+          </button>
+          <button
+            onClick={() => setModalOpen(true)}
+            className="h-10 px-4 rounded-md bg-primary hover:bg-primary-active text-on-primary text-sm font-medium inline-flex items-center gap-1.5"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Tạo mã mới</span>
+          </button>
+        </div>
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm">
-        <table className="w-full text-left text-sm text-slate-600">
-          <thead className="bg-slate-50 text-xs text-slate-500 uppercase border-b border-slate-200">
-            <tr>
-              <th className="px-6 py-4">Mã Code</th>
-              <th className="px-6 py-4">Mức giảm</th>
-              <th className="px-6 py-4">Đơn tối thiểu</th>
-              <th className="px-6 py-4">Lượt dùng</th>
-              <th className="px-6 py-4">Thời hạn</th>
-              <th className="px-6 py-4">Trạng thái</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            <tr>
-              <td className="px-6 py-4 font-mono font-bold text-indigo-600">HELLOSUMMER2026</td>
-              <td className="px-6 py-4 font-bold text-slate-800">10% (Tối đa 100k)</td>
-              <td className="px-6 py-4 text-xs">300.000 VNĐ</td>
-              <td className="px-6 py-4 font-mono text-xs">12 / 500</td>
-              <td className="px-6 py-4 text-xs">01/06 - 31/08/2026</td>
-              <td className="px-6 py-4">
-                <span className="px-2.5 py-1 bg-emerald-100 text-emerald-800 text-xs font-bold rounded-full">
-                  ACTIVE
-                </span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+      <div className="bg-canvas border border-hairline rounded-md overflow-hidden shadow-subtle">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="bg-surface-soft border-b border-hairline text-xs font-medium text-muted">
+              <tr>
+                <th className="px-4 py-3 text-left whitespace-nowrap">Mã Code</th>
+                <th className="px-4 py-3 text-left whitespace-nowrap">Mức giảm giá</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">Đơn tối thiểu</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">Lượt đã dùng</th>
+                <th className="px-4 py-3 text-left whitespace-nowrap">Thời hạn áp dụng</th>
+                <th className="px-4 py-3 text-center whitespace-nowrap">Trạng thái</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-hairline">
+              {loading ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-12 text-center text-xs text-subtle">
+                    <RefreshCw className="w-5 h-5 text-muted animate-spin mx-auto mb-2" />
+                    <span>Đang tải danh sách voucher...</span>
+                  </td>
+                </tr>
+              ) : promotions.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-12 text-center text-xs text-subtle">
+                    Hiện chưa có mã khuyến mãi nào trong hệ thống.
+                  </td>
+                </tr>
+              ) : (
+                promotions.map((p) => (
+                  <tr key={p.promotion_id} className="hover:bg-surface-soft/60 transition-colors">
+                    <td className="px-4 py-3 text-left whitespace-nowrap">
+                      <span className="font-mono font-semibold text-ink text-xs px-2 py-0.5 bg-surface-soft border border-border-strong rounded-xs inline-block">
+                        {p.code}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-left text-xs whitespace-nowrap">
+                      <div className="font-semibold text-ink tabular-nums">
+                        {p.discount_type === 'PERCENTAGE'
+                          ? `Giảm ${p.discount_value}%`
+                          : `Giảm ${Number(p.discount_value).toLocaleString('vi-VN')} đ`}
+                      </div>
+                      {p.discount_type === 'PERCENTAGE' && p.max_discount_amount && (
+                        <div className="text-[11px] text-subtle tabular-nums mt-0.5">
+                          Tối đa {Number(p.max_discount_amount).toLocaleString('vi-VN')}&nbsp;đ
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-xs text-right font-mono tabular-nums text-muted whitespace-nowrap">
+                      {p.min_rental_amount ? `${Number(p.min_rental_amount).toLocaleString('vi-VN')} đ` : 'Không giới hạn'}
+                    </td>
+                    <td className="px-4 py-3 text-xs text-right font-mono tabular-nums text-body whitespace-nowrap">
+                      <span className="font-medium text-ink">{p.used_count || 0}</span>
+                      {p.usage_limit ? <span className="text-subtle"> / {p.usage_limit}</span> : ''}
+                    </td>
+                    <td className="px-4 py-3 text-left text-xs text-subtle font-mono tabular-nums whitespace-nowrap">
+                      {new Date(p.start_date).toLocaleDateString('vi-VN')} &rarr; {new Date(p.end_date).toLocaleDateString('vi-VN')}
+                    </td>
+                    <td className="px-4 py-3 text-xs text-center whitespace-nowrap">
+                      <StatusBadge meta={PROMOTION_STATUS_META[p.status]} fallback={p.status} />
+                    </td>
+                    <td className="px-4 py-3 text-xs text-right whitespace-nowrap">
+                      <button
+                        onClick={() => handleToggle(p.promotion_id)}
+                        className="px-2.5 py-1 rounded-sm border border-hairline hover:bg-surface-soft text-xs font-medium text-ink"
+                      >
+                        {p.status === 'ACTIVE' ? 'Tạm dừng' : 'Kích hoạt'}
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
+
+      <Modal open={modalOpen} onClose={() => setModalOpen(false)} maxWidthClass="max-w-md">
+        <form
+          onSubmit={handleCreate}
+          className="bg-canvas border border-hairline rounded-lg w-full p-6 space-y-4 shadow-overlay"
+        >
+            <div className="flex items-center justify-between pb-3 border-b border-hairline">
+              <h3 className="text-base font-medium text-ink">Tạo mã khuyến mãi mới</h3>
+              <button type="button" onClick={() => setModalOpen(false)} className="text-subtle hover:text-ink">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-medium text-muted mb-1">Mã Voucher *</label>
+                <input
+                  required
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  placeholder="VD: SUMMER2026"
+                  className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono uppercase"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-muted mb-1">Loại giảm giá</label>
+                  <select
+                    value={discountType}
+                    onChange={(e) => setDiscountType(e.target.value as 'PERCENTAGE' | 'FIXED_AMOUNT')}
+                    className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
+                  >
+                    <option value="PERCENTAGE">Theo phần trăm (%)</option>
+                    <option value="FIXED_AMOUNT">Số tiền cố định (đ)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-muted mb-1">Giá trị giảm</label>
+                  <input
+                    type="number"
+                    value={discountValue}
+                    onChange={(e) => setDiscountValue(Number(e.target.value))}
+                    className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-muted mb-1">Đơn tối thiểu (đ)</label>
+                  <input
+                    type="number"
+                    value={minAmount}
+                    onChange={(e) => setMinAmount(Number(e.target.value))}
+                    className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-muted mb-1">Giới hạn lượt dùng</label>
+                  <input
+                    type="number"
+                    value={usageLimit}
+                    onChange={(e) => setUsageLimit(Number(e.target.value))}
+                    className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
+                  />
+                </div>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-3 border-t border-hairline">
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                className="h-9 px-4 rounded-md border border-hairline text-xs font-medium text-ink"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                className="h-9 px-4 rounded-md bg-primary text-on-primary text-xs font-medium"
+              >
+                Tạo voucher
+              </button>
+            </div>
+          </form>
+      </Modal>
     </div>
   );
 }

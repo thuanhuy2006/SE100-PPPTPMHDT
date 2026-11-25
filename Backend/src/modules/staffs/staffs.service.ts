@@ -1,68 +1,94 @@
-import { Injectable, NotImplementedException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { CreateStaffDto } from './dto/create-staff.dto';
 import { UpdateStaffDto } from './dto/update-staff.dto';
 
-/**
- * ============================================================================
- * STAFFS SERVICE
- * ============================================================================
- * Assigned to: SANG
- * Domain: Branch Staff Management & Role Allocation (ADMIN, MANAGER, STAFF)
- * ============================================================================
- */
 @Injectable()
 export class StaffsService {
   constructor(private supabaseService: SupabaseService) {}
 
-  /**
-   * TODO [STAFF-01] List staff members
-   * Assigned to: SANG
-   *
-   * Steps:
-   * 1. Query table `staffs` joining `branches`.
-   * 2. If `branchId` provided, filter by `branch_id = branchId`.
-   * 3. Return array of staff records.
-   */
   async findAll(branchId?: string): Promise<any[]> {
-    throw new NotImplementedException('TODO [STAFF-01]: Implement findAll staffs');
+    try {
+      const client = this.supabaseService.getClient();
+      if (client) {
+        let q = client.from('staffs').select('*');
+        if (branchId) q = q.eq('branch_id', branchId);
+        const { data, error } = await q;
+        if (error) {
+          console.warn('⚠️ [StaffsService.findAll] Supabase query warning:', error.message);
+          return [];
+        }
+        return data || [];
+      }
+    } catch (e: any) {
+      console.warn('⚠️ [StaffsService.findAll] Supabase exception:', e.message);
+      return [];
+    }
+    return [];
   }
 
-  /**
-   * TODO [STAFF-02] Find staff by ID
-   * Assigned to: SANG
-   *
-   * Steps:
-   * 1. Query `staffs` table where `staff_id = staffId`.
-   * 2. Join `branches` details.
-   * 3. Return staff entity or throw NotFoundException.
-   */
   async findOne(staffId: string): Promise<any> {
-    throw new NotImplementedException('TODO [STAFF-02]: Implement findOne staff');
+    const client = this.supabaseService.getClient();
+    if (!client) {
+      throw new NotFoundException('Staff not found (No client)');
+    }
+    const { data, error } = await client
+      .from('staffs')
+      .select('*')
+      .eq('staff_id', staffId)
+      .single();
+    if (error || !data) {
+      throw new NotFoundException(`Staff with ID ${staffId} not found in Supabase`);
+    }
+    return data;
   }
 
-  /**
-   * TODO [STAFF-03] Create new staff member
-   * Assigned to: SANG
-   *
-   * Steps:
-   * 1. Verify `phone` and `email` uniqueness.
-   * 2. Insert into `staffs` table with `role` (ADMIN, MANAGER, STAFF) and `branch_id`.
-   * 3. Return created staff entity.
-   */
   async create(dto: CreateStaffDto): Promise<any> {
-    throw new NotImplementedException('TODO [STAFF-03]: Implement create staff');
+    const client = this.supabaseService.getClient();
+    if (!client) {
+      throw new BadRequestException('Kết nối CSDL Supabase chưa sẵn sàng');
+    }
+
+    const payload = {
+      user_id: dto.user_id,
+      full_name: dto.full_name,
+      role: dto.role,
+      branch_id: dto.branch_id || null,
+      email: dto.email || null,
+      phone: dto.phone,
+    };
+
+    const { data, error } = await client
+      .from('staffs')
+      .insert([payload])
+      .select()
+      .single();
+
+    if (error || !data) {
+      throw new BadRequestException(`Không thể tạo hồ sơ nhân viên: ${error?.message || 'Lỗi không xác định'}`);
+    }
+
+    return data;
   }
 
-  /**
-   * TODO [STAFF-04] Update staff member
-   * Assigned to: SANG
-   *
-   * Steps:
-   * 1. Update `staffs` table where `staff_id = staffId`.
-   * 2. Return updated staff entity.
-   */
   async update(staffId: string, dto: UpdateStaffDto): Promise<any> {
-    throw new NotImplementedException('TODO [STAFF-04]: Implement update staff');
+    const client = this.supabaseService.getClient();
+    if (!client) {
+      throw new BadRequestException('Kết nối CSDL Supabase chưa sẵn sàng');
+    }
+
+    const updatePayload = { ...dto, updated_at: new Date().toISOString() };
+    const { data, error } = await client
+      .from('staffs')
+      .update(updatePayload)
+      .eq('staff_id', staffId)
+      .select()
+      .single();
+
+    if (error || !data) {
+      throw new BadRequestException(`Không thể cập nhật hồ sơ nhân viên: ${error?.message || 'Lỗi không xác định'}`);
+    }
+
+    return data;
   }
 }
