@@ -3,7 +3,10 @@
 import { useState, Suspense } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { ArrowRight, CheckCircle2 } from 'lucide-react';
 import Navbar from '@/components/Navbar';
+import Footer from '@/components/Footer';
+import BrandLogo from '@/components/BrandLogo';
 import { useAuth } from '@/context/auth-context';
 
 function RegisterForm() {
@@ -20,16 +23,14 @@ function RegisterForm() {
     password: '',
     confirmPassword: '',
     idNumber: '',
-    licenseClass: 'A1',
-    licenseNumber: '',
-    address: 'TP. Hồ Chí Minh',
+    address: '',
   });
 
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const { name, value } = e.target;
     setFormData((prev) => ({ ...prev, [name]: value }));
   };
@@ -44,7 +45,7 @@ function RegisterForm() {
       return;
     }
     if (!formData.phone.trim() || formData.phone.length < 9) {
-      setError('Số điện thoại không hợp lệ (tối thiểu 9 số).');
+      setError('Số điện thoại không hợp lệ (tối thiểu 9 chữ số).');
       return;
     }
     if (!formData.email.trim() || !formData.email.includes('@')) {
@@ -67,16 +68,14 @@ function RegisterForm() {
         phone: formData.phone,
         email: formData.email,
         password: formData.password,
-        idNumber: formData.idNumber || '079201009999',
-        licenseClass: formData.licenseClass,
-        licenseNumber: formData.licenseNumber || `${formData.licenseClass}-${Date.now().toString().slice(-7)}`,
-        address: formData.address,
+        idNumber: formData.idNumber || undefined,
+        address: formData.address || undefined,
       });
 
       setSuccess('Đăng ký tài khoản thành công! Đang chuyển hướng...');
       setTimeout(() => {
         router.push(redirectUrl);
-      }, 1200);
+      }, 1000);
     } catch (err: any) {
       setError(err?.message || 'Đăng ký không thành công. Vui lòng kiểm tra lại thông tin.');
     } finally {
@@ -84,134 +83,155 @@ function RegisterForm() {
     }
   };
 
+  const inputClass =
+    'w-full text-sm px-3.5 py-2.5 rounded-xl border border-[#ced4da] bg-[#fafafa] focus:bg-white focus:outline-none focus:border-[#ffc709] focus:ring-2 focus:ring-[#ffc709]/30 transition';
+
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col justify-between">
+    <div className="min-h-screen bg-[#fafafa] text-[#141419] flex flex-col">
       <Navbar />
 
-      <main className="flex-1 max-w-2xl w-full mx-auto px-4 py-12 flex flex-col items-center justify-center">
-        <div className="w-full bg-white rounded-2xl shadow-xl border border-slate-100 p-8">
-          <div className="mb-6">
-            <span className="text-xs font-bold uppercase tracking-wider text-indigo-600">
-              Đăng Ký Thành Viên MOTO-GO
-            </span>
-            <h1 className="text-2xl font-black text-slate-900 mt-1">Tạo Tài Khoản Khách Hàng</h1>
-            <p className="text-xs text-slate-500 mt-1">
-              Đăng ký để xác minh bằng lái trực tuyến và nhận ưu đãi đặt cọc linh hoạt.
-            </p>
+      <main className="flex-1 max-w-[1000px] w-full mx-auto px-4 py-12 md:py-14 flex items-center justify-center">
+        <div className="w-full grid grid-cols-1 lg:grid-cols-12 bg-white rounded-3xl shadow-[0_20px_50px_rgba(0,0,0,0.08)] border border-[#ebebef] overflow-hidden">
+          {/* Left Brand Panel */}
+          <div className="lg:col-span-4 relative bg-[#141419] text-white p-8 flex flex-col justify-between overflow-hidden">
+            <div
+              className="absolute inset-0 bg-cover bg-center opacity-30"
+              style={{ backgroundImage: "url('/images/cta-vietnam.jpg')" }}
+              aria-hidden="true"
+            />
+            <div
+              className="absolute inset-0 bg-gradient-to-b from-[#141419]/85 via-[#141419]/80 to-[#141419]/95"
+              aria-hidden="true"
+            />
+
+            <div className="relative z-10 space-y-5">
+              <BrandLogo variant="light" />
+              <h2 className="text-xl font-bold leading-snug">
+                Trở thành thành viên MotoRental
+              </h2>
+              <p className="text-xs text-white/75 leading-relaxed">
+                Tạo tài khoản một lần để đặt xe nhanh chóng, lưu hồ sơ bằng lái và theo dõi hành trình thuận tiện.
+              </p>
+              <ul className="space-y-3 pt-2 text-xs text-white/90">
+                <li className="flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-[#ffc709] shrink-0 mt-0.5" />
+                  <span>Giữ xe trực tuyến 15 phút, cọc chỉ 30%</span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-[#ffc709] shrink-0 mt-0.5" />
+                  <span>Xác minh giấy tờ trước để nhận xe nhanh tại trạm</span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-[#ffc709] shrink-0 mt-0.5" />
+                  <span>Tặng kèm 2 mũ bảo hiểm, áo mưa và giá đỡ điện thoại</span>
+                </li>
+              </ul>
+            </div>
+
+            <div className="relative z-10 mt-8 pt-5 border-t border-white/15 text-xs text-white/70">
+              Đã có tài khoản?{' '}
+              <Link
+                href={`/login?redirect=${encodeURIComponent(redirectUrl)}`}
+                className="text-[#ffc709] font-bold hover:underline"
+              >
+                Đăng nhập ngay
+              </Link>
+            </div>
           </div>
 
-          {error && (
-            <div className="mb-4 p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs">
-              {error}
-            </div>
-          )}
-
-          {success && (
-            <div className="mb-4 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-semibold">
-              {success}
-            </div>
-          )}
-
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Họ và tên <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  type="text"
-                  name="fullName"
-                  value={formData.fullName}
-                  onChange={handleChange}
-                  placeholder="VD: Nguyễn Hoàng Long"
-                  className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  required
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Số điện thoại <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  type="tel"
-                  name="phone"
-                  value={formData.phone}
-                  onChange={handleChange}
-                  placeholder="VD: 0966889900"
-                  className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  required
-                />
-              </div>
+          {/* Right Form */}
+          <div className="lg:col-span-8 p-7 sm:p-10">
+            <div className="mb-6 space-y-1">
+              <span className="text-xs font-bold uppercase tracking-wider text-[#ff8800]">
+                Đăng ký thành viên
+              </span>
+              <h1 className="text-2xl sm:text-3xl font-bold text-[#141419]">
+                Tạo tài khoản mới
+              </h1>
+              <p className="text-sm text-[#6a6a74]">
+                Điền thông tin cá nhân để bắt đầu thuê xe cùng MotoRental.
+              </p>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Email cá nhân <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  type="email"
-                  name="email"
-                  value={formData.email}
-                  onChange={handleChange}
-                  placeholder="VD: hoanglong@example.com"
-                  className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  required
-                />
+            {error && (
+              <div className="mb-4 p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                {error}
+              </div>
+            )}
+
+            {success && (
+              <div className="mb-4 p-3.5 rounded-xl bg-[#12a05c]/10 border border-[#12a05c]/30 text-[#0F884E] text-xs font-bold">
+                {success}
+              </div>
+            )}
+
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-[#141419] mb-1.5">
+                    Họ và tên <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    name="fullName"
+                    value={formData.fullName}
+                    onChange={handleChange}
+                    placeholder="Nhập họ và tên"
+                    className={inputClass}
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#141419] mb-1.5">
+                    Số điện thoại <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="tel"
+                    name="phone"
+                    value={formData.phone}
+                    onChange={handleChange}
+                    placeholder="VD: 0912 345 678"
+                    className={inputClass}
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-[#141419] mb-1.5">
+                    Email <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="email"
+                    name="email"
+                    value={formData.email}
+                    onChange={handleChange}
+                    placeholder="VD: email@domain.com"
+                    className={inputClass}
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#141419] mb-1.5">
+                    Số CCCD / Hộ chiếu
+                  </label>
+                  <input
+                    type="text"
+                    name="idNumber"
+                    value={formData.idNumber}
+                    onChange={handleChange}
+                    placeholder="Nhập số CCCD hoặc Hộ chiếu"
+                    className={inputClass}
+                  />
+                </div>
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Số CCCD / Định danh
-                </label>
-                <input
-                  type="text"
-                  name="idNumber"
-                  value={formData.idNumber}
-                  onChange={handleChange}
-                  placeholder="VD: 079201009876"
-                  className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Hạng Giấy phép lái xe (GPLX) <span className="text-rose-500">*</span>
-                </label>
-                <select
-                  name="licenseClass"
-                  value={formData.licenseClass}
-                  onChange={handleChange}
-                  className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                >
-                  <option value="A1">Hạng A1 (Dung tích xi lanh &le; 125cc / 175cc cũ)</option>
-                  <option value="A">Hạng A (Mọi phân khối &gt; 125cc - Luật TTATGTĐB 2024)</option>
-                  <option value="A2">Hạng A2 (Mô tô phân khối lớn &gt; 175cc cũ)</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Số Giấy phép lái xe (GPLX)
-                </label>
-                <input
-                  type="text"
-                  name="licenseNumber"
-                  value={formData.licenseNumber}
-                  onChange={handleChange}
-                  placeholder="VD: A1-98765432"
-                  className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Mật khẩu <span className="text-rose-500">*</span>
+                <label className="block text-xs font-bold text-[#141419] mb-1.5">
+                  Nhập mật khẩu <span className="text-rose-500">*</span>
                 </label>
                 <input
                   type="password"
@@ -219,71 +239,69 @@ function RegisterForm() {
                   value={formData.password}
                   onChange={handleChange}
                   placeholder="Tối thiểu 6 ký tự"
-                  className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className={inputClass}
                   required
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Xác nhận mật khẩu <span className="text-rose-500">*</span>
+                <label className="block text-xs font-bold text-[#141419] mb-1.5">
+                  Nhập lại mật khẩu <span className="text-rose-500">*</span>
                 </label>
                 <input
                   type="password"
                   name="confirmPassword"
                   value={formData.confirmPassword}
                   onChange={handleChange}
-                  placeholder="Nhập lại mật khẩu"
-                  className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  placeholder="Nhập lại mật khẩu để xác nhận"
+                  className={inputClass}
                   required
                 />
               </div>
-            </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Địa chỉ thường trú / tạm trú
-              </label>
-              <input
-                type="text"
-                name="address"
-                value={formData.address}
-                onChange={handleChange}
-                placeholder="VD: Quận 1, TP. Hồ Chí Minh"
-                className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
-            </div>
+              <div>
+                <label className="block text-xs font-bold text-[#141419] mb-1.5">
+                  Địa chỉ liên hệ
+                </label>
+                <input
+                  type="text"
+                  name="address"
+                  value={formData.address}
+                  onChange={handleChange}
+                  placeholder="Nhập tỉnh/thành phố hoặc địa chỉ hiện tại"
+                  className={inputClass}
+                />
+              </div>
 
-            <div className="pt-2">
-              <button
-                type="submit"
-                disabled={isSubmitting}
-                className="w-full py-3 bg-gradient-to-r from-indigo-600 to-cyan-600 hover:from-indigo-700 hover:to-cyan-700 text-white font-bold text-sm rounded-xl shadow-md transition disabled:opacity-50"
-              >
-                {isSubmitting ? 'Đang tạo tài khoản...' : 'Hoàn Tất Đăng Ký'}
-              </button>
-            </div>
-          </form>
-
-          <div className="mt-6 pt-6 border-t border-slate-100 text-center text-xs text-slate-500">
-            Đã có tài khoản?{' '}
-            <Link href={`/login?redirect=${encodeURIComponent(redirectUrl)}`} className="text-indigo-600 font-bold hover:underline">
-              Đăng nhập ngay
-            </Link>
+              <div className="pt-2">
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="w-full py-3.5 bg-[#ffc709] hover:bg-[#f2ac00] text-[#141419] font-bold text-sm rounded-xl shadow-sm transition disabled:opacity-50 inline-flex items-center justify-center gap-2"
+                >
+                  <span>{isSubmitting ? 'Đang tạo tài khoản...' : 'Hoàn tất đăng ký'}</span>
+                  {!isSubmitting && <ArrowRight className="w-4 h-4" />}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       </main>
 
-      <footer className="py-6 text-center text-xs text-slate-400">
-        © 2026 MOTO-GO Platform • Đồ Án SE100 & SE113
-      </footer>
+      <Footer />
     </div>
   );
 }
 
 export default function RegisterPage() {
   return (
-    <Suspense fallback={<div className="min-h-screen bg-slate-50 flex items-center justify-center text-slate-500">Đang tải...</div>}>
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-[#fafafa] flex items-center justify-center text-[#6a6a74]">
+          Đang tải...
+        </div>
+      }
+    >
       <RegisterForm />
     </Suspense>
   );

@@ -20,6 +20,7 @@ interface AuthContextType {
     licenseNumber?: string;
     address?: string;
   }) => Promise<void>;
+  updateUser: (partial: Partial<User>) => void;
   logout: () => void;
 }
 
@@ -107,6 +108,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const updateUser = useCallback((partial: Partial<User>) => {
+    setUser((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, ...partial };
+      try {
+        localStorage.setItem('auth_user', JSON.stringify(next));
+      } catch {
+        /* ignore storage quota errors */
+      }
+      return next;
+    });
+  }, []);
+
   const logout = useCallback(() => {
     setToken(null);
     setUser(null);
@@ -128,6 +142,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         login,
         quickLogin,
         register,
+        updateUser,
         logout,
       }}
     >
