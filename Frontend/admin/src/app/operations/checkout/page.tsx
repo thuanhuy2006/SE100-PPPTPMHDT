@@ -23,10 +23,10 @@ import { AGREEMENT_STATUS_META, StatusBadge } from '@/lib/labels';
 import type { RentalAgreement } from '@shared/types';
 
 const PHOTO_ANGLES = [
-  { key: 'front', label: 'Mặt trước & Đèn pha', url: 'https://images.unsplash.com/photo-1558981403-c5f9899a28bc?w=400' },
-  { key: 'left', label: 'Thân xe bên trái', url: 'https://images.unsplash.com/photo-1568772585407-9361f9bf3a87?w=400' },
-  { key: 'right', label: 'Thân xe bên phải & Ống xả', url: 'https://images.unsplash.com/photo-1609630875171-b1321377ee65?w=400' },
-  { key: 'rear', label: 'Đuôi xe & Biển số', url: 'https://images.unsplash.com/photo-1591637333184-19aa84b3e01f?w=400' },
+  { key: 'front', label: 'Mặt trước & Đèn pha', code: 'Góc 1/4', url: 'placeholder://checkout-front' },
+  { key: 'left', label: 'Thân xe bên trái', code: 'Góc 2/4', url: 'placeholder://checkout-left' },
+  { key: 'right', label: 'Thân xe bên phải & Ống xả', code: 'Góc 3/4', url: 'placeholder://checkout-right' },
+  { key: 'rear', label: 'Đuôi xe & Biển số', code: 'Góc 4/4', url: 'placeholder://checkout-rear' },
 ];
 
 export default function CheckoutWizardPage() {
@@ -448,8 +448,17 @@ export default function CheckoutWizardPage() {
                         : 'border-hairline bg-surface-soft opacity-60'
                     }`}
                   >
-                    <div className="h-20 rounded-xs overflow-hidden bg-surface-strong mb-2">
-                      <img src={angle.url} alt={angle.label} className="w-full h-full object-cover" />
+                    <div
+                      className={`h-24 rounded-xs border border-dashed mb-2 flex flex-col items-center justify-center gap-1.5 px-2 text-center ${
+                        isChecked
+                          ? 'bg-canvas border-success-border/70 text-success'
+                          : 'bg-surface-strong/60 border-hairline text-subtle'
+                      }`}
+                    >
+                      <Camera className="w-5 h-5" />
+                      <span className="text-[10px] font-medium leading-tight">
+                        {isChecked ? `Ảnh minh họa · ${angle.code}` : 'Chưa chụp ảnh'}
+                      </span>
                     </div>
                     <div className="text-[11px] font-medium text-ink flex items-center justify-between">
                       <span className="truncate">{angle.label}</span>

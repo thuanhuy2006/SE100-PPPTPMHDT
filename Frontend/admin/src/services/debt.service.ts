@@ -196,7 +196,7 @@ export async function runAutoTrafficFineScan(): Promise<{
       due_date: new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10),
       description:
         '[Tự động quét CSGT] Vượt quá tốc độ quy định (58/50 km/h) tại Đèo Prenn, TP. Đà Lạt — Biển số 49-B1 666.66 (kèm ảnh camera phạt nguội).',
-      evidence_url: 'https://images.unsplash.com/photo-1558981403-c5f9899a28bc?w=400',
+      evidence_url: undefined,
       status: 'UNPAID',
       created_at: nowIso,
     });
