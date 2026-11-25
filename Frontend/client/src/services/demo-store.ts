@@ -17,7 +17,7 @@ import {
 } from '../../../mock-data';
 
 export const IS_DEMO_MODE = process.env.NEXT_PUBLIC_DEMO_MODE !== 'false';
-const STORAGE_KEY = 'motorental_client_demo_db_v1';
+const STORAGE_KEY = 'motorental_client_demo_db_v2';
 
 export interface ClientDemoDb {
   branches: Branch[];

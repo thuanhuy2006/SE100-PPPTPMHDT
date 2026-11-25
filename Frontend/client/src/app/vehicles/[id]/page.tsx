@@ -19,9 +19,11 @@
  * 5. [done] Direct CTA button: "Đặt thuê mẫu xe này" -> `/booking?modelId={id}&pickupAt=..&returnAt=..`
  * ============================================================================
  */
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import Navbar from '@/components/Navbar';
+import Footer from '@/components/Footer';
 import { fetchVehicleModelById, fetchVehicleModels } from '@/services/api';
 import type { VehicleModel } from '@shared/types';
 
@@ -41,30 +43,18 @@ const TRANSMISSION: Record<VehicleModel['vehicle_type'], string> = {
 
 const fmt = (n: number) => n.toLocaleString('vi-VN') + 'đ';
 
-/** Local 'YYYY-MM-DDTHH:mm' string, the format the booking page expects. */
-function toLocalInput(d: Date): string {
-  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-}
-
-function bookingHref(modelId: string, days: number): string {
-  const pickup = new Date();
-  pickup.setDate(pickup.getDate() + 1);
-  pickup.setHours(8, 0, 0, 0);
-  const ret = new Date(pickup);
-  ret.setDate(ret.getDate() + days);
-  ret.setHours(18, 0, 0, 0);
-  const qs = new URLSearchParams({
-    modelId,
-    pickupAt: toLocalInput(pickup),
-    returnAt: toLocalInput(ret),
-  });
-  return `/booking?${qs.toString()}`;
+function bookingHref(modelId: string): string {
+  return `/booking?modelId=${encodeURIComponent(modelId)}`;
 }
 
 function ModelImage({ model, className }: { model: VehicleModel; className: string }) {
   return model.thumbnail_url ? (
     // eslint-disable-next-line @next/next/no-img-element
-    <img src={model.thumbnail_url} alt={model.model_name} className={`${className} object-cover`} />
+    <img
+      src={model.thumbnail_url}
+      alt={model.model_name}
+      className={`${className} object-contain p-4 bg-gradient-to-b from-[#fafafa] to-white`}
+    />
   ) : (
     <div className={`${className} bg-slate-100 flex items-center justify-center text-slate-400`}>
       <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -79,22 +69,36 @@ function ModelImage({ model, className }: { model: VehicleModel; className: stri
 
 function Check() {
   return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#4F46E5" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-none">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#D97706" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-none">
       <path d="M20 6 9 17l-5-5" />
     </svg>
   );
 }
 
-export default function VehicleDetailPage({ params }: { params: { id: string } }) {
+function VehicleDetailContent({ modelId }: { modelId: string }) {
+  const searchParams = useSearchParams();
+  const pickupBranch = searchParams.get('pickupBranch') || '';
+  const returnBranch = searchParams.get('returnBranch') || '';
+  const pickupAt = searchParams.get('pickupAt') || '';
+  const returnAt = searchParams.get('returnAt') || '';
+
+  const initialDays = (() => {
+    if (pickupAt && returnAt) {
+      const diff = new Date(returnAt).getTime() - new Date(pickupAt).getTime();
+      if (!isNaN(diff) && diff > 0) return Math.max(1, Math.min(30, Math.ceil(diff / (1000 * 60 * 60 * 24))));
+    }
+    return 3;
+  })();
+
   const [model, setModel] = useState<VehicleModel | null>(null);
   const [similar, setSimilar] = useState<VehicleModel[]>([]);
   const [status, setStatus] = useState<'loading' | 'ready' | 'notfound'>('loading');
-  const [days, setDays] = useState(3);
+  const [days, setDays] = useState(initialDays);
 
   useEffect(() => {
     let cancelled = false;
     setStatus('loading');
-    fetchVehicleModelById(params.id)
+    fetchVehicleModelById(modelId)
       .then((m) => {
         if (cancelled) return;
         setModel(m);
@@ -115,7 +119,7 @@ export default function VehicleDetailPage({ params }: { params: { id: string } }
     return () => {
       cancelled = true;
     };
-  }, [params.id]);
+  }, [modelId]);
 
   if (status === 'loading') {
     return (
@@ -141,7 +145,7 @@ export default function VehicleDetailPage({ params }: { params: { id: string } }
         <main className="max-w-6xl mx-auto px-4 py-16 text-center space-y-4">
           <h1 className="text-2xl font-extrabold text-slate-900">Không tìm thấy mẫu xe</h1>
           <p className="text-slate-600">Mẫu xe này không tồn tại hoặc đã ngừng cho thuê.</p>
-          <Link href="/vehicles" className="inline-flex items-center h-12 px-6 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold">
+          <Link href="/vehicles" className="inline-flex items-center h-12 px-6 rounded-2xl bg-amber-400 hover:bg-amber-500 text-zinc-950 font-black">
             Quay lại dòng xe
           </Link>
         </main>
@@ -163,26 +167,34 @@ export default function VehicleDetailPage({ params }: { params: { id: string } }
   const total = model.daily_rent_price * days;
   const deposit = Math.round(total * 0.3);
 
+  const bookingQuery = new URLSearchParams({
+    modelId: model.model_id,
+    ...(pickupBranch ? { pickupBranch } : {}),
+    ...(returnBranch ? { returnBranch } : {}),
+    ...(pickupAt ? { pickupAt } : {}),
+    ...(returnAt ? { returnAt } : {}),
+  });
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <Navbar />
       <main className="max-w-6xl mx-auto px-4 pt-8 pb-16 space-y-8">
-        <nav aria-label="Breadcrumb" className="text-[13px] text-slate-500 flex flex-wrap gap-2">
-          <Link href="/vehicles" className="text-indigo-600 hover:text-indigo-700">Dòng xe</Link>
+        <nav aria-label="Breadcrumb" className="text-[13px] text-zinc-500 flex flex-wrap gap-2">
+          <Link href="/vehicles" className="text-amber-700 font-semibold hover:text-amber-800">Dòng xe</Link>
           <span>/</span>
           <span>{TYPE_LABEL[model.vehicle_type]}</span>
           <span>/</span>
-          <span className="text-slate-900 font-semibold">{model.model_name}</span>
+          <span className="text-zinc-900 font-semibold">{model.model_name}</span>
         </nav>
 
         <div className="flex flex-col lg:flex-row gap-8 lg:items-start">
           <section className="flex-1 min-w-0 space-y-6">
-            <div className="bg-white border border-slate-200 rounded-3xl p-4">
+            <div className="bg-white border border-zinc-200 rounded-3xl p-4">
               <ModelImage model={model} className="w-full aspect-[16/10] rounded-2xl" />
             </div>
 
             <div className="space-y-2">
-              <span className="inline-block text-xs font-semibold text-indigo-700 bg-indigo-50 px-2.5 py-1 rounded-full">
+              <span className="inline-block text-xs font-bold text-amber-800 bg-amber-100 px-3 py-1 rounded-full">
                 {TYPE_LABEL[model.vehicle_type]}
               </span>
               <h1 className="text-3xl md:text-4xl font-extrabold tracking-tight">{model.model_name}</h1>
@@ -265,7 +277,7 @@ export default function VehicleDetailPage({ params }: { params: { id: string } }
               </div>
               <div className="flex justify-between">
                 <dt className="text-slate-500">Cọc giữ xe (30%)</dt>
-                <dd className="font-bold text-indigo-700">{fmt(deposit)}</dd>
+                <dd className="font-bold text-amber-700">{fmt(deposit)}</dd>
               </div>
               <div className="flex justify-between pt-2.5 border-t border-dashed border-slate-200">
                 <dt className="text-slate-500">Thanh toán khi nhận xe</dt>
@@ -274,8 +286,8 @@ export default function VehicleDetailPage({ params }: { params: { id: string } }
             </dl>
 
             <Link
-              href={bookingHref(model.model_id, days)}
-              className="flex items-center justify-center h-[52px] rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold transition"
+              href={`/booking?${bookingQuery.toString()}`}
+              className="flex items-center justify-center h-[52px] rounded-2xl bg-[#ffc709] hover:bg-[#f2ac00] text-[#141419] font-bold shadow-sm transition"
             >
               Đặt thuê mẫu xe này
             </Link>
@@ -294,7 +306,7 @@ export default function VehicleDetailPage({ params }: { params: { id: string } }
           <section className="space-y-4">
             <div className="flex items-baseline justify-between">
               <h2 className="text-xl font-bold">Mẫu xe tương tự</h2>
-              <Link href="/vehicles" className="text-sm font-semibold text-indigo-600 hover:text-indigo-700">
+              <Link href="/vehicles" className="text-sm font-bold text-amber-700 hover:text-amber-800">
                 Xem tất cả
               </Link>
             </div>
@@ -303,7 +315,7 @@ export default function VehicleDetailPage({ params }: { params: { id: string } }
                 <Link
                   key={m.model_id}
                   href={`/vehicles/${m.model_id}`}
-                  className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-col gap-3 hover:shadow-lg transition"
+                  className="bg-white border border-zinc-200 rounded-2xl p-4 flex flex-col gap-3 hover:border-amber-400 hover:shadow-lg transition"
                 >
                   <ModelImage model={m} className="w-full aspect-[16/10] rounded-xl" />
                   <div className="space-y-1">
@@ -313,13 +325,22 @@ export default function VehicleDetailPage({ params }: { params: { id: string } }
                       {m.vehicle_type !== 'ELECTRIC' && m.displacement ? ` · ${m.displacement} cc` : ''}
                     </span>
                   </div>
-                  <span className="font-bold text-indigo-700">{fmt(m.daily_rent_price)} / ngày</span>
+                  <span className="font-black text-zinc-950">{fmt(m.daily_rent_price)} / ngày</span>
                 </Link>
               ))}
             </div>
           </section>
         )}
       </main>
+      <Footer />
     </div>
+  );
+}
+
+export default function VehicleDetailPage({ params }: { params: { id: string } }) {
+  return (
+    <Suspense fallback={<div className="p-12 text-center text-[#8a8a94]">Đang tải chi tiết xe...</div>}>
+      <VehicleDetailContent modelId={params.id} />
+    </Suspense>
   );
 }

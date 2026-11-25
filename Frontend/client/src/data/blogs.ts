@@ -18,6 +18,7 @@ export interface BlogPost {
   summary: string;
   readTime: string;
   publishedAt: string;
+  coverImage: string;
   content: BlogSection[];
   recommendedModelId?: string;
   recommendedModelName?: string;
@@ -37,6 +38,7 @@ export const BLOG_POSTS: BlogPost[] = [
     summary: 'Cách kiểm tra lốp, phanh xe, chụp ảnh hiện trạng trước khi nhận và mẹo chọn đơn vị thuê xe niêm yết giá rõ ràng.',
     readTime: '5 phút đọc',
     publishedAt: '2026-10-20',
+    coverImage: '/images/hero-vietnam.jpg',
     content: [
       {
         heading: '1. Kiểm tra xe trước khi nhận',
@@ -80,6 +82,7 @@ export const BLOG_POSTS: BlogPost[] = [
     summary: 'Lộ trình đồi chè Cầu Đất, đèo Mimosa và mẹo chọn xe ga leo dốc an toàn, tiết kiệm xăng.',
     readTime: '7 phút đọc',
     publishedAt: '2026-10-22',
+    coverImage: 'https://motogo.vn/wp-content/uploads/2023/01/thue-xe-may-da-lat-12-300x225.jpg',
     recommendedModelId: 'm0000000-0000-0000-0000-000000000002',
     recommendedModelName: 'Honda Air Blade 125cc',
     content: [
@@ -126,6 +129,7 @@ export const BLOG_POSTS: BlogPost[] = [
     summary: 'Những điều khách du lịch và người nước ngoài cần biết về thủ tục xác minh bằng lái và bảo hiểm xe máy.',
     readTime: '4 phút đọc',
     publishedAt: '2026-10-25',
+    coverImage: 'https://motogo.vn/wp-content/uploads/2025/06/tour-xe-may-3.jpg',
     content: [
       {
         heading: '1. Giấy tờ cần mang khi nhận xe',

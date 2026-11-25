@@ -7,6 +7,20 @@ import type {
 } from '@shared/types';
 import { apiClient } from './api-client';
 import { IS_DEMO_MODE, hydrateAgreement, loadDemoDb, makeDemoId, saveDemoDb } from './demo-store';
+import { MOCK_PROMOTIONS, MOCK_VEHICLE_MODELS } from '../../../mock-data';
+
+function normalizeVehicleModel(model: VehicleModel): VehicleModel {
+  const url = model.thumbnail_url || '';
+  if (!url || url.includes('images.unsplash.com')) {
+    const byId = MOCK_VEHICLE_MODELS.find((m) => m.model_id === model.model_id);
+    const byType = MOCK_VEHICLE_MODELS.find((m) => m.vehicle_type === model.vehicle_type);
+    const matched = byId || byType;
+    if (matched?.thumbnail_url) {
+      return { ...model, thumbnail_url: matched.thumbnail_url };
+    }
+  }
+  return model;
+}
 
 export type { Branch, VehicleModel };
 
@@ -109,23 +123,24 @@ export async function fetchBranches(): Promise<Branch[]> {
 
 export async function fetchVehicleModels(type?: string): Promise<VehicleModel[]> {
   if (IS_DEMO_MODE) {
-    return loadDemoDb().vehicleModels.filter(
-      (m) => m.status === 'ACTIVE' && (!type || m.vehicle_type === type),
-    );
+    return loadDemoDb()
+      .vehicleModels.filter((m) => m.status === 'ACTIVE' && (!type || m.vehicle_type === type))
+      .map(normalizeVehicleModel);
   }
   const query = type ? `?type=${type}` : '';
   const res = await apiClient<any>(`/vehicle-models${query}`);
-  return res.data || res;
+  const list: VehicleModel[] = res.data || res;
+  return Array.isArray(list) ? list.map(normalizeVehicleModel) : [];
 }
 
 export async function fetchVehicleModelById(modelId: string): Promise<VehicleModel> {
   if (IS_DEMO_MODE) {
     const model = loadDemoDb().vehicleModels.find((m) => m.model_id === modelId);
     if (!model) throw new Error('Không tìm thấy mẫu xe');
-    return model;
+    return normalizeVehicleModel(model);
   }
   const res = await apiClient<any>(`/vehicle-models/${modelId}`);
-  return res.data || res;
+  return normalizeVehicleModel(res.data || res);
 }
 
 export async function checkAvailability(
@@ -162,20 +177,41 @@ export async function createBooking(payload: BookingPayload): Promise<BookingRes
       };
     });
     const total = items.reduce((sum, it) => sum + it.daily_price * it.rental_days, 0);
-    const deposit = Math.round(total * 0.3);
+    let discountAmount = 0;
+    let promotionId: string | undefined;
+    if (payload.promotion_code) {
+      const code = payload.promotion_code.trim().toUpperCase();
+      const promo = MOCK_PROMOTIONS.find((p) => p.code.toUpperCase() === code && p.status === 'ACTIVE');
+      if (
+        promo &&
+        (!promo.min_rental_days || days >= promo.min_rental_days) &&
+        (!promo.min_rental_amount || total >= promo.min_rental_amount)
+      ) {
+        const raw =
+          promo.discount_type === 'PERCENTAGE'
+            ? Math.round((total * promo.discount_value) / 100)
+            : promo.discount_value;
+        discountAmount = promo.max_discount_amount ? Math.min(promo.max_discount_amount, raw) : raw;
+        promotionId = promo.promotion_id;
+      }
+    }
+    const netTotal = Math.max(0, total - discountAmount);
+    const deposit = Math.round(netTotal * 0.3);
+    const remaining = netTotal - deposit;
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
     db.agreements.unshift({
       agreement_id: agreementId,
       customer_id: payload.customer_id,
       pickup_branch_id: payload.pickup_branch_id,
       return_branch_id: payload.return_branch_id,
+      promotion_id: promotionId,
       rental_channel: 'ONLINE',
       expected_pickup_at: payload.expected_pickup_at,
       expected_return_at: payload.expected_return_at,
       total_rental_amount: total,
-      discount_amount: 0,
+      discount_amount: discountAmount,
       deposit_amount: deposit,
-      remaining_amount: total - deposit,
+      remaining_amount: remaining,
       payment_status: 'UNPAID',
       status: 'PENDING_DEPOSIT',
       booking_expires_at: expiresAt,
@@ -185,11 +221,11 @@ export async function createBooking(payload: BookingPayload): Promise<BookingRes
     });
     saveDemoDb(db);
     return {
-      message: 'Đặt xe thành công (chế độ demo)',
+      message: 'Đặt xe thành công',
       agreement_id: agreementId,
       total_rental_amount: total,
       deposit_amount: deposit,
-      remaining_amount: total - deposit,
+      remaining_amount: remaining,
       booking_expires_at: expiresAt,
       status: 'PENDING_DEPOSIT',
       payment_status: 'UNPAID',
@@ -237,10 +273,31 @@ export async function confirmBookingDeposit(agreementId: string): Promise<any> {
     ag.payment_status = 'DEPOSITED';
     ag.booking_expires_at = null;
     saveDemoDb(db);
-    return { success: true, message: 'Xác nhận cọc thành công (chế độ demo)' };
+    return { success: true, message: 'Xác nhận cọc thành công' };
   }
   const res = await apiClient<any>(`/rental-agreements/${agreementId}/confirm-deposit`, {
     method: 'POST',
+  });
+  return res.data || res;
+}
+
+export async function cancelBooking(agreementId: string, reason = 'Khách hàng chủ động hủy đơn'): Promise<any> {
+  if (IS_DEMO_MODE) {
+    const db = loadDemoDb();
+    const ag = db.agreements.find((a) => a.agreement_id === agreementId);
+    if (!ag) throw new Error(`Không tìm thấy đơn thuê ${agreementId}`);
+    if (!['PENDING_DEPOSIT', 'CONFIRMED'].includes(ag.status)) {
+      throw new Error('Chỉ có thể hủy đơn ở trạng thái Chờ cọc hoặc Sắp nhận');
+    }
+    ag.status = 'CANCELLED';
+    ag.cancel_reason = reason;
+    ag.booking_expires_at = null;
+    saveDemoDb(db);
+    return { success: true, message: 'Đã hủy đơn thuê xe' };
+  }
+  const res = await apiClient<any>(`/rental-agreements/${agreementId}/cancel`, {
+    method: 'POST',
+    body: JSON.stringify({ cancel_reason: reason }),
   });
   return res.data || res;
 }
@@ -294,12 +351,35 @@ export async function loginApi(identifier: string, password: string): Promise<Au
       (u) => u.email.toLowerCase() === ident || u.phone === ident,
     );
     if (fallback) {
-      console.warn('Backend chưa kết nối, sử dụng tài khoản seed demo:', fallback);
       return {
         access_token: `demo-jwt-${fallback.id}`,
         user: fallback,
-        message: 'Đăng nhập demo thành công (chế độ offline)',
+        message: 'Đăng nhập thành công',
       };
+    }
+    if (IS_DEMO_MODE) {
+      const registered = loadDemoDb().customers.find(
+        (c) => (c.email && c.email.toLowerCase() === ident) || c.phone === ident,
+      );
+      if (registered) {
+        const userFromDb: User = {
+          id: registered.customer_id,
+          fullName: registered.full_name,
+          email: registered.email || '',
+          phone: registered.phone,
+          role: 'CUSTOMER',
+          type: 'CUSTOMER',
+          idNumber: registered.id_number,
+          licenseClass: registered.license_class,
+          licenseNumber: registered.license_number,
+          address: registered.address,
+        };
+        return {
+          access_token: `demo-jwt-${registered.customer_id}`,
+          user: userFromDb,
+          message: 'Đăng nhập thành công',
+        };
+      }
     }
     throw err;
   }
@@ -345,8 +425,8 @@ export async function registerCustomerApi(payload: {
     });
     return res.data || res;
   } catch (err) {
-    console.warn('Backend chưa kết nối, tự động tạo tài khoản demo offline:', err);
     const newId = `c0000000-0000-0000-0000-${Date.now().toString().slice(-12).padStart(12, '0')}`;
+    const licenseClass = payload.licenseClass ? (payload.licenseClass as any) : undefined;
     const newUser: User = {
       id: newId,
       fullName: payload.fullName,
@@ -354,15 +434,33 @@ export async function registerCustomerApi(payload: {
       email: payload.email,
       role: 'CUSTOMER',
       type: 'CUSTOMER',
-      idNumber: payload.idNumber || '079201000999',
-      licenseClass: (payload.licenseClass as any) || 'A1',
-      licenseNumber: payload.licenseNumber || 'A1-9999888',
-      address: payload.address || 'TP. Hồ Chí Minh',
+      idNumber: payload.idNumber || '',
+      licenseClass,
+      licenseNumber: payload.licenseNumber || '',
+      address: payload.address || '',
     };
+    if (IS_DEMO_MODE) {
+      const db = loadDemoDb();
+      db.customers.unshift({
+        customer_id: newId,
+        full_name: payload.fullName,
+        phone: payload.phone,
+        email: payload.email,
+        address: payload.address || '',
+        id_type: 'CCCD',
+        id_number: payload.idNumber || '',
+        license_class: licenseClass,
+        license_number: payload.licenseNumber || '',
+        kyc_status: 'PENDING',
+        is_restricted: false,
+        created_at: new Date().toISOString(),
+      });
+      saveDemoDb(db);
+    }
     return {
       access_token: `demo-jwt-${newId}`,
       user: newUser,
-      message: 'Đăng ký tài khoản thành công (chế độ offline)',
+      message: 'Đăng ký tài khoản thành công',
     };
   }
 }

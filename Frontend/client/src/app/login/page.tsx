@@ -3,15 +3,24 @@
 import { useState, Suspense } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { ArrowRight, CheckCircle2, Lock, Mail } from 'lucide-react';
 import Navbar from '@/components/Navbar';
+import Footer from '@/components/Footer';
+import BrandLogo from '@/components/BrandLogo';
 import { useAuth } from '@/context/auth-context';
+
+const MEMBER_PERKS = [
+  'Tự động điền thông tin KYC khi đặt xe, nhận xe tại trạm chỉ trong 5 phút',
+  'Theo dõi lịch sử đơn thuê, tiền cọc và biên bản bàn giao minh bạch',
+  'Nhận ưu đãi thành viên và mã giảm giá độc quyền cho các chuyến đi dài ngày',
+];
 
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const redirectUrl = searchParams.get('redirect') || '/';
 
-  const { login, quickLogin, isAuthenticated, user } = useAuth();
+  const { login, isAuthenticated, user } = useAuth();
 
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -38,231 +47,170 @@ function LoginForm() {
     }
   };
 
-  const handleQuickLogin = async (roleKey: 'CUSTOMER_A1' | 'CUSTOMER_A' | 'STAFF' | 'ADMIN') => {
-    setError('');
-    try {
-      setIsSubmitting(true);
-      await quickLogin(roleKey);
-      router.push(redirectUrl);
-    } catch (err: any) {
-      setError(err?.message || 'Đăng nhập nhanh thất bại.');
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col justify-between">
+    <div className="min-h-screen bg-[#fafafa] text-[#141419] flex flex-col">
       <Navbar />
 
-      <main className="flex-1 max-w-4xl w-full mx-auto px-4 py-12 flex flex-col items-center justify-center">
+      <main className="flex-1 max-w-[960px] w-full mx-auto px-4 py-12 md:py-16 flex flex-col items-center justify-center">
         {isAuthenticated && user && (
-          <div className="w-full max-w-md mb-6 p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm flex items-center justify-between">
+          <div className="w-full mb-6 p-4 rounded-2xl bg-[#12a05c]/10 border border-[#12a05c]/30 text-[#0F884E] text-sm flex flex-wrap items-center justify-between gap-3">
             <div>
-              <p className="font-semibold">Bạn đang đăng nhập là:</p>
-              <p className="text-xs text-emerald-700">{user.fullName} ({user.phone}) - {user.role}</p>
+              <p className="font-bold">Bạn đang đăng nhập với tài khoản {user.fullName}</p>
+              <p className="text-xs opacity-80">{user.phone || user.email}</p>
             </div>
             <button
+              type="button"
               onClick={() => router.push(redirectUrl)}
-              className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white font-medium px-3 py-1.5 rounded-lg transition"
+              className="inline-flex items-center gap-1.5 text-xs bg-[#12a05c] hover:bg-[#0F884E] text-white font-bold px-4 py-2 rounded-xl transition"
             >
-              Tiếp tục &rarr;
+              Tiếp tục
+              <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
         )}
 
-        <div className="w-full grid grid-cols-1 md:grid-cols-2 gap-8 bg-white rounded-2xl shadow-xl border border-slate-100 overflow-hidden">
-          {/* Traditional Login Form */}
-          <div className="p-8 flex flex-col justify-between">
+        <div className="w-full grid grid-cols-1 md:grid-cols-12 bg-white rounded-3xl shadow-[0_20px_50px_rgba(0,0,0,0.08)] border border-[#ebebef] overflow-hidden">
+          {/* Left: Clean Login Form */}
+          <div className="md:col-span-7 p-8 sm:p-10 flex flex-col justify-between">
             <div>
-              <div className="mb-6">
-                <span className="text-xs font-bold uppercase tracking-wider text-indigo-600">
-                  Tài khoản MOTO-GO
+              <div className="mb-7 space-y-1.5">
+                <span className="inline-block text-xs font-bold uppercase tracking-wider text-[#ff8800]">
+                  Tài khoản thành viên
                 </span>
-                <h1 className="text-2xl font-black text-slate-900 mt-1">Đăng Nhập</h1>
-                <p className="text-xs text-slate-500 mt-1">
-                  Đăng nhập để thuê xe, quản lý lịch sử hợp đồng và hồ sơ bằng lái.
+                <h1 className="text-2xl sm:text-3xl font-bold text-[#141419] tracking-tight">
+                  Đăng nhập MotoRental
+                </h1>
+                <p className="text-sm text-[#6a6a74]">
+                  Quản lý đơn thuê xe, lịch nhận trả và hồ sơ bằng lái của bạn.
                 </p>
               </div>
 
               {error && (
-                <div className="mb-4 p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs">
+                <div className="mb-5 p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
                   {error}
                 </div>
               )}
 
               <form onSubmit={handleSubmit} className="space-y-4">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block text-xs font-bold text-[#141419] mb-1.5">
                     Email hoặc Số điện thoại
                   </label>
-                  <input
-                    type="text"
-                    value={identifier}
-                    onChange={(e) => setIdentifier(e.target.value)}
-                    placeholder="VD: 0987654321 hoặc thuan.nguyen@example.com"
-                    className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition"
-                    required
-                  />
+                  <div className="relative">
+                    <Mail
+                      className="w-4 h-4 text-[#8a8a94] absolute left-3.5 top-1/2 -translate-y-1/2"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="text"
+                      value={identifier}
+                      onChange={(e) => setIdentifier(e.target.value)}
+                      placeholder="Nhập email hoặc số điện thoại"
+                      className="w-full text-sm pl-10 pr-4 py-3 rounded-xl border border-[#ced4da] bg-[#fafafa] focus:bg-white focus:outline-none focus:border-[#ffc709] focus:ring-2 focus:ring-[#ffc709]/30 transition"
+                      required
+                    />
+                  </div>
                 </div>
 
                 <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-semibold text-slate-700">
-                      Mật khẩu
-                    </label>
-                    <span className="text-[11px] text-indigo-600 hover:underline cursor-pointer">
-                      Quên mật khẩu?
-                    </span>
+                  <label className="block text-xs font-bold text-[#141419] mb-1.5">
+                    Mật khẩu
+                  </label>
+                  <div className="relative">
+                    <Lock
+                      className="w-4 h-4 text-[#8a8a94] absolute left-3.5 top-1/2 -translate-y-1/2"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Nhập mật khẩu của bạn"
+                      className="w-full text-sm pl-10 pr-4 py-3 rounded-xl border border-[#ced4da] bg-[#fafafa] focus:bg-white focus:outline-none focus:border-[#ffc709] focus:ring-2 focus:ring-[#ffc709]/30 transition"
+                      required
+                    />
                   </div>
-                  <input
-                    type="password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Nhập mật khẩu (demo: 123456)"
-                    className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition"
-                    required
-                  />
                 </div>
 
                 <button
                   type="submit"
                   disabled={isSubmitting}
-                  className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm rounded-xl shadow-md transition disabled:opacity-50"
+                  className="w-full py-3.5 bg-[#ffc709] hover:bg-[#f2ac00] text-[#141419] font-bold text-sm rounded-xl shadow-sm transition disabled:opacity-50 inline-flex items-center justify-center gap-2"
                 >
-                  {isSubmitting ? 'Đang xử lý...' : 'Đăng nhập'}
+                  <span>{isSubmitting ? 'Đang đăng nhập...' : 'Đăng nhập'}</span>
+                  {!isSubmitting && <ArrowRight className="w-4 h-4" />}
                 </button>
               </form>
             </div>
 
-            <div className="mt-6 pt-6 border-t border-slate-100 text-center text-xs text-slate-500">
-              Chưa có tài khoản khách hàng?{' '}
-              <Link href={`/register?redirect=${encodeURIComponent(redirectUrl)}`} className="text-indigo-600 font-bold hover:underline">
+            <div className="mt-8 pt-6 border-t border-[#ebebef] text-center text-sm text-[#6a6a74]">
+              Chưa có tài khoản?{' '}
+              <Link
+                href={`/register?redirect=${encodeURIComponent(redirectUrl)}`}
+                className="text-[#141419] font-bold border-b-2 border-[#ffc709] pb-0.5 hover:text-[#f2ac00] transition"
+              >
                 Đăng ký ngay
               </Link>
             </div>
           </div>
 
-          {/* Quick Demo Login Cards */}
-          <div className="bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white p-8 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center gap-2 mb-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-cyan-400 animate-pulse"></span>
-                <span className="text-xs font-bold text-cyan-300 uppercase tracking-wider">
-                  Dành Cho Giảng Viên & Chấm Demo
-                </span>
+          {/* Right: Editorial Brand Benefits Panel */}
+          <div className="md:col-span-5 relative bg-[#141419] text-white p-8 sm:p-10 flex flex-col justify-between overflow-hidden">
+            <div
+              className="absolute inset-0 bg-cover bg-center opacity-30"
+              style={{ backgroundImage: "url('/images/hero-vietnam.jpg')" }}
+              aria-hidden="true"
+            />
+            <div
+              className="absolute inset-0 bg-gradient-to-b from-[#141419]/85 via-[#141419]/80 to-[#141419]/95"
+              aria-hidden="true"
+            />
+
+            <div className="relative z-10 space-y-6">
+              <BrandLogo variant="light" />
+              <div className="space-y-2">
+                <h2 className="text-xl font-bold leading-snug">
+                  Sẵn sàng cho hành trình khám phá tiếp theo
+                </h2>
+                <p className="text-xs text-white/75 leading-relaxed">
+                  Trải nghiệm dịch vụ thuê xe máy minh bạch, nhanh gọn và an tâm trên mọi cung đường.
+                </p>
               </div>
-              <h2 className="text-xl font-black text-white">
-                ⚡ Đăng Nhập Nhanh 1-Click
-              </h2>
-              <p className="text-xs text-slate-300 mt-1 mb-6 leading-relaxed">
-                Tài khoản mô phỏng các vai trò nghiệp vụ thực tế trong đề tài SE100 để kiểm thử logic và phân quyền:
-              </p>
 
-              <div className="space-y-3">
-                {/* Customer A1 */}
-                <button
-                  type="button"
-                  onClick={() => handleQuickLogin('CUSTOMER_A1')}
-                  disabled={isSubmitting}
-                  className="w-full text-left p-3.5 rounded-xl bg-slate-800/90 hover:bg-indigo-900/60 border border-slate-700 hover:border-indigo-400/80 transition group shadow-sm"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-white group-hover:text-indigo-300 transition">
-                      Khách hàng: Nguyễn Văn Thuận
-                    </span>
-                    <span className="text-[10px] bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded font-mono font-semibold border border-emerald-400/30">
-                      Bằng A1 (&le;125cc)
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-slate-400 mt-1 flex justify-between">
-                    <span>SĐT: 0987654321</span>
-                    <span className="text-cyan-400 font-medium">Bấm đăng nhập &rarr;</span>
-                  </div>
-                </button>
-
-                {/* Customer A */}
-                <button
-                  type="button"
-                  onClick={() => handleQuickLogin('CUSTOMER_A')}
-                  disabled={isSubmitting}
-                  className="w-full text-left p-3.5 rounded-xl bg-slate-800/90 hover:bg-indigo-900/60 border border-slate-700 hover:border-indigo-400/80 transition group shadow-sm"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-white group-hover:text-indigo-300 transition">
-                      Khách hàng: Lê Văn Trạng
-                    </span>
-                    <span className="text-[10px] bg-indigo-500/30 text-indigo-200 px-2 py-0.5 rounded font-mono font-semibold border border-indigo-400/40">
-                      Bằng A (Tất cả xe)
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-slate-400 mt-1 flex justify-between">
-                    <span>SĐT: 0912345678</span>
-                    <span className="text-cyan-400 font-medium">Bấm đăng nhập &rarr;</span>
-                  </div>
-                </button>
-
-                {/* Staff Q1 */}
-                <button
-                  type="button"
-                  onClick={() => handleQuickLogin('STAFF')}
-                  disabled={isSubmitting}
-                  className="w-full text-left p-3.5 rounded-xl bg-slate-800/90 hover:bg-amber-950/60 border border-slate-700 hover:border-amber-400/80 transition group shadow-sm"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-white group-hover:text-amber-300 transition">
-                      Nhân viên: Trần Đình Sang
-                    </span>
-                    <span className="text-[10px] bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded font-mono font-semibold border border-amber-400/30">
-                      Staff Trạm Q1
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-slate-400 mt-1 flex justify-between">
-                    <span>SĐT: 0933445566</span>
-                    <span className="text-amber-400 font-medium">Bấm đăng nhập &rarr;</span>
-                  </div>
-                </button>
-
-                {/* Admin */}
-                <button
-                  type="button"
-                  onClick={() => handleQuickLogin('ADMIN')}
-                  disabled={isSubmitting}
-                  className="w-full text-left p-3.5 rounded-xl bg-slate-800/90 hover:bg-red-950/60 border border-slate-700 hover:border-red-400/80 transition group shadow-sm"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-white group-hover:text-red-300 transition">
-                      Quản trị viên (Admin)
-                    </span>
-                    <span className="text-[10px] bg-red-500/20 text-red-300 px-2 py-0.5 rounded font-mono font-semibold border border-red-400/30">
-                      Hệ thống Quản lý
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-slate-400 mt-1 flex justify-between">
-                    <span>admin@motogo.vn</span>
-                    <span className="text-red-400 font-medium">Bấm đăng nhập &rarr;</span>
-                  </div>
-                </button>
-              </div>
+              <ul className="space-y-3.5 pt-2">
+                {MEMBER_PERKS.map((perk) => (
+                  <li key={perk} className="flex items-start gap-2.5 text-xs text-white/90 leading-relaxed">
+                    <CheckCircle2 className="w-4 h-4 text-[#ffc709] shrink-0 mt-0.5" />
+                    <span>{perk}</span>
+                  </li>
+                ))}
+              </ul>
             </div>
 
-            <div className="mt-6 pt-4 border-t border-slate-800 text-[11px] text-slate-400 text-center">
-              💡 Phù hợp để trình chiếu và kiểm tra chức năng ngay cả khi không có kết nối Supabase Cloud.
+            <div className="relative z-10 mt-8 pt-5 border-t border-white/15 text-xs text-white/70">
+              Cần hỗ trợ nhanh? Gọi{' '}
+              <a href="tel:02633821122" className="text-[#ffc709] font-bold hover:underline">
+                0263 382 1122
+              </a>
             </div>
           </div>
         </div>
       </main>
 
-      <footer className="py-6 text-center text-xs text-slate-400">
-        © 2026 MOTO-GO Platform • Đồ Án SE100 & SE113
-      </footer>
+      <Footer />
     </div>
   );
 }
 
 export default function LoginPage() {
   return (
-    <Suspense fallback={<div className="min-h-screen bg-slate-50 flex items-center justify-center text-slate-500">Đang tải...</div>}>
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-[#fafafa] flex items-center justify-center text-[#6a6a74]">
+          Đang tải...
+        </div>
+      }
+    >
       <LoginForm />
     </Suspense>
   );

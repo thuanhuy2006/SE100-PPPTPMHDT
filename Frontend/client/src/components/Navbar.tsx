@@ -1,129 +1,230 @@
 'use client';
 
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
+import { LogOut, Menu, User as UserIcon, X } from 'lucide-react';
+import BrandLogo from '@/components/BrandLogo';
 import { useAuth } from '@/context/auth-context';
 
-export default function Navbar() {
+const NAV_LINKS = [
+  { href: '/', label: 'Trang chủ' },
+  { href: '/vehicles', label: 'Thuê xe máy' },
+  { href: '/blog', label: 'Cẩm nang du lịch' },
+  { href: '/my-rentals', label: 'Đơn thuê của tôi' },
+];
+
+export default function Navbar({ transparent = false }: { transparent?: boolean }) {
   const { user, isAuthenticated, logout } = useAuth();
+  const pathname = usePathname();
   const router = useRouter();
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
+
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 36);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
 
   const handleLogout = () => {
     logout();
+    setMobileOpen(false);
     router.push('/');
   };
 
-  const getRoleBadge = () => {
-    if (!user) return null;
-    if (user.role === 'ADMIN') {
-      return (
-        <span className="text-xs bg-red-500/20 text-red-300 font-medium px-2 py-0.5 rounded border border-red-500/30">
-          Admin
-        </span>
-      );
-    }
-    if (user.role === 'STAFF') {
-      return (
-        <span className="text-xs bg-amber-500/20 text-amber-300 font-medium px-2 py-0.5 rounded border border-amber-500/30">
-          Staff Q1
-        </span>
-      );
-    }
-    return (
-      <span className="text-xs bg-emerald-500/20 text-emerald-300 font-medium px-2 py-0.5 rounded border border-emerald-500/30">
-        Bằng {user.licenseClass || 'A1'}
-      </span>
-    );
+  const isActive = (href: string) => {
+    if (href === '/') return pathname === '/';
+    return pathname?.startsWith(href);
   };
 
-  return (
-    <header className="bg-slate-900 border-b border-slate-800 text-white sticky top-0 z-50 shadow-md">
-      <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between">
-        {/* Brand / Logo */}
-        <div className="flex items-center gap-3">
-          <Link href="/" className="flex items-center gap-2 group">
-            <span className="text-2xl font-black bg-gradient-to-r from-indigo-400 to-cyan-400 bg-clip-text text-transparent group-hover:opacity-90 transition">
-              MOTO-GO
-            </span>
-          </Link>
-          <span className="hidden sm:inline-block text-[11px] bg-indigo-500/20 text-indigo-300 font-semibold px-2 py-0.5 rounded border border-indigo-400/30">
-            SE100 Giữa Kỳ
-          </span>
-        </div>
+  // Match motogo.vn: homepage starts transparent over hero and turns solid #000 on scroll;
+  // inner pages stay crisp white with #ced4da bottom border.
+  const isDarkSurface = transparent;
+  const headerClass = transparent
+    ? scrolled
+      ? 'fixed top-0 left-0 right-0 z-50 bg-black/95 backdrop-blur-md text-white shadow-lg transition-colors duration-200'
+      : 'fixed top-0 left-0 right-0 z-50 bg-transparent text-white transition-colors duration-200'
+    : 'sticky top-0 z-50 bg-white/95 backdrop-blur-md text-[#141419] border-b border-[#ced4da]';
 
-        {/* Navigation Links */}
-        <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-300">
-          <Link href="/" className="hover:text-white transition">
-            Trang chủ
-          </Link>
-          <Link href="/vehicles" className="hover:text-white transition">
-            Dòng xe
-          </Link>
-          <Link href="/blog" className="hover:text-white transition">
-            Cẩm nang
-          </Link>
-          <Link
-            href="/my-rentals"
-            className="text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 px-3 py-1.5 rounded-lg transition"
-          >
-            Đơn thuê của tôi
-          </Link>
+  return (
+    <header className={headerClass}>
+      <div className="max-w-[1200px] mx-auto px-4 h-[72px] flex items-center justify-between gap-6">
+        {/* Custom MotoRental Logo */}
+        <Link href="/" className="flex items-center shrink-0 hover:opacity-90 transition">
+          <BrandLogo variant={isDarkSurface ? 'light' : 'dark'} />
+        </Link>
+
+        {/* Desktop Nav */}
+        <nav aria-label="Điều hướng chính" className="hidden md:flex items-center gap-7">
+          {NAV_LINKS.map((item) => {
+            const active = isActive(item.href);
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                className={`text-[15px] font-semibold transition relative py-1 ${
+                  active
+                    ? isDarkSurface
+                      ? 'text-[#ffc709]'
+                      : 'text-[#141419] after:absolute after:left-0 after:right-0 after:-bottom-0.5 after:h-[2.5px] after:bg-[#ffc709] after:rounded-full'
+                    : isDarkSurface
+                      ? 'text-white/90 hover:text-[#ffc709]'
+                      : 'text-[#141419]/80 hover:text-[#ffc709]'
+                }`}
+              >
+                {item.label}
+              </Link>
+            );
+          })}
         </nav>
 
-        {/* Auth status & User Profile */}
+        {/* Right Actions */}
         <div className="flex items-center gap-3">
           {isAuthenticated && user ? (
-            <div className="flex items-center gap-3">
-              <div className="flex items-center gap-2 bg-slate-800/80 border border-slate-700/80 px-3 py-1.5 rounded-xl">
-                <div className="w-7 h-7 rounded-full bg-gradient-to-tr from-indigo-500 to-cyan-400 flex items-center justify-center text-xs font-bold text-white shadow-sm">
-                  {user.fullName ? user.fullName.charAt(0).toUpperCase() : 'U'}
-                </div>
-                <div className="flex flex-col text-left">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-xs font-semibold text-slate-100 max-w-[120px] truncate">
-                      {user.fullName}
-                    </span>
-                    {getRoleBadge()}
-                  </div>
-                  <span className="text-[10px] text-slate-400 truncate">
-                    {user.phone}
-                  </span>
-                </div>
-              </div>
-
+            <div className="hidden sm:flex items-center gap-2">
               <Link
                 href="/profile/kyc"
-                className="hidden sm:inline-block text-xs text-slate-300 hover:text-white border border-slate-700 hover:border-slate-500 px-2.5 py-1.5 rounded-lg transition"
-                title="Hồ sơ giấy phép lái xe"
+                className={`flex items-center gap-2.5 px-3 py-1.5 rounded-lg border transition ${
+                  isDarkSurface
+                    ? 'bg-white/10 border-white/20 hover:bg-white/15 text-white'
+                    : 'bg-[#fafafa] border-[#ebebef] hover:border-[#ffc709] text-[#141419]'
+                }`}
+                title="Hồ sơ & Giấy phép lái xe"
               >
-                Hồ sơ
+                <div className="w-7 h-7 rounded-full bg-[#ffc709] text-[#141419] flex items-center justify-center text-xs font-extrabold">
+                  {user.fullName ? user.fullName.charAt(0).toUpperCase() : 'U'}
+                </div>
+                <div className="flex flex-col text-left leading-tight">
+                  <span className="text-xs font-bold max-w-[115px] truncate">{user.fullName}</span>
+                  <span
+                    className={`text-[10px] font-medium ${
+                      isDarkSurface ? 'text-white/70' : 'text-[#6a6a74]'
+                    }`}
+                  >
+                    {user.role === 'CUSTOMER'
+                      ? user.licenseClass
+                        ? `Bằng ${user.licenseClass}`
+                        : 'Chưa cập nhật GPLX'
+                      : user.role}
+                  </span>
+                </div>
               </Link>
 
               <button
+                type="button"
                 onClick={handleLogout}
-                className="text-xs text-rose-300 hover:text-white hover:bg-rose-600/30 border border-rose-500/30 px-2.5 py-1.5 rounded-lg transition"
+                aria-label="Đăng xuất"
+                title="Đăng xuất"
+                className={`p-2 rounded-lg border transition ${
+                  isDarkSurface
+                    ? 'border-white/20 text-white/80 hover:text-[#ffc709] hover:border-[#ffc709]'
+                    : 'border-[#ebebef] text-[#6a6a74] hover:text-rose-600 hover:bg-rose-50'
+                }`}
               >
-                Đăng xuất
+                <LogOut className="w-4 h-4" />
               </button>
             </div>
           ) : (
-            <div className="flex items-center gap-2">
+            <div className="hidden sm:flex items-center gap-2.5">
               <Link
                 href="/login"
-                className="text-xs text-slate-200 hover:text-white font-medium px-3 py-1.5 rounded-lg hover:bg-slate-800 transition"
+                className={`text-sm font-semibold px-3.5 py-2 rounded-lg transition ${
+                  isDarkSurface
+                    ? 'text-white hover:text-[#ffc709]'
+                    : 'text-[#141419] hover:bg-[#fafafa]'
+                }`}
               >
                 Đăng nhập
               </Link>
               <Link
                 href="/register"
-                className="text-xs font-semibold bg-gradient-to-r from-indigo-500 to-cyan-500 hover:from-indigo-600 hover:to-cyan-600 text-white px-3.5 py-1.5 rounded-lg shadow-sm transition"
+                className="text-sm font-bold bg-[#ffc709] hover:bg-[#f2ac00] text-[#141419] px-4 py-2 rounded-lg transition"
               >
                 Đăng ký
               </Link>
             </div>
           )}
+
+          {/* Mobile Hamburger */}
+          <button
+            type="button"
+            onClick={() => setMobileOpen((prev) => !prev)}
+            aria-label={mobileOpen ? 'Đóng menu' : 'Mở menu'}
+            aria-expanded={mobileOpen}
+            className={`md:hidden p-2 rounded-lg border transition ${
+              isDarkSurface
+                ? 'border-white/25 text-white hover:bg-white/10'
+                : 'border-[#ced4da] text-[#141419] hover:bg-[#fafafa]'
+            }`}
+          >
+            {mobileOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+          </button>
         </div>
       </div>
+
+      {/* Mobile Drawer */}
+      {mobileOpen && (
+        <div className="md:hidden bg-white text-[#141419] border-t border-[#ebebef] px-4 pt-3 pb-5 space-y-3 shadow-xl">
+          <nav className="flex flex-col gap-1">
+            {NAV_LINKS.map((item) => (
+              <Link
+                key={item.href}
+                href={item.href}
+                onClick={() => setMobileOpen(false)}
+                className={`px-3.5 py-2.5 rounded-lg text-sm font-semibold transition ${
+                  isActive(item.href)
+                    ? 'bg-[#ffc709] text-[#141419]'
+                    : 'text-[#141419] hover:bg-[#fafafa]'
+                }`}
+              >
+                {item.label}
+              </Link>
+            ))}
+          </nav>
+
+          <div className="pt-3 border-t border-[#ebebef]">
+            {isAuthenticated && user ? (
+              <div className="grid grid-cols-2 gap-2">
+                <Link
+                  href="/profile/kyc"
+                  onClick={() => setMobileOpen(false)}
+                  className="flex items-center justify-center gap-1.5 py-2.5 rounded-lg border border-[#ced4da] text-sm font-semibold"
+                >
+                  <UserIcon className="w-4 h-4" />
+                  Hồ sơ KYC
+                </Link>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="flex items-center justify-center gap-1.5 py-2.5 rounded-lg border border-rose-200 text-rose-600 text-sm font-semibold"
+                >
+                  <LogOut className="w-4 h-4" />
+                  Đăng xuất
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-2">
+                <Link
+                  href="/login"
+                  onClick={() => setMobileOpen(false)}
+                  className="flex items-center justify-center py-2.5 rounded-lg border border-[#ced4da] text-sm font-semibold"
+                >
+                  Đăng nhập
+                </Link>
+                <Link
+                  href="/register"
+                  onClick={() => setMobileOpen(false)}
+                  className="flex items-center justify-center py-2.5 rounded-lg bg-[#ffc709] text-[#141419] text-sm font-bold"
+                >
+                  Đăng ký
+                </Link>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </header>
   );
 }
