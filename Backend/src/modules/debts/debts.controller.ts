@@ -23,6 +23,14 @@ export class DebtsController {
     return this.debtsService.findAll({ customerId, status });
   }
 
+  @Get('summary')
+  @Roles('ADMIN', 'MANAGER', 'STAFF')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Tổng hợp số lượng và tổng tiền công nợ chưa thanh toán' })
+  async getSummary() {
+    return this.debtsService.getSummary();
+  }
+
   @Get(':id')
   @Roles('ADMIN', 'MANAGER', 'STAFF')
   @ApiBearerAuth()

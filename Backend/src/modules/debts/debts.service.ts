@@ -39,6 +39,25 @@ export class DebtsService {
     return (data || []) as ReceivableDebt[];
   }
 
+  async getSummary(): Promise<{ total_unpaid_amount: number; count: number }> {
+    const { data, error } = await this.supabaseService
+      .getClient()
+      .from('receivable_debts')
+      .select('amount')
+      .in('status', ['UNPAID', 'OVERDUE']);
+
+    if (error) {
+      throw new BadRequestException(`Failed to summarize debts: ${error.message}`);
+    }
+
+    const rows = data || [];
+    const total_unpaid_amount = rows.reduce((sum: number, row: any) => sum + Number(row.amount || 0), 0);
+    return {
+      total_unpaid_amount,
+      count: rows.length,
+    };
+  }
+
   /**
    * TODO [DEBT-02] Get Debt Detail
    * Assigned to: TRẠNG

@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { CreateCustomerDto } from './dto/create-customer.dto';
 import { UpdateCustomerDto } from './dto/update-customer.dto';
@@ -29,7 +29,14 @@ export class CustomersService {
     }
   }
 
-  async findOne(customerId: string): Promise<any> {
+  private assertCustomerAccess(customerId: string, callerUser?: any): void {
+    if (callerUser?.role === 'CUSTOMER' && callerUser.profile?.customer_id !== customerId) {
+      throw new ForbiddenException('Bạn chỉ có quyền truy cập hồ sơ của chính mình');
+    }
+  }
+
+  async findOne(customerId: string, callerUser?: any): Promise<any> {
+    this.assertCustomerAccess(customerId, callerUser);
     const client = this.supabaseService.getClient();
     if (!client) {
       throw new NotFoundException(`Customer with ID ${customerId} not found`);
@@ -96,6 +103,7 @@ export class CustomersService {
   }
 
   async update(customerId: string, dto: UpdateCustomerDto, callerUser?: any): Promise<any> {
+    this.assertCustomerAccess(customerId, callerUser);
     const client = this.supabaseService.getClient();
     if (!client) {
       throw new BadRequestException('Kết nối CSDL Supabase chưa sẵn sàng');
@@ -122,7 +130,11 @@ export class CustomersService {
     return data;
   }
 
-  async checkEligibility(customerId: string): Promise<{ eligible: boolean; reason?: string; debts?: any[] }> {
+  async checkEligibility(
+    customerId: string,
+    callerUser?: any,
+  ): Promise<{ eligible: boolean; reason?: string; debts?: any[] }> {
+    this.assertCustomerAccess(customerId, callerUser);
     try {
       const client = this.supabaseService.getClient();
       if (!client) {

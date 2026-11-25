@@ -101,6 +101,20 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow)', () => {
       expect(res.paymentUrl).toBeUndefined();
     });
 
+    it('Phải chặn CUSTOMER tự tạo thanh toán CASH/BANK_TRANSFER (ForbiddenException)', async () => {
+      await expect(
+        service.createPayment(
+          {
+            agreement_id: 'agr-1',
+            amount: 300000,
+            payment_method: 'CASH',
+            transaction_type: 'DEPOSIT',
+          },
+          { role: 'CUSTOMER', profile: { customer_id: 'c-1' } },
+        ),
+      ).rejects.toThrow('Chỉ nhân viên trạm hoặc quản trị viên');
+    });
+
     it('Phải sinh URL thanh toán VNPAY khi chọn phương thức VNPAY (status = PENDING)', async () => {
       const res = await service.createPayment({
         agreement_id: 'agr-1',

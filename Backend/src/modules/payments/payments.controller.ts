@@ -4,6 +4,7 @@ import { PaymentsService } from './payments.service';
 import { CreatePaymentDto } from './dto/create-payment.dto';
 import { VnPayCallbackDto } from './dto/vnpay-callback.dto';
 import { JwtAuthGuard } from '../../core/auth/guards/jwt-auth.guard';
+import { CurrentUser } from '../../core/auth/decorators/current-user.decorator';
 
 @ApiTags('Payments (Thanh toán & Cổng VNPay)')
 @Controller('payments')
@@ -14,8 +15,8 @@ export class PaymentsController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Khởi tạo giao dịch thanh toán (Cọc, Tiền thuê, Phí phát sinh)' })
-  async createPayment(@Body() dto: CreatePaymentDto) {
-    return this.paymentsService.createPayment(dto);
+  async createPayment(@Body() dto: CreatePaymentDto, @CurrentUser() user: any) {
+    return this.paymentsService.createPayment(dto, user);
   }
 
   @Get('vnpay-callback')

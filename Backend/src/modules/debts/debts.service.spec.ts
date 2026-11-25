@@ -14,6 +14,10 @@ describe('DebtsService (Receivable Debts & Restriction Toggle)', () => {
           error: null,
         }),
         eq: jest.fn().mockImplementation(() => chain),
+        in: jest.fn().mockResolvedValue({
+          data: [{ amount: 500000 }, { amount: 300000 }],
+          error: null,
+        }),
         then: (resolve: any) => resolve({ data: [], count: 0, error: null }),
       };
       return chain;
@@ -92,6 +96,11 @@ describe('DebtsService (Receivable Debts & Restriction Toggle)', () => {
     it('Phải tìm được thông tin khoản nợ từ findOne', async () => {
       const debt = await service.findOne('d-1');
       expect(debt.debt_id).toBe('d-1');
+    });
+
+    it('Phải tính đúng tổng tiền và số lượng công nợ chưa thanh toán từ getSummary', async () => {
+      const summary = await service.getSummary();
+      expect(summary).toEqual({ total_unpaid_amount: 800000, count: 2 });
     });
   });
 });

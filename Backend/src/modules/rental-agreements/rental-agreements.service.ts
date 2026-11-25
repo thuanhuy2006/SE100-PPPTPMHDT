@@ -2,6 +2,7 @@ import {
   Injectable,
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   NotFoundException,
   NotImplementedException,
 } from '@nestjs/common';
@@ -595,10 +596,16 @@ export class RentalAgreementsService {
     };
   }
 
+  private assertAgreementOwnership(agreement: any, callerUser?: any): void {
+    if (callerUser?.role === 'CUSTOMER' && agreement.customer_id !== callerUser.profile?.customer_id) {
+      throw new ForbiddenException('Bạn chỉ có quyền thao tác trên hợp đồng thuê của chính mình');
+    }
+  }
+
   /**
    * [FR-08 / Section 6.6] Modify Booking Before Pickup Date
    */
-  async modifyBooking(agreementId: string, dto: ModifyBookingDto): Promise<any> {
+  async modifyBooking(agreementId: string, dto: ModifyBookingDto, callerUser?: any): Promise<any> {
     const client = this.supabaseService.getClient();
     const { data: agreement } = await client
       .from('rental_agreements')
@@ -609,6 +616,8 @@ export class RentalAgreementsService {
     if (!agreement) {
       throw new NotFoundException(`Rental agreement '${agreementId}' not found`);
     }
+
+    this.assertAgreementOwnership(agreement, callerUser);
 
     if (!['PENDING_DEPOSIT', 'CONFIRMED'].includes(agreement.status)) {
       throw new BadRequestException(
@@ -970,7 +979,7 @@ export class RentalAgreementsService {
   /**
    * [FR-12 / Section 6.7 / Scenario 10] Extend Active Rental Duration
    */
-  async extendRental(agreementId: string, dto: ExtendRentalDto): Promise<any> {
+  async extendRental(agreementId: string, dto: ExtendRentalDto, callerUser?: any): Promise<any> {
     const client = this.supabaseService.getClient();
 
     const { data: agreement } = await client
@@ -982,6 +991,8 @@ export class RentalAgreementsService {
     if (!agreement) {
       throw new NotFoundException(`Rental agreement '${agreementId}' not found`);
     }
+
+    this.assertAgreementOwnership(agreement, callerUser);
 
     if (agreement.status !== 'CHECKED_OUT') {
       throw new BadRequestException('Only active (CHECKED_OUT) agreements can be extended');
@@ -1176,6 +1187,7 @@ export class RentalAgreementsService {
     agreementId: string,
     reason?: string,
     cancelReasonType: CancelReason = 'CUSTOMER_CANCELLED',
+    callerUser?: any,
   ): Promise<any> {
     const client = this.supabaseService.getClient();
     const { data: agreement } = await client
@@ -1187,6 +1199,10 @@ export class RentalAgreementsService {
     if (!agreement) {
       throw new NotFoundException(`Rental agreement '${agreementId}' not found`);
     }
+
+    this.assertAgreementOwnership(agreement, callerUser);
+    const effectiveCancelReason: CancelReason =
+      callerUser?.role === 'CUSTOMER' ? 'CUSTOMER_CANCELLED' : cancelReasonType;
 
     if (['COMPLETED', 'CANCELLED'].includes(agreement.status)) {
       throw new BadRequestException(`Cannot cancel an agreement in '${agreement.status}' status`);
@@ -1210,7 +1226,7 @@ export class RentalAgreementsService {
     const refundableReasons: CancelReason[] = ['CUSTOMER_CANCELLED', 'COMPANY_FAULT'];
     const hasPaidDeposit = ['DEPOSITED', 'FULLY_PAID'].includes(agreement.payment_status);
     const refundAmount =
-      hasPaidDeposit && refundableReasons.includes(cancelReasonType)
+      hasPaidDeposit && refundableReasons.includes(effectiveCancelReason)
         ? Number(agreement.deposit_amount || 0)
         : 0;
 
@@ -1218,7 +1234,7 @@ export class RentalAgreementsService {
       .from('rental_agreements')
       .update({
         status: 'CANCELLED',
-        cancel_reason: cancelReasonType,
+        cancel_reason: effectiveCancelReason,
         booking_expires_at: null,
         note: reason ? `${agreement.note ? agreement.note + ' | ' : ''}Cancelled: ${reason}` : agreement.note,
       })
@@ -1239,10 +1255,10 @@ export class RentalAgreementsService {
       success: true,
       message:
         refundAmount > 0
-          ? `Agreement cancelled (${cancelReasonType}). 100% deposit (${refundAmount} VND) refunded.`
-          : `Agreement cancelled (${cancelReasonType}). Deposit forfeited.`,
+          ? `Agreement cancelled (${effectiveCancelReason}). 100% deposit (${refundAmount} VND) refunded.`
+          : `Agreement cancelled (${effectiveCancelReason}). Deposit forfeited.`,
       agreement_id: agreementId,
-      cancel_reason: cancelReasonType,
+      cancel_reason: effectiveCancelReason,
       refund_amount: refundAmount,
     };
   }
@@ -1335,16 +1351,24 @@ export class RentalAgreementsService {
    * TODO [AGREEMENT-05] Query Agreements with Filters
    * Assigned to: THUẬN
    */
-  async findAll(query: QueryAgreementDto): Promise<any[]> {
+  async findAll(query: QueryAgreementDto, callerUser?: any): Promise<any[]> {
     const client = this.supabaseService.getClient();
+    let effectiveCustomerId = query.customerId;
+    if (callerUser?.role === 'CUSTOMER') {
+      if (!callerUser.profile?.customer_id) {
+        return [];
+      }
+      effectiveCustomerId = callerUser.profile.customer_id;
+    }
+
     let req = client
       .from('rental_agreements')
       .select(
         '*, items:rental_agreement_items(*), customer:customers(*), pickup_branch:branches!pickup_branch_id(*), return_branch:branches!return_branch_id(*)',
       );
 
-    if (query.customerId) {
-      req = req.eq('customer_id', query.customerId);
+    if (effectiveCustomerId) {
+      req = req.eq('customer_id', effectiveCustomerId);
     }
     if (query.pickupBranchId) {
       req = req.eq('pickup_branch_id', query.pickupBranchId);
@@ -1370,7 +1394,7 @@ export class RentalAgreementsService {
    * TODO [AGREEMENT-06] Get Single Agreement Detailed View
    * Assigned to: THUẬN
    */
-  async findOne(agreementId: string): Promise<any> {
+  async findOne(agreementId: string, callerUser?: any): Promise<any> {
     const client = this.supabaseService.getClient();
     const { data, error } = await client
       .from('rental_agreements')
@@ -1383,6 +1407,7 @@ export class RentalAgreementsService {
     if (error || !data) {
       throw new NotFoundException(`Rental agreement '${agreementId}' not found`);
     }
+    this.assertAgreementOwnership(data, callerUser);
     return data;
   }
 }

@@ -1,4 +1,10 @@
-import { Injectable, NotFoundException, BadRequestException, NotImplementedException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  ForbiddenException,
+  NotImplementedException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as crypto from 'crypto';
 import { SupabaseService } from '../../core/supabase/supabase.service';
@@ -34,8 +40,16 @@ export class PaymentsService {
    *
    * Input: `dto: CreatePaymentDto`
    */
-  async createPayment(dto: CreatePaymentDto): Promise<any> {
+  async createPayment(dto: CreatePaymentDto, callerUser?: any): Promise<any> {
+    const staffRoles = ['ADMIN', 'MANAGER', 'STAFF'];
+
     if (dto.payment_method === 'CASH' || dto.payment_method === 'BANK_TRANSFER') {
+      if (callerUser && !staffRoles.includes(callerUser.role)) {
+        throw new ForbiddenException(
+          'Chỉ nhân viên trạm hoặc quản trị viên mới được xác nhận thanh toán trực tiếp (Tiền mặt / Chuyển khoản)',
+        );
+      }
+
       // 1. Insert direct successful payment transaction
       const { data: transaction, error } = await this.supabaseService
         .getClient()
@@ -90,6 +104,19 @@ export class PaymentsService {
     }
 
     if (dto.payment_method === 'VNPAY') {
+      if (callerUser?.role === 'CUSTOMER' && dto.agreement_id) {
+        const { data: ag } = await this.supabaseService
+          .getClient()
+          .from('rental_agreements')
+          .select('customer_id')
+          .eq('agreement_id', dto.agreement_id)
+          .single();
+
+        if (!ag || ag.customer_id !== callerUser.profile?.customer_id) {
+          throw new ForbiddenException('Bạn chỉ được khởi tạo thanh toán cho hợp đồng của chính mình');
+        }
+      }
+
       // 1. Insert pending transaction
       const { data: transaction, error } = await this.supabaseService
         .getClient()
