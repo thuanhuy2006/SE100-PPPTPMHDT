@@ -1,26 +1,24 @@
 'use client';
 
 import React, { useState } from 'react';
-import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Eye, EyeOff, ShieldCheck, ArrowRight, User, AlertCircle } from 'lucide-react';
+import {
+  Eye,
+  EyeOff,
+  ArrowRight,
+  User,
+  AlertCircle,
+  Bike,
+  MapPin,
+  ShieldCheck,
+} from 'lucide-react';
 import { loginAdmin, quickLoginAdmin } from '@/services/auth.service';
 import { IS_DEMO_MODE } from '@/services/demo-store';
+import { useToast } from '@/components/ToastProvider';
 
-/**
- * ============================================================================
- * LOGIN SCREEN - MOTOR RENTAL ADMIN & OPERATIONS PORTAL
- * ============================================================================
- * Design System: DESIGN.md (Airtable-inspired editorial workflow interface)
- * - Canvas: surface-soft (#f8fafc)
- * - Card: white (#ffffff) with hairline border (#dddddd), rounded-md (10px)
- * - Primary action: button-primary near-black (#181d26)
- * - Typography: Inter, max weight 500 (font-medium)
- * - Authentication: 100% live Supabase Auth via NestJS Backend (Port 5000)
- * ============================================================================
- */
 export default function LoginPage() {
   const router = useRouter();
+  const toast = useToast();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -41,102 +39,182 @@ export default function LoginPage() {
     }
 
     setLoading(true);
-
     try {
-      // Authenticate strictly with Backend NestJS -> Supabase Cloud Auth
-      await loginAdmin(trimmedEmail, trimmedPassword);
-      router.push('/');
+      await loginAdmin(trimmedEmail, trimmedPassword, rememberMe);
+      router.replace('/');
     } catch (err: any) {
-      console.warn('Backend login notice:', err.message);
       setErrorMessage(
-        err.message || 'Đăng nhập không thành công. Vui lòng kiểm tra lại tài khoản hoặc mật khẩu.',
+        err.message || 'Đăng nhập không thành công. Vui lòng kiểm tra lại thông tin.',
       );
     } finally {
       setLoading(false);
     }
   };
 
+  const handleQuickLogin = async (role: 'ADMIN' | 'MANAGER' | 'STAFF') => {
+    setErrorMessage(null);
+    setLoading(true);
+    try {
+      await quickLoginAdmin(role, rememberMe);
+      router.replace('/');
+    } catch (err: any) {
+      setErrorMessage(err.message || 'Không thể đăng nhập nhanh.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   return (
-    <div className="min-h-screen bg-surface-soft flex flex-col justify-between py-10 px-4 sm:px-6 lg:px-8 font-sans">
-      {/* Top Branding Bar */}
-      <div className="w-full max-w-md mx-auto flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
-          <div className="w-7 h-7 rounded-sm bg-primary text-on-primary flex items-center justify-center font-medium text-sm">
+    <div className="min-h-screen flex font-sans bg-surface-soft">
+      {/* Left Brand Panel */}
+      <aside className="hidden lg:flex lg:w-[46%] xl:w-[44%] bg-surface-dark text-on-dark flex-col justify-between p-12 relative overflow-hidden">
+        <div
+          className="absolute inset-0 opacity-[0.06] pointer-events-none"
+          style={{
+            backgroundImage:
+              'radial-gradient(circle at 20% 20%, #ffffff 1px, transparent 1px), radial-gradient(circle at 80% 80%, #ffffff 1px, transparent 1px)',
+            backgroundSize: '36px 36px',
+          }}
+        />
+
+        {/* Brand Logo */}
+        <div className="relative z-10 flex items-center gap-3">
+          <div className="w-9 h-9 rounded-sm bg-white text-ink flex items-center justify-center font-semibold text-base">
             M
           </div>
-          <span className="font-medium text-ink text-base tracking-tight">MotoRental</span>
+          <div>
+            <span className="font-semibold text-white text-lg tracking-tight block leading-none">
+              MotoRental
+            </span>
+            <span className="text-[11px] text-on-dark-muted tracking-wider uppercase block mt-1">
+              Đà Lạt Operations
+            </span>
+          </div>
         </div>
-        <span className="text-xs text-subtle font-mono">Backend API Port 5000</span>
-      </div>
 
-      {/* Main Login Card */}
-      <div className="w-full max-w-md mx-auto my-auto">
-        <div className="bg-canvas border border-hairline rounded-md p-8 sm:p-9 shadow-subtle">
-          {/* Header */}
-          <div className="space-y-1.5 pb-6 border-b border-hairline">
-            <h1 className="text-xl font-medium text-ink">Đăng nhập hệ thống</h1>
-            <p className="text-sm text-muted">
-              Cổng vận hành & quản trị trạm cho nhân sự nội bộ
-            </p>
+        {/* Center Brand Message */}
+        <div className="relative z-10 space-y-6 max-w-md">
+          <h2 className="text-3xl font-semibold text-white tracking-tight leading-snug">
+            Cổng quản trị &amp; vận hành hệ thống thuê xe máy
+          </h2>
+
+          <div className="space-y-3.5 pt-2">
+            <div className="flex items-start gap-3">
+              <div className="w-8 h-8 rounded-sm bg-white/10 text-white flex items-center justify-center shrink-0">
+                <Bike className="w-4 h-4" />
+              </div>
+              <div>
+                <p className="text-sm font-medium text-white">Quản lý đội xe &amp; bàn giao</p>
+                <p className="text-xs text-on-dark-muted mt-0.5">
+                  Theo dõi hợp đồng, Check-out, Check-in và tình trạng xe theo thời gian thực.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-start gap-3">
+              <div className="w-8 h-8 rounded-sm bg-white/10 text-white flex items-center justify-center shrink-0">
+                <MapPin className="w-4 h-4" />
+              </div>
+              <div>
+                <p className="text-sm font-medium text-white">Điều phối liên trạm Đà Lạt</p>
+                <p className="text-xs text-on-dark-muted mt-0.5">
+                  Cân bằng sức chứa bãi đỗ và giám sát định vị GPS toàn đội xe.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-start gap-3">
+              <div className="w-8 h-8 rounded-sm bg-white/10 text-white flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-4 h-4" />
+              </div>
+              <div>
+                <p className="text-sm font-medium text-white">Phân quyền chặt chẽ</p>
+                <p className="text-xs text-on-dark-muted mt-0.5">
+                  Kiểm soát quyền truy cập riêng biệt cho Admin, Quản lý trạm và Nhân viên.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="relative z-10 text-xs text-on-dark-muted">
+          &copy; 2026 MotoRental
+        </div>
+      </aside>
+
+      {/* Right Login Panel */}
+      <main className="flex-1 flex flex-col justify-center items-center px-6 py-10 sm:px-10 bg-canvas">
+        <div className="w-full max-w-[380px] space-y-7">
+          {/* Mobile Brand Header */}
+          <div className="flex lg:hidden items-center gap-2.5">
+            <div className="w-8 h-8 rounded-sm bg-primary text-on-primary flex items-center justify-center font-semibold text-sm">
+              M
+            </div>
+            <span className="font-semibold text-ink text-base tracking-tight">MotoRental</span>
           </div>
 
-          {/* Error Banner if any */}
+          {/* Heading */}
+          <div className="space-y-1">
+            <h1 className="text-2xl font-semibold text-ink tracking-tight">Đăng nhập</h1>
+            <p className="text-sm text-muted">Nhập tài khoản nội bộ để bắt đầu ca trực</p>
+          </div>
+
+          {/* Error Banner */}
           {errorMessage && (
-            <div className="mt-5 p-3 rounded-sm bg-danger-bg border border-danger-border text-danger text-sm flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-danger" />
-              <div>
-                <span className="font-medium block">Thông báo đăng nhập:</span>
-                <span className="text-xs text-danger/90">{errorMessage}</span>
-              </div>
+            <div className="p-3 rounded-sm bg-danger-bg border border-danger-border text-danger text-xs flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{errorMessage}</span>
             </div>
           )}
 
           {/* Form */}
-          <form onSubmit={handleSubmit} className="mt-6 space-y-4">
-            {/* Username / Email */}
+          <form onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-1.5">
-              <label htmlFor="email" className="block text-sm font-medium text-muted">
-                Tài khoản nhân viên <span className="text-danger">*</span>
+              <label htmlFor="email" className="block text-xs font-medium text-muted">
+                Email hoặc Số điện thoại <span className="text-danger">*</span>
               </label>
               <div className="relative">
                 <input
                   id="email"
                   type="text"
                   required
+                  autoComplete="username"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="name@motorental.vn hoặc email Supabase"
+                  placeholder="name@motorental.vn"
                   className="w-full h-10 pl-3 pr-9 rounded-sm border border-hairline text-ink bg-canvas text-sm placeholder:text-subtle focus:border-info-border transition-colors"
                 />
                 <User className="w-4 h-4 text-subtle absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               </div>
             </div>
 
-            {/* Password */}
             <div className="space-y-1.5">
               <div className="flex justify-between items-center">
-                <label htmlFor="password" className="block text-sm font-medium text-muted">
+                <label htmlFor="password" className="block text-xs font-medium text-muted">
                   Mật khẩu <span className="text-danger">*</span>
                 </label>
-                <Link
-                  href="#"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    alert('Vui lòng liên hệ Quản lý chi nhánh hoặc IT Admin để đặt lại mật khẩu nội bộ.');
-                  }}
-                  className="text-xs text-link hover:text-link-active transition-colors font-normal"
+                <button
+                  type="button"
+                  onClick={() =>
+                    toast.info(
+                      'Hỗ trợ đặt lại mật khẩu',
+                      'Vui lòng liên hệ Quản lý chi nhánh hoặc Quản trị viên để cấp lại mật khẩu nội bộ.',
+                    )
+                  }
+                  className="text-xs text-link hover:text-link-active transition-colors"
                 >
                   Quên mật khẩu?
-                </Link>
+                </button>
               </div>
               <div className="relative">
                 <input
                   id="password"
                   type={showPassword ? 'text' : 'password'}
                   required
+                  autoComplete="current-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Nhập mật khẩu..."
+                  placeholder="Nhập mật khẩu"
                   className="w-full h-10 pl-3 pr-10 rounded-sm border border-hairline text-ink bg-canvas text-sm placeholder:text-subtle focus:border-info-border transition-colors"
                 />
                 <button
@@ -150,8 +228,7 @@ export default function LoginPage() {
               </div>
             </div>
 
-            {/* Remember Me */}
-            <div className="flex items-center pt-1">
+            <div className="flex items-center pt-0.5">
               <input
                 id="remember"
                 type="checkbox"
@@ -159,55 +236,48 @@ export default function LoginPage() {
                 onChange={(e) => setRememberMe(e.target.checked)}
                 className="w-4 h-4 rounded-xs border-hairline text-primary focus:ring-0 focus:ring-offset-0 cursor-pointer"
               />
-              <label htmlFor="remember" className="ml-2 text-sm text-body cursor-pointer select-none">
-                Ghi nhớ đăng nhập trên thiết bị này
+              <label htmlFor="remember" className="ml-2 text-xs text-body cursor-pointer select-none">
+                Ghi nhớ đăng nhập
               </label>
             </div>
 
-            {/* Submit Primary Button */}
-            <div className="pt-2">
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full h-10 px-4 rounded-md bg-primary hover:bg-primary-active active:bg-primary-active text-on-primary text-sm font-medium flex items-center justify-center gap-2 transition-colors duration-150 disabled:opacity-70 disabled:cursor-not-allowed shadow-sm"
-              >
-                {loading ? (
-                  <span className="flex items-center gap-2">
-                    <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                    Đang kết nối Supabase...
-                  </span>
-                ) : (
-                  <>
-                    <span>Đăng nhập ca trực</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </>
-                )}
-              </button>
-            </div>
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full h-10 px-4 rounded-md bg-primary hover:bg-primary-active text-on-primary text-sm font-medium flex items-center justify-center gap-2 transition-colors disabled:opacity-70 disabled:cursor-not-allowed shadow-sm"
+            >
+              {loading ? (
+                <span className="flex items-center gap-2">
+                  <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                  Đang đăng nhập...
+                </span>
+              ) : (
+                <>
+                  <span>Đăng nhập</span>
+                  <ArrowRight className="w-4 h-4" />
+                </>
+              )}
+            </button>
           </form>
 
-          {/* Demo Quick Login */}
+          {/* Compact Demo Quick Login */}
           {IS_DEMO_MODE && (
-            <div className="mt-6 pt-5 border-t border-hairline space-y-2.5">
-              <div className="text-xs font-medium text-muted text-center">
-                Đăng nhập nhanh (Chế độ Demo Frontend)
-              </div>
+            <div className="pt-5 border-t border-hairline space-y-2.5">
+              <div className="text-xs text-muted text-center">Đăng nhập nhanh</div>
               <div className="grid grid-cols-3 gap-2">
                 {(
                   [
                     { role: 'ADMIN', label: 'Admin' },
-                    { role: 'MANAGER', label: 'Quản lý Q1' },
+                    { role: 'MANAGER', label: 'Quản lý trạm' },
                     { role: 'STAFF', label: 'Nhân viên' },
                   ] as const
                 ).map((item) => (
                   <button
                     key={item.role}
                     type="button"
-                    onClick={async () => {
-                      await quickLoginAdmin(item.role);
-                      router.push('/');
-                    }}
-                    className="h-9 px-2 rounded-sm border border-hairline bg-surface-soft hover:bg-surface-strong text-xs font-medium text-ink transition-colors"
+                    disabled={loading}
+                    onClick={() => handleQuickLogin(item.role)}
+                    className="h-9 px-2 rounded-sm border border-hairline bg-surface-soft hover:bg-surface-strong text-xs font-medium text-ink transition-colors disabled:opacity-60"
                   >
                     {item.label}
                   </button>
@@ -215,30 +285,8 @@ export default function LoginPage() {
               </div>
             </div>
           )}
-
-          {/* Authentication System Info */}
-          <div className="mt-5 pt-4 border-t border-hairline text-center">
-            <p className="text-xs text-muted leading-relaxed">
-              {IS_DEMO_MODE
-                ? 'Đang chạy chế độ Demo Mock Local — mọi tài khoản đều đăng nhập trực tiếp không cần Backend.'
-                : 'Xác thực trực tiếp qua tài khoản Quản trị viên (Admin) hoặc Nhân viên (Staff) trên Supabase Auth.'}
-            </p>
-          </div>
         </div>
-
-        {/* Security Notice */}
-        <div className="mt-5 text-center text-xs text-subtle space-y-1">
-          <p className="flex items-center justify-center gap-1.5">
-            <ShieldCheck className="w-3.5 h-3.5 text-muted inline" />
-            <span>Kết nối xác thực RESTful API qua cổng 5000 (Supabase PostgreSQL).</span>
-          </p>
-        </div>
-      </div>
-
-      {/* Footer */}
-      <footer className="w-full max-w-md mx-auto text-center text-xs text-subtle pt-6">
-        &copy; 2026 MotoRental System &middot; Đồ án SE100 Thiết Kế Phần Mềm Hướng Đối Tượng
-      </footer>
+      </main>
     </div>
   );
 }

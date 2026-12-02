@@ -23,10 +23,10 @@ import { AGREEMENT_STATUS_META, StatusBadge } from '@/lib/labels';
 import type { RentalAgreement } from '@shared/types';
 
 const PHOTO_ANGLES = [
-  { key: 'front', label: 'Mặt trước & Đèn pha', url: 'https://images.unsplash.com/photo-1558981403-c5f9899a28bc?w=400' },
-  { key: 'left', label: 'Thân xe bên trái', url: 'https://images.unsplash.com/photo-1568772585407-9361f9bf3a87?w=400' },
-  { key: 'right', label: 'Thân xe bên phải & Ống xả', url: 'https://images.unsplash.com/photo-1609630875171-b1321377ee65?w=400' },
-  { key: 'rear', label: 'Đuôi xe & Biển số', url: 'https://images.unsplash.com/photo-1591637333184-19aa84b3e01f?w=400' },
+  { key: 'front', label: 'Mặt trước & Đèn pha', code: 'Góc 1/4', url: 'placeholder://checkout-front' },
+  { key: 'left', label: 'Thân xe bên trái', code: 'Góc 2/4', url: 'placeholder://checkout-left' },
+  { key: 'right', label: 'Thân xe bên phải & Ống xả', code: 'Góc 3/4', url: 'placeholder://checkout-right' },
+  { key: 'rear', label: 'Đuôi xe & Biển số', code: 'Góc 4/4', url: 'placeholder://checkout-rear' },
 ];
 
 export default function CheckoutWizardPage() {
@@ -38,8 +38,8 @@ export default function CheckoutWizardPage() {
   const [agreement, setAgreement] = useState<RentalAgreement | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Form step data
-  const [odometer, setOdometer] = useState<number>(1200);
+  // Form step data (supports multi-vehicle agreements)
+  const [itemOdos, setItemOdos] = useState<Record<string, number>>({});
   const [helmetCount, setHelmetCount] = useState<number>(2);
   const [raincoatCount, setRaincoatCount] = useState<number>(1);
   const [hasPhoneHolder, setHasPhoneHolder] = useState<boolean>(true);
@@ -71,8 +71,11 @@ export default function CheckoutWizardPage() {
 
   const selectAgreement = (ag: RentalAgreement) => {
     setAgreement(ag);
-    const currentOdo = ag.items?.[0]?.vehicle?.odometer ?? 1200;
-    setOdometer(currentOdo);
+    const odoMap: Record<string, number> = {};
+    for (const item of ag.items || []) {
+      odoMap[item.item_id] = item.vehicle?.odometer ?? 1200;
+    }
+    setItemOdos(odoMap);
     setErrorMsg(null);
     setStep(2);
   };
@@ -117,9 +120,13 @@ export default function CheckoutWizardPage() {
   const handleCheckoutSubmit = async () => {
     if (!agreement) return;
 
-    const firstItem = agreement.items?.[0];
-    if (!firstItem) {
-      alert('Hợp đồng không có chi tiết xe.');
+    const agItems = agreement.items || [];
+    if (agItems.length === 0) {
+      toast.error('Hợp đồng không có chi tiết xe.');
+      return;
+    }
+    if (checkedPhotos.length < PHOTO_ANGLES.length) {
+      toast.warning('Thiếu ảnh bàn giao', 'Bắt buộc chụp đủ 4 góc xe trước khi bàn giao.');
       return;
     }
 
@@ -127,25 +134,27 @@ export default function CheckoutWizardPage() {
     try {
       await checkoutRentalAgreement({
         agreement_id: agreement.agreement_id,
-        items: [
-          {
-            item_id: firstItem.item_id,
-            checkout_odometer: Number(odometer),
-            checkout_condition: conditionNote,
-            checkout_photos: PHOTO_ANGLES.filter((p) => checkedPhotos.includes(p.key)).map(
-              (p) => p.url,
-            ),
-            accessories: [
-              { name: 'Mũ bảo hiểm', quantity: Number(helmetCount) },
-              { name: 'Áo mưa', quantity: Number(raincoatCount) },
-              { name: 'Giá đỡ điện thoại', quantity: hasPhoneHolder ? 1 : 0 },
-            ],
-          },
-        ],
+        items: agItems.map((item) => ({
+          item_id: item.item_id,
+          checkout_odometer: Number(itemOdos[item.item_id] ?? item.vehicle?.odometer ?? 0),
+          checkout_condition: conditionNote,
+          checkout_photos: PHOTO_ANGLES.filter((p) => checkedPhotos.includes(p.key)).map(
+            (p) => p.url,
+          ),
+          accessories: [
+            { name: 'Mũ bảo hiểm', quantity: Number(helmetCount) },
+            { name: 'Áo mưa', quantity: Number(raincoatCount) },
+            { name: 'Giá đỡ điện thoại', quantity: hasPhoneHolder ? 1 : 0 },
+          ],
+        })),
       });
 
       await loadReadyAgreements();
-      toast.success('Bàn giao xe thành công', `Xe ${agreement.items?.[0]?.vehicle?.license_plate || ''} đã chuyển sang Đang cho thuê.`);
+      const plates = agItems
+        .map((i) => i.vehicle?.license_plate)
+        .filter(Boolean)
+        .join(', ');
+      toast.success('Bàn giao xe thành công', `Xe ${plates} đã chuyển sang Đang cho thuê.`);
       setStep(4);
     } catch (err: any) {
       toast.error('Không thể bàn giao xe', err.message || 'Vui lòng kiểm tra lại thông tin.');
@@ -238,7 +247,7 @@ export default function CheckoutWizardPage() {
             </div>
             {readyAgreements.length === 0 ? (
               <div className="p-4 text-xs text-subtle bg-surface-soft rounded-sm border border-hairline">
-                Hiện không còn đơn ở trạng thái CONFIRMED.
+                Hiện không còn đơn đã cọc nào chờ bàn giao.
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -313,54 +322,69 @@ export default function CheckoutWizardPage() {
             </AlertBanner>
           )}
 
-          {!agreement.items?.[0]?.vehicle_id && (
+          {!(agreement.items || []).every((i) => !!i.vehicle_id) && (
             <AlertBanner
               variant="warning"
-              title="Chưa gán biển số xe vật lý"
+              title="Chưa gán đủ biển số xe vật lý"
               action={
                 <Link href="/rentals" className="font-semibold underline text-warning">
                   Đi gán xe ngay
                 </Link>
               }
             >
-              Vui lòng gán biển số xe sẵn sàng tại trang Hợp đồng trước khi tiến hành Check-out.
+              Vui lòng gán đủ biển số xe sẵn sàng cho tất cả xe trong hợp đồng tại trang Hợp đồng trước khi tiến hành Check-out.
             </AlertBanner>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-muted">
-                Số Odometer khi giao (km) <span className="text-danger">*</span>
-              </label>
-              <input
-                type="number"
-                min={agreement.items?.[0]?.vehicle?.odometer ?? 0}
-                value={odometer}
-                onChange={(e) => setOdometer(Number(e.target.value))}
-                className={`w-full h-10 px-3 border rounded-sm text-ink bg-canvas font-mono tabular-nums text-sm focus:border-info-border ${
-                  odometer < (agreement.items?.[0]?.vehicle?.odometer ?? 0)
-                    ? 'border-danger'
-                    : 'border-hairline'
-                }`}
-              />
-              <ValidationMessage
-                message={
-                  odometer < (agreement.items?.[0]?.vehicle?.odometer ?? 0)
-                    ? `ODO bàn giao không được nhỏ hơn ODO hiện tại của xe (${(agreement.items?.[0]?.vehicle?.odometer ?? 0).toLocaleString('vi-VN')} km).`
-                    : null
-                }
-              />
-            </div>
+          <div className="space-y-3">
+            {(agreement.items || []).map((item, idx) => {
+              const minOdo = item.vehicle?.odometer ?? 0;
+              const currentVal = itemOdos[item.item_id] ?? minOdo;
+              const isInvalid = currentVal < minOdo;
+              return (
+                <div
+                  key={item.item_id}
+                  className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-3.5 bg-surface-soft/50 border border-hairline rounded-sm"
+                >
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-medium text-muted">
+                      Xe #{idx + 1}: Số Odometer khi giao (km) <span className="text-danger">*</span>
+                    </label>
+                    <input
+                      type="number"
+                      min={minOdo}
+                      value={currentVal}
+                      onChange={(e) =>
+                        setItemOdos((prev) => ({
+                          ...prev,
+                          [item.item_id]: Number(e.target.value),
+                        }))
+                      }
+                      className={`w-full h-10 px-3 border rounded-sm text-ink bg-canvas font-mono tabular-nums text-sm focus:border-info-border ${
+                        isInvalid ? 'border-danger' : 'border-hairline'
+                      }`}
+                    />
+                    <ValidationMessage
+                      message={
+                        isInvalid
+                          ? `ODO bàn giao không được nhỏ hơn ODO hiện tại của xe (${minOdo.toLocaleString('vi-VN')} km).`
+                          : null
+                      }
+                    />
+                  </div>
 
-            <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-muted">
-                Xe được chỉ định bàn giao:
-              </label>
-              <div className="h-10 px-3 border border-hairline rounded-sm flex items-center justify-between font-mono text-xs text-ink bg-surface-soft">
-                <span>{agreement.items?.[0]?.vehicle?.license_plate || 'Chưa gán xe'}</span>
-                <span className="text-subtle">{agreement.items?.[0]?.model?.model_name}</span>
-              </div>
-            </div>
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-medium text-muted">
+                      Xe được chỉ định bàn giao:
+                    </label>
+                    <div className="h-10 px-3 border border-hairline rounded-sm flex items-center justify-between font-mono text-xs text-ink bg-canvas">
+                      <span>{item.vehicle?.license_plate || 'Chưa gán xe'}</span>
+                      <span className="text-subtle">{item.model?.model_name}</span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
           </div>
 
           <div className="p-3.5 bg-surface-soft border border-hairline rounded-sm flex items-center justify-between text-xs">
@@ -379,14 +403,17 @@ export default function CheckoutWizardPage() {
             </button>
             <button
               disabled={
-                !agreement.items?.[0]?.vehicle_id ||
+                (agreement.items || []).length === 0 ||
+                !(agreement.items || []).every((i) => !!i.vehicle_id) ||
                 !!agreement.customer?.is_restricted ||
-                odometer < (agreement.items?.[0]?.vehicle?.odometer ?? 0)
+                (agreement.items || []).some(
+                  (i) => (itemOdos[i.item_id] ?? 0) < (i.vehicle?.odometer ?? 0),
+                )
               }
               onClick={() => setStep(3)}
               className="h-10 px-5 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium disabled:opacity-50"
             >
-              Tiếp tục: Phụ kiện & Ảnh &rarr;
+              Tiếp tục: Phụ kiện &amp; Ảnh &rarr;
             </button>
           </div>
         </div>
@@ -421,8 +448,17 @@ export default function CheckoutWizardPage() {
                         : 'border-hairline bg-surface-soft opacity-60'
                     }`}
                   >
-                    <div className="h-20 rounded-xs overflow-hidden bg-surface-strong mb-2">
-                      <img src={angle.url} alt={angle.label} className="w-full h-full object-cover" />
+                    <div
+                      className={`h-24 rounded-xs border border-dashed mb-2 flex flex-col items-center justify-center gap-1.5 px-2 text-center ${
+                        isChecked
+                          ? 'bg-canvas border-success-border/70 text-success'
+                          : 'bg-surface-strong/60 border-hairline text-subtle'
+                      }`}
+                    >
+                      <Camera className="w-5 h-5" />
+                      <span className="text-[10px] font-medium leading-tight">
+                        {isChecked ? `Ảnh minh họa · ${angle.code}` : 'Chưa chụp ảnh'}
+                      </span>
                     </div>
                     <div className="text-[11px] font-medium text-ink flex items-center justify-between">
                       <span className="truncate">{angle.label}</span>
@@ -482,6 +518,14 @@ export default function CheckoutWizardPage() {
             <SignaturePad label="Chữ ký Khách hàng xác nhận nhận xe" />
           </div>
 
+          <ValidationMessage
+            message={
+              checkedPhotos.length < PHOTO_ANGLES.length
+                ? `Bắt buộc kiểm tra và chụp đủ ${PHOTO_ANGLES.length} góc xe trước khi bàn giao (hiện mới có ${checkedPhotos.length}/4 góc).`
+                : null
+            }
+          />
+
           <div className="flex justify-between pt-4 border-t border-hairline">
             <button
               onClick={() => setStep(2)}
@@ -490,9 +534,9 @@ export default function CheckoutWizardPage() {
               &larr; Quay lại
             </button>
             <button
-              disabled={submitting}
+              disabled={submitting || checkedPhotos.length < PHOTO_ANGLES.length}
               onClick={() => setConfirmOpen(true)}
-              className="h-10 px-5 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium flex items-center gap-2"
+              className="h-10 px-5 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium flex items-center gap-2 disabled:opacity-50"
             >
               <KeyRound className="w-4 h-4" />
               <span>{submitting ? 'Đang xử lý...' : 'Xác nhận bàn giao & Giao chìa khóa'}</span>
@@ -544,7 +588,7 @@ export default function CheckoutWizardPage() {
         variant="primary"
         loading={submitting}
         title="Xác nhận bàn giao xe cho khách?"
-        description={`Xác nhận bàn giao xe ${agreement?.items?.[0]?.vehicle?.license_plate || ''} (ODO ${odometer.toLocaleString('vi-VN')} km) cho khách hàng ${agreement?.customer?.full_name || ''}. Trạng thái xe sẽ chuyển sang Đang cho thuê.`}
+        description={`Xác nhận bàn giao ${(agreement?.items || []).length} xe (${(agreement?.items || []).map((i) => i.vehicle?.license_plate).filter(Boolean).join(', ')}) cho khách hàng ${agreement?.customer?.full_name || ''}. Trạng thái xe sẽ chuyển sang Đang cho thuê.`}
         confirmLabel="Xác nhận bàn giao"
         onCancel={() => setConfirmOpen(false)}
         onConfirm={async () => {

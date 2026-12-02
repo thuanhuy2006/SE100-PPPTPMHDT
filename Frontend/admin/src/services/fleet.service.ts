@@ -89,6 +89,22 @@ export async function updateVehicle(vehicleId: string, dto: UpdateVehicleDto): P
   });
 }
 
+export async function deleteVehicle(vehicleId: string): Promise<void> {
+  if (IS_DEMO_MODE) {
+    const db = loadDemoDb();
+    const target = db.vehicles.find((v) => v.vehicle_id === vehicleId);
+    if (!target) throw new Error('Không tìm thấy xe vật lý');
+    if (['RENTED', 'IN_TRANSIT', 'RESERVED'].includes(target.status)) {
+      throw new Error('Không thể xóa xe đang được thuê, đã giữ chỗ hoặc đang điều chuyển.');
+    }
+    db.vehicles = db.vehicles.filter((v) => v.vehicle_id !== vehicleId);
+    db.gpsList = db.gpsList.filter((g) => g.vehicle_id !== vehicleId);
+    saveDemoDb(db);
+    return;
+  }
+  await adminApiClient(`/vehicles/${vehicleId}`, { method: 'DELETE' });
+}
+
 export async function fetchVehicleModels(): Promise<VehicleModel[]> {
   if (IS_DEMO_MODE) {
     return loadDemoDb().vehicleModels;
@@ -138,6 +154,20 @@ export async function updateVehicleModel(
   });
 }
 
+export async function deleteVehicleModel(modelId: string): Promise<void> {
+  if (IS_DEMO_MODE) {
+    const db = loadDemoDb();
+    const inUse = db.vehicles.some((v) => v.model_id === modelId);
+    if (inUse) {
+      throw new Error('Không thể xóa dòng xe đang có xe vật lý thuộc dòng này. Hãy chuyển sang Tạm ẩn.');
+    }
+    db.vehicleModels = db.vehicleModels.filter((m) => m.model_id !== modelId);
+    saveDemoDb(db);
+    return;
+  }
+  await adminApiClient(`/vehicle-models/${modelId}`, { method: 'DELETE' });
+}
+
 export interface HydratedVehicleGps extends VehicleGpsTelemetry {
   vehicle?: Vehicle;
 }
@@ -180,6 +210,23 @@ export async function logThirdPartyMaintenance(params: {
   cost: number;
   next_maintenance_odo?: number;
 }): Promise<MaintenanceRecord> {
+  if (!IS_DEMO_MODE) {
+    await updateVehicle(params.vehicle_id, {
+      status: params.target_status,
+    });
+    const nowIso = new Date().toISOString();
+    return {
+      record_id: makeDemoId('mnt'),
+      vehicle_id: params.vehicle_id,
+      garage_name: params.garage_name,
+      work_summary: params.work_summary,
+      cost: Number(params.cost) || 0,
+      next_maintenance_odo: params.next_maintenance_odo,
+      created_at: nowIso,
+      completed_at: params.target_status === 'AVAILABLE' ? nowIso : null,
+    };
+  }
+
   const db = loadDemoDb();
   const v = db.vehicles.find((veh) => veh.vehicle_id === params.vehicle_id);
   if (!v) throw new Error('Không tìm thấy xe vật lý');

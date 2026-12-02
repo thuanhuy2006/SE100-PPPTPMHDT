@@ -1,6 +1,12 @@
 import { adminApiClient } from './api-client';
 import { IS_DEMO_MODE, loadDemoDb, saveDemoDb, makeDemoId } from './demo-store';
-import type { ReceivableDebt, Customer, StandardActionResponse } from '@shared/types';
+import type {
+  ReceivableDebt,
+  Customer,
+  StandardActionResponse,
+  CreateDebtDto,
+  UpdateDebtDto,
+} from '@shared/types';
 
 export interface HydratedDebt extends ReceivableDebt {
   customer?: Customer;
@@ -78,6 +84,74 @@ export async function settleDebt(debtId: string): Promise<StandardActionResponse
   return { success: true, message: 'Đã gạch nợ thành công' };
 }
 
+export async function createDebt(dto: CreateDebtDto): Promise<ReceivableDebt> {
+  if (IS_DEMO_MODE) {
+    const db = loadDemoDb();
+    const created: ReceivableDebt = {
+      debt_id: makeDemoId('debt'),
+      customer_id: dto.customer_id,
+      agreement_id: dto.agreement_id || null,
+      item_id: dto.item_id || null,
+      debt_type: dto.debt_type,
+      amount: Math.max(0, Number(dto.amount) || 0),
+      due_date: dto.due_date || new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10),
+      description: dto.description?.trim() || null,
+      evidence_url: dto.evidence_url || null,
+      status: 'UNPAID',
+      created_at: new Date().toISOString(),
+    };
+    db.debts.unshift(created);
+    const cust = db.customers.find((c) => c.customer_id === dto.customer_id);
+    if (cust) cust.is_restricted = true;
+    saveDemoDb(db);
+    return created;
+  }
+  return adminApiClient<ReceivableDebt>('/debts', {
+    method: 'POST',
+    body: JSON.stringify(dto),
+  });
+}
+
+export async function updateDebt(debtId: string, dto: UpdateDebtDto): Promise<ReceivableDebt> {
+  if (IS_DEMO_MODE) {
+    const db = loadDemoDb();
+    const idx = db.debts.findIndex((d) => d.debt_id === debtId);
+    if (idx === -1) throw new Error('Không tìm thấy khoản nợ');
+    db.debts[idx] = { ...db.debts[idx], ...dto };
+
+    const customerId = db.debts[idx].customer_id;
+    const remainingUnpaid = db.debts.filter(
+      (d) => d.customer_id === customerId && d.status === 'UNPAID',
+    ).length;
+    const cust = db.customers.find((c) => c.customer_id === customerId);
+    if (cust) cust.is_restricted = remainingUnpaid > 0;
+
+    saveDemoDb(db);
+    return db.debts[idx];
+  }
+  return adminApiClient<ReceivableDebt>(`/debts/${debtId}`, {
+    method: 'PUT',
+    body: JSON.stringify(dto),
+  });
+}
+
+export async function deleteDebt(debtId: string): Promise<void> {
+  if (IS_DEMO_MODE) {
+    const db = loadDemoDb();
+    const target = db.debts.find((d) => d.debt_id === debtId);
+    if (!target) throw new Error('Không tìm thấy khoản nợ');
+    db.debts = db.debts.filter((d) => d.debt_id !== debtId);
+    const remainingUnpaid = db.debts.filter(
+      (d) => d.customer_id === target.customer_id && d.status === 'UNPAID',
+    ).length;
+    const cust = db.customers.find((c) => c.customer_id === target.customer_id);
+    if (cust && remainingUnpaid === 0) cust.is_restricted = false;
+    saveDemoDb(db);
+    return;
+  }
+  await adminApiClient(`/debts/${debtId}`, { method: 'DELETE' });
+}
+
 /**
  * Gia lap he thong TU DONG quet nguon du lieu phat nguoi CSGT theo bien so,
  * doi chieu khoang thoi gian thue cua hop dong va tu dong sinh cong no TRAFFIC_FINE.
@@ -122,7 +196,7 @@ export async function runAutoTrafficFineScan(): Promise<{
       due_date: new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10),
       description:
         '[Tự động quét CSGT] Vượt quá tốc độ quy định (58/50 km/h) tại Đèo Prenn, TP. Đà Lạt — Biển số 49-B1 666.66 (kèm ảnh camera phạt nguội).',
-      evidence_url: 'https://images.unsplash.com/photo-1558981403-c5f9899a28bc?w=400',
+      evidence_url: undefined,
       status: 'UNPAID',
       created_at: nowIso,
     });

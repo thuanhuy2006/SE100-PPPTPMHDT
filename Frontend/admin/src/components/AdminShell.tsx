@@ -138,7 +138,12 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
       setCurrentUser(null);
       setAuthChecked(true);
       router.replace('/login');
-      return;
+      const timer = window.setTimeout(() => {
+        if (window.location.pathname !== '/login') {
+          window.location.replace('/login');
+        }
+      }, 250);
+      return () => window.clearTimeout(timer);
     }
 
     setCurrentUser(user);
