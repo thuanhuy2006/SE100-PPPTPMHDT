@@ -212,6 +212,33 @@ export interface CustomerEligibilityResponse {
   debts?: ReceivableDebt[];
 }
 
+export type OcrDocumentType = 'CCCD' | 'PASSPORT' | 'DRIVER_LICENSE';
+
+export interface OcrExtractRequestDto {
+  document_type: OcrDocumentType;
+  image_base64?: string;
+  image_url?: string;
+  raw_text?: string;
+}
+
+export interface OcrExtractResponse {
+  success: boolean;
+  document_type: OcrDocumentType;
+  provider: string;
+  full_name?: string | null;
+  id_number?: string | null;
+  date_of_birth?: string | null;
+  nationality?: string | null;
+  address?: string | null;
+  license_number?: string | null;
+  license_class?: LicenseClass | null;
+  issue_date?: string | null;
+  expiry_date?: string | null;
+  confidence: number;
+  warning?: string | null;
+  raw_text?: string | null;
+}
+
 // ----------------------------------------------------------------------------
 // STAFFS
 // ----------------------------------------------------------------------------

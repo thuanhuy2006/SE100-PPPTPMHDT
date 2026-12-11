@@ -558,6 +558,40 @@ paths:
               schema:
                 $ref: '#/components/schemas/Customer'
 
+  /customers/ocr:
+    post:
+      tags: [Customers]
+      summary: Extract structured KYC fields from CCCD, Passport, or Driver License image via OCR
+      description: |
+        Accepts either multipart/form-data (file + document_type) or application/json (image_base64/image_url + document_type).
+        Does NOT overwrite DB directly; returns extracted fields + confidence + warning so UI can let user review/edit manually.
+      operationId: extractCustomerDocumentOcr
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                document_type:
+                  $ref: '#/components/schemas/OcrDocumentType'
+                file:
+                  type: string
+                  format: binary
+              required: [document_type, file]
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OcrExtractRequestDto'
+      responses:
+        '200':
+          description: OCR extraction result (returns warning for manual fallback when image is blurry or unreadable, never 500)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OcrExtractResponse'
+
   /customers/{id}:
     get:
       tags: [Customers]
@@ -2551,6 +2585,75 @@ components:
           items:
             $ref: '#/components/schemas/ReceivableDebt'
       required: [eligible]
+
+    OcrDocumentType:
+      type: string
+      enum: [CCCD, PASSPORT, DRIVER_LICENSE]
+
+    OcrExtractRequestDto:
+      type: object
+      properties:
+        document_type:
+          $ref: '#/components/schemas/OcrDocumentType'
+        image_base64:
+          type: string
+        image_url:
+          type: string
+        raw_text:
+          type: string
+      required: [document_type]
+
+    OcrExtractResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        document_type:
+          $ref: '#/components/schemas/OcrDocumentType'
+        provider:
+          type: string
+        full_name:
+          type: string
+          nullable: true
+        id_number:
+          type: string
+          nullable: true
+        date_of_birth:
+          type: string
+          format: date
+          nullable: true
+        nationality:
+          type: string
+          nullable: true
+        address:
+          type: string
+          nullable: true
+        license_number:
+          type: string
+          nullable: true
+        license_class:
+          type: string
+          enum: [A1, A, A2, INTERNATIONAL]
+          nullable: true
+        issue_date:
+          type: string
+          format: date
+          nullable: true
+        expiry_date:
+          type: string
+          format: date
+          nullable: true
+        confidence:
+          type: number
+          minimum: 0
+          maximum: 1
+        warning:
+          type: string
+          nullable: true
+        raw_text:
+          type: string
+          nullable: true
+      required: [success, document_type, provider, confidence]
 
     # Staffs
     Staff:

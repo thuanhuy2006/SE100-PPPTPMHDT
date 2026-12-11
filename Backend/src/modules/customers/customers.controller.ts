@@ -1,8 +1,25 @@
-import { Controller, Get, Post, Put, Delete, Body, Param, Query, UseGuards } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
+import {
+  Controller,
+  Get,
+  Post,
+  Put,
+  Delete,
+  Body,
+  Param,
+  Query,
+  UseGuards,
+  UseInterceptors,
+  UploadedFile,
+  HttpCode,
+  HttpStatus,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery, ApiConsumes } from '@nestjs/swagger';
 import { CustomersService } from './customers.service';
+import { OcrService, UploadedImageFile } from './ocr.service';
 import { CreateCustomerDto } from './dto/create-customer.dto';
 import { UpdateCustomerDto } from './dto/update-customer.dto';
+import { OcrExtractDto } from './dto/ocr-extract.dto';
 import { JwtAuthGuard } from '../../core/auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../../core/auth/guards/roles.guard';
 import { Roles } from '../../core/auth/decorators/roles.decorator';
@@ -11,7 +28,32 @@ import { CurrentUser } from '../../core/auth/decorators/current-user.decorator';
 @ApiTags('Customers (Khách hàng & Định danh CCCD)')
 @Controller('customers')
 export class CustomersController {
-  constructor(private readonly customersService: CustomersService) {}
+  constructor(
+    private readonly customersService: CustomersService,
+    private readonly ocrService: OcrService,
+  ) {}
+
+  @Post('ocr')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard)
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 10 * 1024 * 1024 } }))
+  @ApiBearerAuth()
+  @ApiConsumes('multipart/form-data', 'application/json')
+  @ApiOperation({
+    summary: 'Trích xuất OCR ảnh CCCD / Hộ chiếu / GPLX (không ghi đè DB, trả về dữ liệu để người dùng kiểm tra & sửa tay)',
+  })
+  async extractOcr(
+    @Body() dto: OcrExtractDto,
+    @UploadedFile() file?: UploadedImageFile,
+  ) {
+    return this.ocrService.extractDocument({
+      document_type: dto.document_type,
+      file,
+      image_base64: dto.image_base64,
+      image_url: dto.image_url,
+      raw_text: dto.raw_text,
+    });
+  }
 
   @Get()
   @UseGuards(JwtAuthGuard, RolesGuard)
