@@ -920,6 +920,24 @@ paths:
               schema:
                 $ref: '#/components/schemas/InspectionResponse'
 
+  /operations/inspections/{agreementId}:
+    get:
+      tags: [Operations]
+      summary: Read handover records (checkout & checkin) of an agreement
+      description: Station staff, or the CUSTOMER who owns the agreement (403 otherwise).
+      operationId: getInspection
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: agreementId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Checkout/checkin data per vehicle (ODO, 4 photos, accessories, staff)
+        '403':
+          description: Customer does not own this agreement
+        '404':
+          description: Agreement not found
+
   /operations/calculate-surcharge:
     post:
       tags: [Operations]
@@ -955,6 +973,12 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: includeInactive
+          in: query
+          description: Include disabled policies so Admin can re-enable them
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           content:
@@ -1070,7 +1094,7 @@ paths:
   /debts:
     get:
       tags: [Debts]
-      summary: List receivable debts (Staff / Admin)
+      summary: List receivable debts (Staff / Admin; CUSTOMER sees only own debts, 403 for others)
       operationId: getDebts
       security:
         - bearerAuth: []
@@ -1112,6 +1136,25 @@ paths:
               schema:
                 $ref: '#/components/schemas/ReceivableDebt'
 
+  /debts/summary:
+    get:
+      tags: [Debts]
+      summary: Total UNPAID amount and count (ADMIN, MANAGER, STAFF)
+      operationId: getDebtSummary
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: customerId, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total_unpaid_amount: { type: number, example: 1500000 }
+                  count: { type: integer, example: 3 }
+
   /debts/{id}:
     get:
       tags: [Debts]
@@ -1147,6 +1190,22 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ReceivableDebt'
+    delete:
+      tags: [Debts]
+      summary: Cancel (soft delete) debt and auto-release restriction (ADMIN, MANAGER)
+      operationId: cancelDebt
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReceivableDebt'
+        '400':
+          description: Debt already PAID
 
   # ============================================================================
   # TRANSFER ORDERS (INTER-BRANCH LOGISTICS)
