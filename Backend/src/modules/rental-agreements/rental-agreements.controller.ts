@@ -11,6 +11,7 @@ import { SwapVehicleDto } from './dto/swap-vehicle.dto';
 import { JwtAuthGuard } from '../../core/auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../../core/auth/guards/roles.guard';
 import { Roles } from '../../core/auth/decorators/roles.decorator';
+import { CurrentUser } from '../../core/auth/decorators/current-user.decorator';
 
 @ApiTags('Rental Agreements (Đặt xe & Quản lý Hợp đồng)')
 @Controller('rental-agreements')
@@ -47,16 +48,16 @@ export class RentalAgreementsController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Danh sách các hợp đồng thuê xe' })
-  async findAll(@Query() query: QueryAgreementDto) {
-    return this.rentalAgreementsService.findAll(query);
+  async findAll(@Query() query: QueryAgreementDto, @CurrentUser() user: any) {
+    return this.rentalAgreementsService.findAll(query, user);
   }
 
   @Get(':id')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Chi tiết hợp đồng thuê xe' })
-  async findOne(@Param('id') id: string) {
-    return this.rentalAgreementsService.findOne(id);
+  async findOne(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.rentalAgreementsService.findOne(id, user);
   }
 
   @Post('booking')
@@ -69,16 +70,16 @@ export class RentalAgreementsController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Sửa đặt chỗ trước ngày nhận xe (cập nhật ngày, dòng xe, trạm nhận/trả và tính lại cọc)' })
-  async modifyBooking(@Param('id') id: string, @Body() dto: ModifyBookingDto) {
-    return this.rentalAgreementsService.modifyBooking(id, dto);
+  async modifyBooking(@Param('id') id: string, @Body() dto: ModifyBookingDto, @CurrentUser() user: any) {
+    return this.rentalAgreementsService.modifyBooking(id, dto, user);
   }
 
   @Put(':id/extend')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Gia hạn thêm ngày thuê khi đang thuê (kiểm tra bảo hiểm TNDS, ngưỡng ODO bảo dưỡng & cảnh báo hụt suất)' })
-  async extendRental(@Param('id') id: string, @Body() dto: ExtendRentalDto) {
-    return this.rentalAgreementsService.extendRental(id, dto);
+  async extendRental(@Param('id') id: string, @Body() dto: ExtendRentalDto, @CurrentUser() user: any) {
+    return this.rentalAgreementsService.extendRental(id, dto, user);
   }
 
   @Post('assign-vehicle')
@@ -116,11 +117,13 @@ export class RentalAgreementsController {
     @Param('id') id: string,
     @Body('reason') reason?: string,
     @Body('cancel_reason') cancelReason?: CancelReason,
+    @CurrentUser() user?: any,
   ) {
     return this.rentalAgreementsService.cancelBooking(
       id,
       reason,
       cancelReason || 'CUSTOMER_CANCELLED',
+      user,
     );
   }
 }

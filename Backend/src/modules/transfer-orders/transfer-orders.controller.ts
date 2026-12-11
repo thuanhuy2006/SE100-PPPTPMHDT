@@ -2,6 +2,7 @@ import { Controller, Get, Post, Put, Body, Param, Query, UseGuards } from '@nest
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { TransferOrdersService } from './transfer-orders.service';
 import { CreateTransferOrderDto } from './dto/create-transfer-order.dto';
+import { UpdateTransferOrderDto } from './dto/update-transfer-order.dto';
 import { DispatchTransferOrderDto } from './dto/dispatch-transfer.dto';
 import { ReceiveTransferOrderDto } from './dto/receive-transfer.dto';
 import { JwtAuthGuard } from '../../core/auth/guards/jwt-auth.guard';
@@ -57,6 +58,14 @@ export class TransferOrdersController {
   })
   async create(@Body() dto: CreateTransferOrderDto, @CurrentUser() user: any) {
     return this.transferOrdersService.createTransferOrder(dto, user.id);
+  }
+
+  @Put(':id')
+  @Roles('ADMIN', 'MANAGER')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Cập nhật lệnh điều chuyển khi còn ở trạng thái PENDING (Admin / Quản lý)' })
+  async update(@Param('id') id: string, @Body() dto: UpdateTransferOrderDto) {
+    return this.transferOrdersService.updateTransferOrder(id, dto);
   }
 
   @Put(':id/approve')

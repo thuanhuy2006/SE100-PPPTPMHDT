@@ -679,6 +679,16 @@ export interface CreateTransferOrderDto {
   note?: string;
 }
 
+export interface UpdateTransferOrderDto {
+  vehicle_ids?: string[];
+  truck_license_plate?: string;
+  driver_name?: string;
+  driver_phone?: string;
+  expected_departure_at?: string;
+  expected_arrival_at?: string;
+  note?: string;
+}
+
 export interface DispatchTransferItemDto {
   vehicle_id: string;
   odometer_at_dispatch: number;

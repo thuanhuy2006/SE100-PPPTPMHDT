@@ -8,6 +8,7 @@ import {
 import { BranchAlertItem, BranchCapacityResponse } from '@shared/types';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { CreateTransferOrderDto } from './dto/create-transfer-order.dto';
+import { UpdateTransferOrderDto } from './dto/update-transfer-order.dto';
 import { DispatchTransferOrderDto } from './dto/dispatch-transfer.dto';
 import { ReceiveTransferOrderDto } from './dto/receive-transfer.dto';
 import { BranchesService } from '../branches/branches.service';
@@ -88,6 +89,7 @@ export class TransferOrdersService {
     modelCounts: Map<string, number>,
     windowStartIso?: string,
     windowEndIso?: string,
+    excludeTransferOrderId?: string,
   ): Promise<void> {
     const client = this.supabaseService.getClient();
     const startIso = windowStartIso || new Date().toISOString();
@@ -144,6 +146,9 @@ export class TransferOrdersService {
     }
 
     for (const tr of transfersRes.data || []) {
+      if (excludeTransferOrderId && tr.transfer_order_id === excludeTransferOrderId) {
+        continue;
+      }
       const depIso = tr.expected_departure_at || tr.created_at || startIso;
       const arrIso =
         tr.expected_arrival_at || new Date(new Date(depIso).getTime() + DAY_MS).toISOString();
@@ -384,6 +389,126 @@ export class TransferOrdersService {
     return {
       ...order,
       items: items || [],
+    };
+  }
+
+  /**
+   * [BE1-08] Update Pending Transfer Order (Admin / Manager)
+   */
+  async updateTransferOrder(transferOrderId: string, dto: UpdateTransferOrderDto): Promise<any> {
+    const client = this.supabaseService.getClient();
+    const { data: order } = await client
+      .from('transfer_orders')
+      .select('*, items:transfer_order_items(*)')
+      .eq('transfer_order_id', transferOrderId)
+      .single();
+
+    if (!order) {
+      throw new NotFoundException(`Transfer order '${transferOrderId}' not found`);
+    }
+
+    if (order.status !== 'PENDING') {
+      throw new BadRequestException(
+        `Cannot update transfer order in status '${order.status}'. Only PENDING orders can be modified.`,
+      );
+    }
+
+    const nextDeparture = dto.expected_departure_at ?? order.expected_departure_at;
+    const nextArrival = dto.expected_arrival_at ?? order.expected_arrival_at;
+
+    let updatedItems = order.items || [];
+    if (dto.vehicle_ids !== undefined) {
+      const uniqueVehicleIds = Array.from(new Set(dto.vehicle_ids));
+      if (uniqueVehicleIds.length === 0) {
+        throw new BadRequestException('vehicle_ids must contain at least one vehicle');
+      }
+
+      const destCap = await this.safeCheckBranchCapacity(
+        order.to_branch_id,
+        uniqueVehicleIds.length,
+      );
+      if (!destCap.canAccept) {
+        throw new ConflictException(
+          `Destination branch cannot accept ${uniqueVehicleIds.length} vehicle(s): only ${destCap.remainingSlots} parking slot(s) remaining (${destCap.currentCount}/${destCap.maxCapacity})`,
+        );
+      }
+
+      const { data: selectedVehicles } = await client
+        .from('vehicles')
+        .select('*')
+        .in('vehicle_id', uniqueVehicleIds);
+
+      if (!selectedVehicles || selectedVehicles.length !== uniqueVehicleIds.length) {
+        throw new BadRequestException('One or more requested vehicles do not exist');
+      }
+
+      const modelCounts = new Map<string, number>();
+      for (const v of selectedVehicles) {
+        if (v.current_branch_id !== order.from_branch_id) {
+          throw new BadRequestException(
+            `Vehicle '${v.license_plate}' is not currently located at source branch`,
+          );
+        }
+        if (v.status !== 'AVAILABLE') {
+          throw new BadRequestException(
+            `Vehicle '${v.license_plate}' must be AVAILABLE to transfer (current status: '${v.status}')`,
+          );
+        }
+        modelCounts.set(v.model_id, (modelCounts.get(v.model_id) || 0) + 1);
+      }
+
+      await this.verifySourceBranchNoUpcomingShortage(
+        order.from_branch_id,
+        modelCounts,
+        nextDeparture || undefined,
+        nextArrival || undefined,
+        transferOrderId,
+      );
+
+      await client.from('transfer_order_items').delete().eq('transfer_order_id', transferOrderId);
+      const itemsPayload = uniqueVehicleIds.map((vehicleId) => ({
+        transfer_order_id: transferOrderId,
+        vehicle_id: vehicleId,
+        status: 'PLANNED',
+      }));
+      const { data: insertedItems } = await client
+        .from('transfer_order_items')
+        .insert(itemsPayload)
+        .select('*');
+      updatedItems = insertedItems || [];
+    }
+
+    const orderPayload: Record<string, any> = {};
+    if (dto.truck_license_plate !== undefined) {
+      orderPayload.truck_license_plate = dto.truck_license_plate;
+    }
+    if (dto.driver_name !== undefined) orderPayload.driver_name = dto.driver_name;
+    if (dto.driver_phone !== undefined) orderPayload.driver_phone = dto.driver_phone;
+    if (dto.expected_departure_at !== undefined) {
+      orderPayload.expected_departure_at = dto.expected_departure_at;
+    }
+    if (dto.expected_arrival_at !== undefined) {
+      orderPayload.expected_arrival_at = dto.expected_arrival_at;
+    }
+    if (dto.note !== undefined) orderPayload.note = dto.note;
+
+    let updatedOrder = order;
+    if (Object.keys(orderPayload).length > 0) {
+      const { data: savedOrder, error: updateErr } = await client
+        .from('transfer_orders')
+        .update(orderPayload)
+        .eq('transfer_order_id', transferOrderId)
+        .select('*')
+        .single();
+      if (updateErr || !savedOrder) {
+        throw new BadRequestException(updateErr?.message || 'Failed to update transfer order');
+      }
+      updatedOrder = savedOrder;
+    }
+
+    return {
+      ...updatedOrder,
+      items: updatedItems,
     };
   }
 

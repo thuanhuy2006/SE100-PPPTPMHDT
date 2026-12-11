@@ -26,7 +26,7 @@ tags:
   - name: Vehicle Models
     description: Motorcycle models catalog, specs, classification, and daily pricing.
   - name: Vehicles
-    description: Physical fleet units, license plates, ODO trackers, insurance, and statuses.
+    description: Physical fleet units, license plates, ODO trackers, GPS telemetry, insurance, and statuses.
   - name: Customers
     description: Customer profiles, KYC identity (CCCD/Passport, Driver License), and credit checks.
   - name: Staffs
@@ -43,6 +43,8 @@ tags:
     description: Damage compensations, missing accessories, traffic fines, and customer restriction toggling.
   - name: Transfer Orders
     description: Inter-branch convoy transfers, destination max_capacity enforcement, departure/arrival ODO.
+  - name: Incidents
+    description: Incident reports during rental trips and settlement workflows (continue, swap, terminate, lost).
   - name: Reports & Analytics
     description: Business intelligence, executive KPI summaries, and branch revenue breakdowns.
 
@@ -317,6 +319,99 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Vehicle'
+
+  /vehicles/gps:
+    get:
+      tags: [Vehicles]
+      summary: List GPS telemetry for all fleet vehicles
+      operationId: getFleetGps
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: branchId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: gpsStatus
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [ONLINE, SIGNAL_LOST, OUT_OF_ZONE]
+      responses:
+        '200':
+          description: List of vehicle GPS states
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/VehicleGps'
+
+  /vehicles/{id}/gps:
+    get:
+      tags: [Vehicles]
+      summary: Get GPS telemetry for a specific vehicle
+      operationId: getVehicleGpsById
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          description: Vehicle GPS detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VehicleGps'
+
+  /vehicles/{id}/gps-ping:
+    post:
+      tags: [Vehicles]
+      summary: Ingest real-time GPS ping and evaluate geofence (18 km radius)
+      operationId: pingVehicleGps
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GpsPingDto'
+      responses:
+        '201':
+          description: GPS ping recorded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VehicleGps'
+
+  /vehicles/{id}/gps-status:
+    put:
+      tags: [Vehicles]
+      summary: Update or simulate vehicle GPS alert status (Admin / Manager)
+      operationId: updateVehicleGpsStatus
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateGpsStatusDto'
+      responses:
+        '200':
+          description: GPS status updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VehicleGps'
 
   /vehicles/{id}:
     get:
@@ -1389,6 +1484,31 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TransferOrder'
+    put:
+      tags: [Transfer Orders]
+      summary: Update a PENDING transfer order (Admin / Manager)
+      operationId: updateTransferOrder
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateTransferOrderDto'
+      responses:
+        '200':
+          description: Transfer order updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransferOrder'
+        '400':
+          $ref: '#/components/responses/BadRequestError'
+        '409':
+          description: Destination branch capacity exceeded or source slot shortage
 
   /transfer-orders/{id}/approve:
     put:
@@ -1531,6 +1651,136 @@ paths:
 # ==============================================================================
 # COMPONENTS & DATA SCHEMAS
 # ==============================================================================
+  # ============================================================================
+  # INCIDENTS
+  # ============================================================================
+  /incidents:
+    get:
+      tags: [Incidents]
+      summary: List incident reports
+      operationId: getIncidents
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: agreementId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: branchId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [OPEN, IN_PROGRESS, RESOLVED, CANCELLED]
+      responses:
+        '200':
+          description: List of incident reports
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/IncidentReport'
+    post:
+      tags: [Incidents]
+      summary: Create incident report and set agreement to INCIDENT_PROCESSING
+      operationId: createIncident
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateIncidentDto'
+      responses:
+        '201':
+          description: Incident report created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IncidentReport'
+
+  /incidents/{id}:
+    get:
+      tags: [Incidents]
+      summary: Get incident report detail
+      operationId: getIncidentById
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          description: Incident report detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IncidentReport'
+    put:
+      tags: [Incidents]
+      summary: Update unresolved incident evidence or garage quote
+      operationId: updateIncident
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateIncidentDto'
+      responses:
+        '200':
+          description: Incident report updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IncidentReport'
+    delete:
+      tags: [Incidents]
+      summary: Delete unresolved incident report (Admin / Manager)
+      operationId: deleteIncident
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          description: Incident deleted
+
+  /incidents/{id}/resolve:
+    put:
+      tags: [Incidents]
+      summary: Resolve and settle incident report (CONTINUE / SWAP_VEHICLE / TERMINATE_TRIP / VEHICLE_LOST)
+      operationId: resolveIncident
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResolveIncidentDto'
+      responses:
+        '200':
+          description: Incident resolved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IncidentReport'
+
 components:
   securitySchemes:
     bearerAuth:
@@ -2928,3 +3178,252 @@ components:
               example: 0
           required: [lateHours, lateFee, damageFee, missingHelmets, helmetFee, missingRaincoats, raincoatFee, missingPhoneHolders, phoneHolderFee, cleaningFee]
       required: [lateFee, damageFee, accessoryFee, cleaningFee, totalSurcharge, breakdown]
+
+    VehicleGps:
+      type: object
+      properties:
+        vehicle_id:
+          type: string
+          format: uuid
+        lat:
+          type: number
+          example: 11.9404
+        lng:
+          type: number
+          example: 108.4583
+        speed_kmh:
+          type: number
+          example: 32
+        battery_pct:
+          type: integer
+          minimum: 0
+          maximum: 100
+          example: 85
+        battery_percent:
+          type: integer
+          minimum: 0
+          maximum: 100
+          example: 85
+        location_label:
+          type: string
+          nullable: true
+        gps_status:
+          type: string
+          enum: [ONLINE, SIGNAL_LOST, OUT_OF_ZONE]
+        distance_from_center_km:
+          type: number
+        last_ping_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required: [vehicle_id, lat, lng, speed_kmh, battery_pct, gps_status, last_ping_at]
+
+    GpsPingDto:
+      type: object
+      properties:
+        lat:
+          type: number
+        lng:
+          type: number
+        speed_kmh:
+          type: number
+        battery_pct:
+          type: integer
+          minimum: 0
+          maximum: 100
+        battery_percent:
+          type: integer
+          minimum: 0
+          maximum: 100
+        location_label:
+          type: string
+      required: [lat, lng]
+
+    UpdateGpsStatusDto:
+      type: object
+      properties:
+        gps_status:
+          type: string
+          enum: [ONLINE, SIGNAL_LOST, OUT_OF_ZONE]
+        location_label:
+          type: string
+        speed_kmh:
+          type: number
+      required: [gps_status]
+
+    UpdateTransferOrderDto:
+      type: object
+      properties:
+        vehicle_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        truck_license_plate:
+          type: string
+        driver_name:
+          type: string
+        driver_phone:
+          type: string
+        expected_departure_at:
+          type: string
+          format: date-time
+        expected_arrival_at:
+          type: string
+          format: date-time
+        note:
+          type: string
+
+    IncidentReport:
+      type: object
+      properties:
+        incident_id:
+          type: string
+          format: uuid
+        agreement_id:
+          type: string
+          format: uuid
+        item_id:
+          type: string
+          format: uuid
+          nullable: true
+        vehicle_id:
+          type: string
+          format: uuid
+          nullable: true
+        reported_by:
+          type: string
+          format: uuid
+          nullable: true
+        occurred_at:
+          type: string
+          format: date-time
+        location:
+          type: string
+          nullable: true
+        description:
+          type: string
+        photos:
+          type: array
+          items:
+            type: string
+        severity:
+          type: string
+          enum: [LOW, MEDIUM, HIGH, CRITICAL]
+        fault_party:
+          type: string
+          enum: [CUSTOMER, VEHICLE_TECHNICAL, FORCE_MAJEURE]
+        resolution_type:
+          type: string
+          enum: [CONTINUE, SWAP_VEHICLE, TERMINATE_TRIP, VEHICLE_LOST]
+          nullable: true
+        garage_quote_amount:
+          type: number
+        compensation_amount:
+          type: number
+        refund_amount:
+          type: number
+        resolution_note:
+          type: string
+          nullable: true
+        status:
+          type: string
+          enum: [OPEN, IN_PROGRESS, RESOLVED, CANCELLED]
+        resolved_at:
+          type: string
+          format: date-time
+          nullable: true
+        resolved_by:
+          type: string
+          format: uuid
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required: [incident_id, agreement_id, description, photos, severity, fault_party, status]
+
+    CreateIncidentDto:
+      type: object
+      properties:
+        agreement_id:
+          type: string
+          format: uuid
+        item_id:
+          type: string
+          format: uuid
+        vehicle_id:
+          type: string
+          format: uuid
+        reported_by:
+          type: string
+          format: uuid
+        occurred_at:
+          type: string
+          format: date-time
+        location:
+          type: string
+        description:
+          type: string
+        photos:
+          type: array
+          items:
+            type: string
+        severity:
+          type: string
+          enum: [LOW, MEDIUM, HIGH, CRITICAL]
+        fault_party:
+          type: string
+          enum: [CUSTOMER, VEHICLE_TECHNICAL, FORCE_MAJEURE]
+        garage_quote_amount:
+          type: number
+      required: [agreement_id, description, fault_party]
+
+    UpdateIncidentDto:
+      type: object
+      properties:
+        location:
+          type: string
+        description:
+          type: string
+        photos:
+          type: array
+          items:
+            type: string
+        severity:
+          type: string
+          enum: [LOW, MEDIUM, HIGH, CRITICAL]
+        fault_party:
+          type: string
+          enum: [CUSTOMER, VEHICLE_TECHNICAL, FORCE_MAJEURE]
+        garage_quote_amount:
+          type: number
+        status:
+          type: string
+          enum: [OPEN, IN_PROGRESS]
+
+    ResolveIncidentDto:
+      type: object
+      properties:
+        resolution_type:
+          type: string
+          enum: [CONTINUE, SWAP_VEHICLE, TERMINATE_TRIP, VEHICLE_LOST]
+        fault_party:
+          type: string
+          enum: [CUSTOMER, VEHICLE_TECHNICAL, FORCE_MAJEURE]
+        new_vehicle_id:
+          type: string
+          format: uuid
+        mark_old_vehicle_maintenance:
+          type: boolean
+        compensation_amount:
+          type: number
+        refund_amount:
+          type: number
+        resolution_note:
+          type: string
+      required: [resolution_type]

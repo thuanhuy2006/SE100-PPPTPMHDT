@@ -2,6 +2,7 @@ import {
   Injectable,
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   NotFoundException,
   NotImplementedException,
 } from '@nestjs/common';
@@ -598,7 +599,11 @@ export class RentalAgreementsService {
   /**
    * [FR-08 / Section 6.6] Modify Booking Before Pickup Date
    */
-  async modifyBooking(agreementId: string, dto: ModifyBookingDto): Promise<any> {
+  async modifyBooking(
+    agreementId: string,
+    dto: ModifyBookingDto,
+    user?: { role?: string; profile?: { id?: string } },
+  ): Promise<any> {
     const client = this.supabaseService.getClient();
     const { data: agreement } = await client
       .from('rental_agreements')
@@ -609,6 +614,7 @@ export class RentalAgreementsService {
     if (!agreement) {
       throw new NotFoundException(`Rental agreement '${agreementId}' not found`);
     }
+    this.assertAgreementOwnership(agreement, user);
 
     if (!['PENDING_DEPOSIT', 'CONFIRMED'].includes(agreement.status)) {
       throw new BadRequestException(
@@ -970,7 +976,11 @@ export class RentalAgreementsService {
   /**
    * [FR-12 / Section 6.7 / Scenario 10] Extend Active Rental Duration
    */
-  async extendRental(agreementId: string, dto: ExtendRentalDto): Promise<any> {
+  async extendRental(
+    agreementId: string,
+    dto: ExtendRentalDto,
+    user?: { role?: string; profile?: { id?: string } },
+  ): Promise<any> {
     const client = this.supabaseService.getClient();
 
     const { data: agreement } = await client
@@ -982,6 +992,7 @@ export class RentalAgreementsService {
     if (!agreement) {
       throw new NotFoundException(`Rental agreement '${agreementId}' not found`);
     }
+    this.assertAgreementOwnership(agreement, user);
 
     if (agreement.status !== 'CHECKED_OUT') {
       throw new BadRequestException('Only active (CHECKED_OUT) agreements can be extended');
@@ -1015,7 +1026,7 @@ export class RentalAgreementsService {
           }
         }
 
-        const intervalKm = vehicle.maintenance_interval_km ?? 5000;
+        const intervalKm = vehicle.maintenance_interval_km ?? 2000;
         const lastOdo = vehicle.last_maintenance_odo ?? 0;
         if (intervalKm > 0 && Number(vehicle.odometer || 0) >= lastOdo + intervalKm) {
           throw new ConflictException(
@@ -1176,6 +1187,7 @@ export class RentalAgreementsService {
     agreementId: string,
     reason?: string,
     cancelReasonType: CancelReason = 'CUSTOMER_CANCELLED',
+    user?: { role?: string; profile?: { id?: string } },
   ): Promise<any> {
     const client = this.supabaseService.getClient();
     const { data: agreement } = await client
@@ -1187,6 +1199,7 @@ export class RentalAgreementsService {
     if (!agreement) {
       throw new NotFoundException(`Rental agreement '${agreementId}' not found`);
     }
+    this.assertAgreementOwnership(agreement, user);
 
     if (['COMPLETED', 'CANCELLED'].includes(agreement.status)) {
       throw new BadRequestException(`Cannot cancel an agreement in '${agreement.status}' status`);
@@ -1332,10 +1345,47 @@ export class RentalAgreementsService {
   }
 
   /**
+   * [BE1-08] Customer Ownership Scope
+   * Staff (ADMIN/MANAGER/STAFF) được xem mọi hợp đồng.
+   * CUSTOMER chỉ được xem/thao tác hợp đồng thuộc customer_id của chính mình.
+   */
+  resolveCustomerScope(
+    user?: { role?: string; profile?: { id?: string } },
+    requestedCustomerId?: string,
+  ): string | undefined {
+    if (!user || user.role !== 'CUSTOMER') {
+      return requestedCustomerId;
+    }
+
+    const ownCustomerId = user.profile?.id;
+    if (!ownCustomerId || (requestedCustomerId && requestedCustomerId !== ownCustomerId)) {
+      throw new ForbiddenException('Bạn chỉ được phép truy cập hợp đồng thuê xe của chính mình');
+    }
+    return ownCustomerId;
+  }
+
+  private assertAgreementOwnership(
+    agreement: { customer_id?: string | null },
+    user?: { role?: string; profile?: { id?: string } },
+  ): void {
+    if (!user || user.role !== 'CUSTOMER') {
+      return;
+    }
+    const ownCustomerId = user.profile?.id;
+    if (!ownCustomerId || agreement.customer_id !== ownCustomerId) {
+      throw new ForbiddenException('Bạn chỉ được phép truy cập hợp đồng thuê xe của chính mình');
+    }
+  }
+
+  /**
    * TODO [AGREEMENT-05] Query Agreements with Filters
    * Assigned to: THUẬN
    */
-  async findAll(query: QueryAgreementDto): Promise<any[]> {
+  async findAll(
+    query: QueryAgreementDto,
+    user?: { role?: string; profile?: { id?: string } },
+  ): Promise<any[]> {
+    const scopedCustomerId = this.resolveCustomerScope(user, query.customerId);
     const client = this.supabaseService.getClient();
     let req = client
       .from('rental_agreements')
@@ -1343,8 +1393,8 @@ export class RentalAgreementsService {
         '*, items:rental_agreement_items(*), customer:customers(*), pickup_branch:branches!pickup_branch_id(*), return_branch:branches!return_branch_id(*)',
       );
 
-    if (query.customerId) {
-      req = req.eq('customer_id', query.customerId);
+    if (scopedCustomerId) {
+      req = req.eq('customer_id', scopedCustomerId);
     }
     if (query.pickupBranchId) {
       req = req.eq('pickup_branch_id', query.pickupBranchId);
@@ -1370,7 +1420,10 @@ export class RentalAgreementsService {
    * TODO [AGREEMENT-06] Get Single Agreement Detailed View
    * Assigned to: THUẬN
    */
-  async findOne(agreementId: string): Promise<any> {
+  async findOne(
+    agreementId: string,
+    user?: { role?: string; profile?: { id?: string } },
+  ): Promise<any> {
     const client = this.supabaseService.getClient();
     const { data, error } = await client
       .from('rental_agreements')
@@ -1383,6 +1436,7 @@ export class RentalAgreementsService {
     if (error || !data) {
       throw new NotFoundException(`Rental agreement '${agreementId}' not found`);
     }
+    this.assertAgreementOwnership(data, user);
     return data;
   }
 }

@@ -1,5 +1,10 @@
 import * as assert from 'node:assert/strict';
-import { BadRequestException, ConflictException, NotImplementedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  NotImplementedException,
+} from '@nestjs/common';
 import { RentalAgreementsService } from './rental-agreements.service';
 
 function createMockSupabase(initialState?: Partial<Record<string, any[]>>) {
@@ -392,8 +397,9 @@ describe('RentalAgreementsService', () => {
     assert.equal(ext.additional_rental_amount, 300000);
     assert.equal(ext.shortageWarning, true);
 
-    // If vehicle is at maintenance ODO threshold (5000km), extending is blocked
-    mock.db.vehicles[0].odometer = 5000;
+    // If vehicle is at maintenance ODO threshold (default 2000km when interval is unset), extending is blocked
+    mock.db.vehicles[0].maintenance_interval_km = null as any;
+    mock.db.vehicles[0].odometer = 2000;
     await assert.rejects(
       () =>
         service.extendRental('ag-active', {
@@ -495,5 +501,64 @@ describe('RentalAgreementsService', () => {
     assert.equal(evalRes.incidentAgreements.length, 1);
     assert.equal(mock.db.rental_agreements[0].status, 'INCIDENT_PROCESSING');
     assert.equal(mock.db.vehicles.find((v) => v.vehicle_id === 'v-ab-1')?.status, 'LOST');
+  });
+
+  it('enforces CUSTOMER ownership on findAll and findOne (BE1-08)', async () => {
+    const mock = createMockSupabase({
+      rental_agreements: [
+        {
+          agreement_id: 'ag-c1',
+          customer_id: 'cust-1',
+          pickup_branch_id: 'bA',
+          return_branch_id: 'bA',
+          expected_pickup_at: '2026-11-01T08:00:00Z',
+          expected_return_at: '2026-11-02T18:00:00Z',
+          status: 'CONFIRMED',
+          payment_status: 'DEPOSITED',
+          created_at: '2026-10-30T08:00:00Z',
+        },
+        {
+          agreement_id: 'ag-c2',
+          customer_id: 'cust-2',
+          pickup_branch_id: 'bA',
+          return_branch_id: 'bA',
+          expected_pickup_at: '2026-11-01T08:00:00Z',
+          expected_return_at: '2026-11-02T18:00:00Z',
+          status: 'CONFIRMED',
+          payment_status: 'DEPOSITED',
+          created_at: '2026-10-30T08:00:00Z',
+        },
+      ],
+    });
+    const service = new RentalAgreementsService(
+      mock.supabaseService as any,
+      mock.promotionsService as any,
+      mock.customersService as any,
+    );
+
+    const cust1User = { role: 'CUSTOMER', profile: { id: 'cust-1' } };
+    const staffUser = { role: 'STAFF', profile: { id: 'staff-1' } };
+
+    // CUSTOMER findAll auto-scopes to own agreements
+    const ownList = await service.findAll({}, cust1User);
+    assert.deepEqual(
+      ownList.map((a) => a.agreement_id),
+      ['ag-c1'],
+    );
+
+    // CUSTOMER passing another customerId -> 403 Forbidden
+    await assert.rejects(
+      () => service.findAll({ customerId: 'cust-2' }, cust1User),
+      ForbiddenException,
+    );
+
+    // CUSTOMER reading another customer's agreement via findOne -> 403 Forbidden
+    await assert.rejects(() => service.findOne('ag-c2', cust1User), ForbiddenException);
+
+    // CUSTOMER reading own agreement succeeds; STAFF reading any agreement succeeds
+    const ownDetail = await service.findOne('ag-c1', cust1User);
+    assert.equal(ownDetail.agreement_id, 'ag-c1');
+    const staffDetail = await service.findOne('ag-c2', staffUser);
+    assert.equal(staffDetail.agreement_id, 'ag-c2');
   });
 });
