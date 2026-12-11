@@ -132,9 +132,9 @@ export class RentalAgreementsController {
   @ApiOperation({ summary: 'Hủy hợp đồng thuê xe và tính toán hoàn 100% cọc hoặc mất cọc theo lý do' })
   async cancel(
     @Param('id') id: string,
-    @CurrentUser() user: any,
     @Body('reason') reason?: string,
     @Body('cancel_reason') cancelReason?: CancelReason,
+    @CurrentUser() user?: any,
   ) {
     return this.rentalAgreementsService.cancelBooking(
       id,

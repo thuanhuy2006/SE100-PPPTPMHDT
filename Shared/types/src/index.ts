@@ -679,6 +679,16 @@ export interface CreateTransferOrderDto {
   note?: string;
 }
 
+export interface UpdateTransferOrderDto {
+  vehicle_ids?: string[];
+  truck_license_plate?: string;
+  driver_name?: string;
+  driver_phone?: string;
+  expected_departure_at?: string;
+  expected_arrival_at?: string;
+  note?: string;
+}
+
 export interface DispatchTransferItemDto {
   vehicle_id: string;
   odometer_at_dispatch: number;
@@ -785,4 +795,122 @@ export interface SurchargeCalculationResult {
     phoneHolderFee: number;
     cleaningFee: number;
   };
+}
+
+// ----------------------------------------------------------------------------
+// INCIDENT REPORTS (BE1-06)
+// ----------------------------------------------------------------------------
+export type IncidentSeverity = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+export type IncidentFaultParty = 'CUSTOMER' | 'VEHICLE_TECHNICAL' | 'FORCE_MAJEURE';
+export type IncidentResolutionType =
+  | 'CONTINUE'
+  | 'SWAP_VEHICLE'
+  | 'TERMINATE_TRIP'
+  | 'VEHICLE_LOST';
+export type IncidentStatus = 'OPEN' | 'IN_PROGRESS' | 'RESOLVED' | 'CANCELLED';
+
+export interface IncidentReport {
+  incident_id: string;
+  agreement_id: string;
+  item_id?: string | null;
+  vehicle_id?: string | null;
+  reported_by?: string | null;
+  occurred_at: string;
+  location?: string | null;
+  description: string;
+  photos: string[];
+  severity: IncidentSeverity;
+  fault_party: IncidentFaultParty;
+  resolution_type?: IncidentResolutionType | null;
+  garage_quote_amount: number;
+  compensation_amount: number;
+  refund_amount: number;
+  resolution_note?: string | null;
+  status: IncidentStatus;
+  resolved_at?: string | null;
+  resolved_by?: string | null;
+  created_at: string;
+  updated_at: string;
+  agreement?: RentalAgreement;
+  vehicle?: Vehicle;
+}
+
+export interface CreateIncidentDto {
+  agreement_id: string;
+  item_id?: string;
+  vehicle_id?: string;
+  reported_by?: string;
+  occurred_at?: string;
+  location?: string;
+  description: string;
+  photos?: string[];
+  severity?: IncidentSeverity;
+  fault_party: IncidentFaultParty;
+  garage_quote_amount?: number;
+}
+
+export interface UpdateIncidentDto {
+  location?: string;
+  description?: string;
+  photos?: string[];
+  severity?: IncidentSeverity;
+  fault_party?: IncidentFaultParty;
+  garage_quote_amount?: number;
+  status?: 'OPEN' | 'IN_PROGRESS';
+}
+
+export interface ResolveIncidentDto {
+  resolution_type: IncidentResolutionType;
+  fault_party?: IncidentFaultParty;
+  new_vehicle_id?: string;
+  mark_old_vehicle_maintenance?: boolean;
+  compensation_amount?: number;
+  refund_amount?: number;
+  resolution_note?: string;
+}
+
+export interface QueryIncidentDto {
+  agreementId?: string;
+  branchId?: string;
+  status?: IncidentStatus;
+}
+
+// ----------------------------------------------------------------------------
+// VEHICLE GPS & GEOFENCE (BE1-07)
+// ----------------------------------------------------------------------------
+export type GpsStatus = 'ONLINE' | 'SIGNAL_LOST' | 'OUT_OF_ZONE';
+
+export interface VehicleGps {
+  vehicle_id: string;
+  lat: number;
+  lng: number;
+  speed_kmh: number;
+  battery_pct: number;
+  battery_percent?: number;
+  location_label?: string | null;
+  gps_status: GpsStatus;
+  last_ping_at: string;
+  updated_at: string;
+  distance_from_center_km?: number;
+  vehicle?: Vehicle;
+}
+
+export interface GpsPingDto {
+  lat: number;
+  lng: number;
+  speed_kmh?: number;
+  battery_pct?: number;
+  battery_percent?: number;
+  location_label?: string;
+}
+
+export interface UpdateGpsStatusDto {
+  gps_status: GpsStatus;
+  location_label?: string;
+  speed_kmh?: number;
+}
+
+export interface QueryVehicleGpsDto {
+  branchId?: string;
+  gpsStatus?: GpsStatus;
 }

@@ -173,6 +173,9 @@ export interface HydratedVehicleGps extends VehicleGpsTelemetry {
 }
 
 export async function fetchFleetGps(): Promise<HydratedVehicleGps[]> {
+  if (!IS_DEMO_MODE) {
+    return adminApiClient<HydratedVehicleGps[]>('/vehicles/gps');
+  }
   const db = loadDemoDb();
   return db.gpsList.map((g) => {
     const v = db.vehicles.find((veh) => veh.vehicle_id === g.vehicle_id);
@@ -187,6 +190,12 @@ export async function toggleGpsAlertDemo(
   vehicleId: string,
   nextStatus: 'ONLINE' | 'SIGNAL_LOST' | 'OUT_OF_ZONE',
 ): Promise<VehicleGpsTelemetry> {
+  if (!IS_DEMO_MODE) {
+    return adminApiClient<VehicleGpsTelemetry>(`/vehicles/${vehicleId}/gps-status`, {
+      method: 'PUT',
+      body: JSON.stringify({ gps_status: nextStatus }),
+    });
+  }
   const db = loadDemoDb();
   const gps = db.gpsList.find((g) => g.vehicle_id === vehicleId);
   if (!gps) throw new Error('Không tìm thấy thiết bị GPS cho xe này');

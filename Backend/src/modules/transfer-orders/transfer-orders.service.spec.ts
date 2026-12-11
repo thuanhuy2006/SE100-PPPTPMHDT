@@ -48,6 +48,10 @@ function createMockTransferSupabase(initialState?: Partial<Record<string, any[]>
         payload = data;
         return builder;
       },
+      delete() {
+        op = 'DELETE';
+        return builder;
+      },
       eq(col: string, val: any) {
         filters.push((r) => r[col] === val);
         return builder;
@@ -98,6 +102,11 @@ function createMockTransferSupabase(initialState?: Partial<Record<string, any[]>
             }
             const data = isSingle ? updated[0] || null : updated;
             return Promise.resolve({ data, error: null }).then(resolve, reject);
+          }
+
+          if (op === 'DELETE') {
+            db[table] = rows.filter((r) => !match(r));
+            return Promise.resolve({ data: null, error: null }).then(resolve, reject);
           }
 
           const matched = rows.filter(match).map((r) => {
@@ -324,5 +333,55 @@ describe('TransferOrdersService', () => {
     // bB has 4/5 vehicles = 80% occupancy (target_capacity_rate = 80%) -> NEAR_FULL alert!
     const alerts = await service.getBranchBalancingAlerts();
     assert.ok(alerts.some((a) => a.branch_id === 'bB' && a.alert_type === 'NEAR_FULL'));
+  });
+
+  it('updates a PENDING transfer order and rejects non-PENDING orders (BE1-08)', async () => {
+    const mock = createMockTransferSupabase();
+    const service = new TransferOrdersService(
+      mock.supabaseService as any,
+      mock.branchesService as any,
+    );
+
+    const created = await service.createTransferOrder(
+      {
+        from_branch_id: 'bA',
+        to_branch_id: 'bB',
+        vehicle_ids: ['v1'],
+        driver_name: 'Tài xế cũ',
+      },
+      'staff-1',
+    );
+
+    const updated = await service.updateTransferOrder(created.transfer_order_id, {
+      vehicle_ids: ['v2'],
+      driver_name: 'Tài xế mới',
+      truck_license_plate: '49C-999.99',
+    });
+
+    assert.equal(updated.driver_name, 'Tài xế mới');
+    assert.equal(updated.truck_license_plate, '49C-999.99');
+    assert.deepEqual(
+      updated.items.map((it: any) => it.vehicle_id),
+      ['v2'],
+    );
+
+    // Updating to 2 vehicles into bB (already 4/5) exceeds capacity -> ConflictException
+    await assert.rejects(
+      () =>
+        service.updateTransferOrder(created.transfer_order_id, {
+          vehicle_ids: ['v1', 'v2'],
+        }),
+      ConflictException,
+    );
+
+    // Approve then attempt update -> BadRequestException
+    await service.approveTransferOrder(created.transfer_order_id, 'mgr-1');
+    await assert.rejects(
+      () =>
+        service.updateTransferOrder(created.transfer_order_id, {
+          driver_name: 'Không được sửa',
+        }),
+      BadRequestException,
+    );
   });
 });

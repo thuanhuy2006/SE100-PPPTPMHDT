@@ -216,6 +216,11 @@ export const TRANSACTION_TYPE_META: Record<TransactionType, BadgeMeta> = {
     className: 'bg-slate-100 text-slate-700 border-slate-300',
     dotClass: 'bg-slate-500',
   },
+  REVERSAL: {
+    label: 'Giao dịch đảo',
+    className: 'bg-rose-50 text-rose-700 border-rose-200',
+    dotClass: 'bg-rose-500',
+  },
 };
 
 export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {

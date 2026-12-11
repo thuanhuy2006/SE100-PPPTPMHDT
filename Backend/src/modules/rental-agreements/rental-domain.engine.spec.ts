@@ -215,4 +215,41 @@ describe('rental-domain.engine', () => {
     assert.equal(modDecrease.additional_deposit_required, 0);
     assert.equal(modDecrease.remaining_amount, 250000);
   });
+
+  it('blocks vehicles reaching default 2000km maintenance ODO threshold when interval is unset (BE1-08)', () => {
+    const res = calculateModelSlotAvailability({
+      branchId: 'bA',
+      modelId: 'm1',
+      pickupAt: '2026-11-05T08:00:00Z',
+      returnAt: '2026-11-07T18:00:00Z',
+      requestedQuantity: 1,
+      bufferDays: 1,
+      vehicles: [
+        {
+          vehicle_id: 'v-due',
+          model_id: 'm1',
+          current_branch_id: 'bA',
+          status: 'AVAILABLE',
+          odometer: 2000,
+          last_maintenance_odo: 0,
+          insurance_expiry_date: '2027-12-31',
+        },
+        {
+          vehicle_id: 'v-ok',
+          model_id: 'm1',
+          current_branch_id: 'bA',
+          status: 'AVAILABLE',
+          odometer: 1999,
+          last_maintenance_odo: 0,
+          insurance_expiry_date: '2027-12-31',
+        },
+      ],
+      intervals: [],
+      unassignedDemands: [],
+    });
+
+    assert.equal(res.physicalSupply, 1);
+    assert.equal(res.remainingSlots, 1);
+    assert.equal(res.available, true);
+  });
 });

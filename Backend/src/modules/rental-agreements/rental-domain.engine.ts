@@ -47,7 +47,7 @@ export function computeExpectedVehicleBranch(
   }
 
   // Maintenance threshold check
-  const intervalKm = vehicle.maintenance_interval_km ?? 5000;
+  const intervalKm = vehicle.maintenance_interval_km ?? 2000;
   const lastOdo = vehicle.last_maintenance_odo ?? 0;
   const currentOdo = vehicle.odometer ?? 0;
   if (intervalKm > 0 && currentOdo >= lastOdo + intervalKm) {

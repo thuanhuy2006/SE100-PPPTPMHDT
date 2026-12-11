@@ -596,17 +596,14 @@ export class RentalAgreementsService {
     };
   }
 
-  private assertAgreementOwnership(agreement: any, callerUser?: any): void {
-    const ownCustomerId = callerUser?.profile?.id ?? callerUser?.profile?.customer_id;
-    if (callerUser?.role === 'CUSTOMER' && (!ownCustomerId || agreement.customer_id !== ownCustomerId)) {
-      throw new ForbiddenException('Bạn chỉ có quyền thao tác trên hợp đồng thuê của chính mình');
-    }
-  }
-
   /**
    * [FR-08 / Section 6.6] Modify Booking Before Pickup Date
    */
-  async modifyBooking(agreementId: string, dto: ModifyBookingDto, callerUser?: any): Promise<any> {
+  async modifyBooking(
+    agreementId: string,
+    dto: ModifyBookingDto,
+    callerUser?: { role?: string; profile?: { id?: string; customer_id?: string } },
+  ): Promise<any> {
     const client = this.supabaseService.getClient();
     const { data: agreement } = await client
       .from('rental_agreements')
@@ -980,7 +977,11 @@ export class RentalAgreementsService {
   /**
    * [FR-12 / Section 6.7 / Scenario 10] Extend Active Rental Duration
    */
-  async extendRental(agreementId: string, dto: ExtendRentalDto, callerUser?: any): Promise<any> {
+  async extendRental(
+    agreementId: string,
+    dto: ExtendRentalDto,
+    callerUser?: { role?: string; profile?: { id?: string; customer_id?: string } },
+  ): Promise<any> {
     const client = this.supabaseService.getClient();
 
     const { data: agreement } = await client
@@ -1027,7 +1028,7 @@ export class RentalAgreementsService {
           }
         }
 
-        const intervalKm = vehicle.maintenance_interval_km ?? 5000;
+        const intervalKm = vehicle.maintenance_interval_km ?? 2000;
         const lastOdo = vehicle.last_maintenance_odo ?? 0;
         if (intervalKm > 0 && Number(vehicle.odometer || 0) >= lastOdo + intervalKm) {
           throw new ConflictException(
@@ -1188,7 +1189,7 @@ export class RentalAgreementsService {
     agreementId: string,
     reason?: string,
     cancelReasonType: CancelReason = 'CUSTOMER_CANCELLED',
-    callerUser?: any,
+    callerUser?: { role?: string; profile?: { id?: string; customer_id?: string } },
   ): Promise<any> {
     const client = this.supabaseService.getClient();
     const { data: agreement } = await client
@@ -1349,28 +1350,56 @@ export class RentalAgreementsService {
   }
 
   /**
+   * [BE1-08] Customer Ownership Scope
+   * Staff (ADMIN/MANAGER/STAFF) được xem mọi hợp đồng.
+   * CUSTOMER chỉ được xem/thao tác hợp đồng thuộc customer_id của chính mình.
+   */
+  resolveCustomerScope(
+    user?: { role?: string; profile?: { id?: string; customer_id?: string } },
+    requestedCustomerId?: string,
+  ): string | undefined {
+    if (!user || user.role !== 'CUSTOMER') {
+      return requestedCustomerId;
+    }
+
+    const ownCustomerId = user.profile?.id ?? user.profile?.customer_id;
+    if (!ownCustomerId || (requestedCustomerId && requestedCustomerId !== ownCustomerId)) {
+      throw new ForbiddenException('Bạn chỉ được phép truy cập hợp đồng thuê xe của chính mình');
+    }
+    return ownCustomerId;
+  }
+
+  private assertAgreementOwnership(
+    agreement: { customer_id?: string | null },
+    user?: { role?: string; profile?: { id?: string; customer_id?: string } },
+  ): void {
+    if (!user || user.role !== 'CUSTOMER') {
+      return;
+    }
+    const ownCustomerId = user.profile?.id ?? user.profile?.customer_id;
+    if (!ownCustomerId || agreement.customer_id !== ownCustomerId) {
+      throw new ForbiddenException('Bạn chỉ được phép truy cập hợp đồng thuê xe của chính mình');
+    }
+  }
+
+  /**
    * TODO [AGREEMENT-05] Query Agreements with Filters
    * Assigned to: THUẬN
    */
-  async findAll(query: QueryAgreementDto, callerUser?: any): Promise<any[]> {
+  async findAll(
+    query: QueryAgreementDto,
+    user?: { role?: string; profile?: { id?: string; customer_id?: string } },
+  ): Promise<any[]> {
+    const scopedCustomerId = this.resolveCustomerScope(user, query.customerId);
     const client = this.supabaseService.getClient();
-    let effectiveCustomerId = query.customerId;
-    if (callerUser?.role === 'CUSTOMER') {
-      const ownCustomerId = callerUser.profile?.id ?? callerUser.profile?.customer_id;
-      if (!ownCustomerId) {
-        return [];
-      }
-      effectiveCustomerId = ownCustomerId;
-    }
-
     let req = client
       .from('rental_agreements')
       .select(
         '*, items:rental_agreement_items(*), customer:customers(*), pickup_branch:branches!pickup_branch_id(*), return_branch:branches!return_branch_id(*)',
       );
 
-    if (effectiveCustomerId) {
-      req = req.eq('customer_id', effectiveCustomerId);
+    if (scopedCustomerId) {
+      req = req.eq('customer_id', scopedCustomerId);
     }
     if (query.pickupBranchId) {
       req = req.eq('pickup_branch_id', query.pickupBranchId);
@@ -1396,7 +1425,10 @@ export class RentalAgreementsService {
    * TODO [AGREEMENT-06] Get Single Agreement Detailed View
    * Assigned to: THUẬN
    */
-  async findOne(agreementId: string, callerUser?: any): Promise<any> {
+  async findOne(
+    agreementId: string,
+    user?: { role?: string; profile?: { id?: string; customer_id?: string } },
+  ): Promise<any> {
     const client = this.supabaseService.getClient();
     const { data, error } = await client
       .from('rental_agreements')
@@ -1409,7 +1441,7 @@ export class RentalAgreementsService {
     if (error || !data) {
       throw new NotFoundException(`Rental agreement '${agreementId}' not found`);
     }
-    this.assertAgreementOwnership(data, callerUser);
+    this.assertAgreementOwnership(data, user);
     return data;
   }
 }
