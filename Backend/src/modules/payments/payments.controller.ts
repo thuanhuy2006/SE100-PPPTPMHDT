@@ -19,8 +19,8 @@ export class PaymentsController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Khởi tạo giao dịch thanh toán (Cọc, Tiền thuê, Phí phát sinh)' })
-  async createPayment(@Body() dto: CreatePaymentDto) {
-    return this.paymentsService.createPayment(dto);
+  async createPayment(@Body() dto: CreatePaymentDto, @CurrentUser() user: any) {
+    return this.paymentsService.createPayment(dto, user);
   }
 
   @Get()

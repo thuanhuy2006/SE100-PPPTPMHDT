@@ -453,24 +453,15 @@ export async function loginApi(identifier: string, password: string): Promise<Au
 export async function quickLoginApi(
   roleKey: 'CUSTOMER_A1' | 'CUSTOMER_A' | 'STAFF' | 'ADMIN',
 ): Promise<AuthResponse> {
-  try {
-    const res = await apiClient<any>('/auth/quick-login', {
-      method: 'POST',
-      body: JSON.stringify({ roleKey }),
-    });
-    return res.data || res;
-  } catch (err) {
-    console.warn('Backend chưa kết nối, tự động đăng nhập nhanh chế độ demo offline:', err);
-    const fallbackUser = DEMO_SEEDS[roleKey];
-    if (fallbackUser) {
-      return {
-        access_token: `demo-jwt-${fallbackUser.id}`,
-        user: fallbackUser,
-        message: 'Đăng nhập demo thành công (chế độ offline)',
-      };
-    }
-    throw err;
+  const fallbackUser = DEMO_SEEDS[roleKey];
+  if (!fallbackUser) {
+    throw new Error(`Không tìm thấy tài khoản demo cho vai trò ${roleKey}`);
   }
+  return {
+    access_token: `demo-jwt-${fallbackUser.id}`,
+    user: fallbackUser,
+    message: 'Đăng nhập demo thành công (chế độ demo)',
+  };
 }
 
 export async function registerCustomerApi(payload: {

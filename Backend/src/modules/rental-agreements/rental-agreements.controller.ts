@@ -66,11 +66,24 @@ export class RentalAgreementsController {
     return this.rentalAgreementsService.createBooking(dto);
   }
 
+  @Post(':id/confirm-deposit')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'MANAGER', 'STAFF')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Xác nhận đã nhận tiền cọc và chuyển hợp đồng sang trạng thái CONFIRMED (Nhân viên / Quản trị)' })
+  async confirmDeposit(@Param('id') id: string) {
+    return this.rentalAgreementsService.confirmDeposit(id);
+  }
+
   @Put(':id/modify')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Sửa đặt chỗ trước ngày nhận xe (cập nhật ngày, dòng xe, trạm nhận/trả và tính lại cọc)' })
-  async modifyBooking(@Param('id') id: string, @Body() dto: ModifyBookingDto, @CurrentUser() user: any) {
+  async modifyBooking(
+    @Param('id') id: string,
+    @Body() dto: ModifyBookingDto,
+    @CurrentUser() user: any,
+  ) {
     return this.rentalAgreementsService.modifyBooking(id, dto, user);
   }
 
@@ -78,7 +91,11 @@ export class RentalAgreementsController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Gia hạn thêm ngày thuê khi đang thuê (kiểm tra bảo hiểm TNDS, ngưỡng ODO bảo dưỡng & cảnh báo hụt suất)' })
-  async extendRental(@Param('id') id: string, @Body() dto: ExtendRentalDto, @CurrentUser() user: any) {
+  async extendRental(
+    @Param('id') id: string,
+    @Body() dto: ExtendRentalDto,
+    @CurrentUser() user: any,
+  ) {
     return this.rentalAgreementsService.extendRental(id, dto, user);
   }
 

@@ -503,7 +503,7 @@ describe('RentalAgreementsService', () => {
     assert.equal(mock.db.vehicles.find((v) => v.vehicle_id === 'v-ab-1')?.status, 'LOST');
   });
 
-  it('enforces CUSTOMER ownership on findAll and findOne (BE1-08)', async () => {
+  it('enforces CUSTOMER ownership on findAll, findOne, and cancelBooking (BE1-08)', async () => {
     const mock = createMockSupabase({
       rental_agreements: [
         {
@@ -515,6 +515,7 @@ describe('RentalAgreementsService', () => {
           expected_return_at: '2026-11-02T18:00:00Z',
           status: 'CONFIRMED',
           payment_status: 'DEPOSITED',
+          deposit_amount: 100000,
           created_at: '2026-10-30T08:00:00Z',
         },
         {
@@ -526,6 +527,7 @@ describe('RentalAgreementsService', () => {
           expected_return_at: '2026-11-02T18:00:00Z',
           status: 'CONFIRMED',
           payment_status: 'DEPOSITED',
+          deposit_amount: 100000,
           created_at: '2026-10-30T08:00:00Z',
         },
       ],
@@ -552,8 +554,12 @@ describe('RentalAgreementsService', () => {
       ForbiddenException,
     );
 
-    // CUSTOMER reading another customer's agreement via findOne -> 403 Forbidden
+    // CUSTOMER reading or cancelling another customer's agreement -> 403 Forbidden
     await assert.rejects(() => service.findOne('ag-c2', cust1User), ForbiddenException);
+    await assert.rejects(
+      () => service.cancelBooking('ag-c2', 'hack', 'COMPANY_FAULT', cust1User),
+      ForbiddenException,
+    );
 
     // CUSTOMER reading own agreement succeeds; STAFF reading any agreement succeeds
     const ownDetail = await service.findOne('ag-c1', cust1User);

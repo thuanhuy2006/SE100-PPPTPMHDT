@@ -602,7 +602,7 @@ export class RentalAgreementsService {
   async modifyBooking(
     agreementId: string,
     dto: ModifyBookingDto,
-    user?: { role?: string; profile?: { id?: string } },
+    callerUser?: { role?: string; profile?: { id?: string; customer_id?: string } },
   ): Promise<any> {
     const client = this.supabaseService.getClient();
     const { data: agreement } = await client
@@ -614,7 +614,8 @@ export class RentalAgreementsService {
     if (!agreement) {
       throw new NotFoundException(`Rental agreement '${agreementId}' not found`);
     }
-    this.assertAgreementOwnership(agreement, user);
+
+    this.assertAgreementOwnership(agreement, callerUser);
 
     if (!['PENDING_DEPOSIT', 'CONFIRMED'].includes(agreement.status)) {
       throw new BadRequestException(
@@ -979,7 +980,7 @@ export class RentalAgreementsService {
   async extendRental(
     agreementId: string,
     dto: ExtendRentalDto,
-    user?: { role?: string; profile?: { id?: string } },
+    callerUser?: { role?: string; profile?: { id?: string; customer_id?: string } },
   ): Promise<any> {
     const client = this.supabaseService.getClient();
 
@@ -992,7 +993,8 @@ export class RentalAgreementsService {
     if (!agreement) {
       throw new NotFoundException(`Rental agreement '${agreementId}' not found`);
     }
-    this.assertAgreementOwnership(agreement, user);
+
+    this.assertAgreementOwnership(agreement, callerUser);
 
     if (agreement.status !== 'CHECKED_OUT') {
       throw new BadRequestException('Only active (CHECKED_OUT) agreements can be extended');
@@ -1187,7 +1189,7 @@ export class RentalAgreementsService {
     agreementId: string,
     reason?: string,
     cancelReasonType: CancelReason = 'CUSTOMER_CANCELLED',
-    user?: { role?: string; profile?: { id?: string } },
+    callerUser?: { role?: string; profile?: { id?: string; customer_id?: string } },
   ): Promise<any> {
     const client = this.supabaseService.getClient();
     const { data: agreement } = await client
@@ -1199,7 +1201,10 @@ export class RentalAgreementsService {
     if (!agreement) {
       throw new NotFoundException(`Rental agreement '${agreementId}' not found`);
     }
-    this.assertAgreementOwnership(agreement, user);
+
+    this.assertAgreementOwnership(agreement, callerUser);
+    const effectiveCancelReason: CancelReason =
+      callerUser?.role === 'CUSTOMER' ? 'CUSTOMER_CANCELLED' : cancelReasonType;
 
     if (['COMPLETED', 'CANCELLED'].includes(agreement.status)) {
       throw new BadRequestException(`Cannot cancel an agreement in '${agreement.status}' status`);
@@ -1223,7 +1228,7 @@ export class RentalAgreementsService {
     const refundableReasons: CancelReason[] = ['CUSTOMER_CANCELLED', 'COMPANY_FAULT'];
     const hasPaidDeposit = ['DEPOSITED', 'FULLY_PAID'].includes(agreement.payment_status);
     const refundAmount =
-      hasPaidDeposit && refundableReasons.includes(cancelReasonType)
+      hasPaidDeposit && refundableReasons.includes(effectiveCancelReason)
         ? Number(agreement.deposit_amount || 0)
         : 0;
 
@@ -1231,7 +1236,7 @@ export class RentalAgreementsService {
       .from('rental_agreements')
       .update({
         status: 'CANCELLED',
-        cancel_reason: cancelReasonType,
+        cancel_reason: effectiveCancelReason,
         booking_expires_at: null,
         note: reason ? `${agreement.note ? agreement.note + ' | ' : ''}Cancelled: ${reason}` : agreement.note,
       })
@@ -1252,10 +1257,10 @@ export class RentalAgreementsService {
       success: true,
       message:
         refundAmount > 0
-          ? `Agreement cancelled (${cancelReasonType}). 100% deposit (${refundAmount} VND) refunded.`
-          : `Agreement cancelled (${cancelReasonType}). Deposit forfeited.`,
+          ? `Agreement cancelled (${effectiveCancelReason}). 100% deposit (${refundAmount} VND) refunded.`
+          : `Agreement cancelled (${effectiveCancelReason}). Deposit forfeited.`,
       agreement_id: agreementId,
-      cancel_reason: cancelReasonType,
+      cancel_reason: effectiveCancelReason,
       refund_amount: refundAmount,
     };
   }
@@ -1350,14 +1355,14 @@ export class RentalAgreementsService {
    * CUSTOMER chỉ được xem/thao tác hợp đồng thuộc customer_id của chính mình.
    */
   resolveCustomerScope(
-    user?: { role?: string; profile?: { id?: string } },
+    user?: { role?: string; profile?: { id?: string; customer_id?: string } },
     requestedCustomerId?: string,
   ): string | undefined {
     if (!user || user.role !== 'CUSTOMER') {
       return requestedCustomerId;
     }
 
-    const ownCustomerId = user.profile?.id;
+    const ownCustomerId = user.profile?.id ?? user.profile?.customer_id;
     if (!ownCustomerId || (requestedCustomerId && requestedCustomerId !== ownCustomerId)) {
       throw new ForbiddenException('Bạn chỉ được phép truy cập hợp đồng thuê xe của chính mình');
     }
@@ -1366,12 +1371,12 @@ export class RentalAgreementsService {
 
   private assertAgreementOwnership(
     agreement: { customer_id?: string | null },
-    user?: { role?: string; profile?: { id?: string } },
+    user?: { role?: string; profile?: { id?: string; customer_id?: string } },
   ): void {
     if (!user || user.role !== 'CUSTOMER') {
       return;
     }
-    const ownCustomerId = user.profile?.id;
+    const ownCustomerId = user.profile?.id ?? user.profile?.customer_id;
     if (!ownCustomerId || agreement.customer_id !== ownCustomerId) {
       throw new ForbiddenException('Bạn chỉ được phép truy cập hợp đồng thuê xe của chính mình');
     }
@@ -1383,7 +1388,7 @@ export class RentalAgreementsService {
    */
   async findAll(
     query: QueryAgreementDto,
-    user?: { role?: string; profile?: { id?: string } },
+    user?: { role?: string; profile?: { id?: string; customer_id?: string } },
   ): Promise<any[]> {
     const scopedCustomerId = this.resolveCustomerScope(user, query.customerId);
     const client = this.supabaseService.getClient();
@@ -1422,7 +1427,7 @@ export class RentalAgreementsService {
    */
   async findOne(
     agreementId: string,
-    user?: { role?: string; profile?: { id?: string } },
+    user?: { role?: string; profile?: { id?: string; customer_id?: string } },
   ): Promise<any> {
     const client = this.supabaseService.getClient();
     const { data, error } = await client
