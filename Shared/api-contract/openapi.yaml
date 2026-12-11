@@ -1297,6 +1297,27 @@ paths:
         '400':
           description: Debt already PAID
 
+  /scheduler/alerts:
+    get:
+      tags: [Scheduler]
+      summary: Dashboard alerts - insurance, 2,000 km maintenance, overdue rentals & debts (ADMIN)
+      operationId: getSchedulerAlerts
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  insuranceExpiring: { type: array, items: { type: object } }
+                  maintenanceDue: { type: array, items: { type: object } }
+                  overdueAgreements: { type: array, items: { type: object } }
+                  overdueDebts: { type: array, items: { type: object } }
+        '403':
+          description: Only ADMIN
+
   # ============================================================================
   # TRANSFER ORDERS (INTER-BRANCH LOGISTICS)
   # ============================================================================
