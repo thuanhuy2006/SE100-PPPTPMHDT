@@ -147,5 +147,14 @@ describe('CustomersService (UTC-01 to UTC-06 & Customer Eligibility)', () => {
       expect(created.full_name).toBe(dto.full_name);
       expect(created.customer_id).toBeDefined();
     });
+
+    it('Phải chặn CUSTOMER xem/cập nhật/kiểm tra tín nhiệm hồ sơ của khách hàng khác (IDOR)', async () => {
+      const caller = { role: 'CUSTOMER', profile: { id: 'c-1' } };
+      await expect(service.findOne('c-other', caller)).rejects.toThrow('chính mình');
+      await expect(service.checkEligibility('c-other', caller)).rejects.toThrow('chính mình');
+      await expect(service.update('c-other', { full_name: 'Hack' } as any, caller)).rejects.toThrow(
+        'chính mình',
+      );
+    });
   });
 });

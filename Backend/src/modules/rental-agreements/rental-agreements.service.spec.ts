@@ -496,4 +496,52 @@ describe('RentalAgreementsService', () => {
     assert.equal(mock.db.rental_agreements[0].status, 'INCIDENT_PROCESSING');
     assert.equal(mock.db.vehicles.find((v) => v.vehicle_id === 'v-ab-1')?.status, 'LOST');
   });
+
+  it('RBAC/IDOR: CUSTOMER cannot access or cancel another customer agreement, and findAll scopes to own customer_id', async () => {
+    const mock = createMockSupabase({
+      rental_agreements: [
+        {
+          agreement_id: 'ag-c1',
+          customer_id: 'c-1',
+          pickup_branch_id: 'br-a',
+          return_branch_id: 'br-a',
+          expected_pickup_at: '2026-11-10T08:00:00Z',
+          expected_return_at: '2026-11-12T08:00:00Z',
+          status: 'PENDING_DEPOSIT',
+          payment_status: 'UNPAID',
+          deposit_amount: 100000,
+        },
+        {
+          agreement_id: 'ag-c2',
+          customer_id: 'c-2',
+          pickup_branch_id: 'br-a',
+          return_branch_id: 'br-a',
+          expected_pickup_at: '2026-11-10T08:00:00Z',
+          expected_return_at: '2026-11-12T08:00:00Z',
+          status: 'PENDING_DEPOSIT',
+          payment_status: 'UNPAID',
+          deposit_amount: 100000,
+        },
+      ],
+    });
+    const service = new RentalAgreementsService(
+      mock.supabaseService as any,
+      mock.promotionsService as any,
+      mock.customersService as any,
+    );
+
+    const customer1 = { role: 'CUSTOMER', profile: { id: 'c-1' } };
+    const scopedList = await service.findAll({ customerId: 'c-2' } as any, customer1);
+    assert.equal(scopedList.length, 1);
+    assert.equal(scopedList[0].agreement_id, 'ag-c1');
+
+    await assert.rejects(
+      () => service.findOne('ag-c2', customer1),
+      /chính mình/,
+    );
+    await assert.rejects(
+      () => service.cancelBooking('ag-c2', 'hack', 'COMPANY_FAULT', customer1),
+      /chính mình/,
+    );
+  });
 });

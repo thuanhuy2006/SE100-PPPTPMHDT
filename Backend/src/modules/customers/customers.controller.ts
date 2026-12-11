@@ -27,20 +27,23 @@ export class CustomersController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Xem chi tiết hồ sơ khách hàng và lịch sử nợ' })
-  async findOne(@Param('id') id: string) {
-    return this.customersService.findOne(id);
+  async findOne(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.customersService.findOne(id, user);
   }
 
   @Get(':id/eligibility')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Kiểm tra tín nhiệm và điều kiện thuê xe của khách (Khách hàng tự xem hoặc Nhân viên)' })
-  async checkEligibility(@Param('id') id: string) {
-    return this.customersService.checkEligibility(id);
+  async checkEligibility(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.customersService.checkEligibility(id, user);
   }
 
   @Post()
-  @ApiOperation({ summary: 'Tạo hồ sơ khách hàng mới' })
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'MANAGER', 'STAFF')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Tạo hồ sơ khách hàng mới tại quầy (Nhân viên / Quản trị)' })
   async create(@Body() dto: CreateCustomerDto) {
     return this.customersService.create(dto);
   }
