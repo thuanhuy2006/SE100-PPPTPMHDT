@@ -864,3 +864,43 @@ export interface QueryIncidentDto {
   branchId?: string;
   status?: IncidentStatus;
 }
+
+// ----------------------------------------------------------------------------
+// VEHICLE GPS & GEOFENCE (BE1-07)
+// ----------------------------------------------------------------------------
+export type GpsStatus = 'ONLINE' | 'SIGNAL_LOST' | 'OUT_OF_ZONE';
+
+export interface VehicleGps {
+  vehicle_id: string;
+  lat: number;
+  lng: number;
+  speed_kmh: number;
+  battery_pct: number;
+  battery_percent?: number;
+  location_label?: string | null;
+  gps_status: GpsStatus;
+  last_ping_at: string;
+  updated_at: string;
+  distance_from_center_km?: number;
+  vehicle?: Vehicle;
+}
+
+export interface GpsPingDto {
+  lat: number;
+  lng: number;
+  speed_kmh?: number;
+  battery_pct?: number;
+  battery_percent?: number;
+  location_label?: string;
+}
+
+export interface UpdateGpsStatusDto {
+  gps_status: GpsStatus;
+  location_label?: string;
+  speed_kmh?: number;
+}
+
+export interface QueryVehicleGpsDto {
+  branchId?: string;
+  gpsStatus?: GpsStatus;
+}

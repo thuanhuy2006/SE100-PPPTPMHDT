@@ -3,12 +3,14 @@ import { SchedulerService } from './scheduler.service';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { RentalAgreementsService } from '../../modules/rental-agreements/rental-agreements.service';
 import { TrafficFineService } from '../../modules/debts/traffic-fine.service';
+import { VehicleGpsService } from '../../modules/vehicles/vehicle-gps.service';
 
 describe('SchedulerService (Cron Job 15m Expiration Sweep - TC-15)', () => {
   let service: SchedulerService;
   let mockSupabaseService: any;
   let mockRentalService: any;
   let mockTrafficFineService: any;
+  let mockVehicleGpsService: any;
 
   beforeEach(async () => {
     mockRentalService = {
@@ -19,6 +21,9 @@ describe('SchedulerService (Cron Job 15m Expiration Sweep - TC-15)', () => {
       scanAndSyncTrafficFines: jest
         .fn()
         .mockResolvedValue({ scannedVehicles: 0, violationsFound: 0, debtsCreated: 0 }),
+    };
+    mockVehicleGpsService = {
+      evaluateSignalLostVehicles: jest.fn().mockResolvedValue([]),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -32,6 +37,7 @@ describe('SchedulerService (Cron Job 15m Expiration Sweep - TC-15)', () => {
         },
         { provide: RentalAgreementsService, useValue: mockRentalService },
         { provide: TrafficFineService, useValue: mockTrafficFineService },
+        { provide: VehicleGpsService, useValue: mockVehicleGpsService },
       ],
     }).compile();
 
@@ -158,6 +164,12 @@ describe('SchedulerService (Cron Job 15m Expiration Sweep - TC-15)', () => {
       expect(clearSpy).toHaveBeenCalledTimes(3);
       setSpy.mockRestore();
       clearSpy.mockRestore();
+    });
+
+    it('Nhóm 10 phút gọi cả evaluateOverdueAndIncidents và evaluateSignalLostVehicles (BE1-07)', async () => {
+      await service.runTenMinuteJobs();
+      expect(mockRentalService.evaluateOverdueAndIncidents).toHaveBeenCalled();
+      expect(mockVehicleGpsService.evaluateSignalLostVehicles).toHaveBeenCalled();
     });
   });
 });

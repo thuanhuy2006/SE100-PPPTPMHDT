@@ -1,7 +1,15 @@
-import { Injectable, Logger, OnModuleInit, OnModuleDestroy, NotImplementedException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  OnModuleInit,
+  OnModuleDestroy,
+  NotImplementedException,
+  Optional,
+} from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { RentalAgreementsService } from '../../modules/rental-agreements/rental-agreements.service';
 import { TrafficFineService } from '../../modules/debts/traffic-fine.service';
+import { VehicleGpsService } from '../../modules/vehicles/vehicle-gps.service';
 
 /**
  * ============================================================================
@@ -24,25 +32,33 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
     private supabaseService: SupabaseService,
     private rentalAgreementsService: RentalAgreementsService,
     private trafficFineService: TrafficFineService,
+    @Optional() private vehicleGpsService?: VehicleGpsService,
   ) {}
 
   /**
-   * [BE2-08] Lịch chạy định kỳ:
+   * [BE2-08] + [BE1-07] Lịch chạy định kỳ:
    * - Mỗi 1 phút: hủy đơn giữ chỗ quá 15 phút.
-   * - Mỗi 10 phút: quét quá hạn trả xe (20:00 + 2h / >24h).
-   *   TODO (Role 1 - BE1-07): gắn evaluateSignalLostVehicles() (GPS) vào nhóm 10 phút khi có.
+   * - Mỗi 10 phút: quét quá hạn trả xe (20:00 + 2h / >24h) & quét mất tín hiệu GPS.
    * - Hàng ngày: bảo hiểm 15 ngày, bảo dưỡng ODO, nợ quá hạn, phạt nguội.
    */
   onModuleInit() {
     this.logger.log('⏰ Starting Background Scheduler (1m / 10m / daily)...');
 
     this.schedule(ONE_MINUTE, () => this.handleAutoCancelExpiredBookings(), 'auto-cancel-bookings');
-    this.schedule(
-      TEN_MINUTES,
-      () => this.rentalAgreementsService.evaluateOverdueAndIncidents(),
-      'evaluate-overdue',
-    );
+    this.schedule(TEN_MINUTES, () => this.runTenMinuteJobs(), 'ten-minute-jobs');
     this.schedule(ONE_DAY, () => this.runDailyJobs(), 'daily-jobs');
+  }
+
+  /** Chạy các job mỗi 10 phút tuần tự, lỗi của job này không chặn job khác. */
+  async runTenMinuteJobs(): Promise<void> {
+    await this.runSafely('evaluate-overdue', () =>
+      this.rentalAgreementsService.evaluateOverdueAndIncidents(),
+    );
+    if (this.vehicleGpsService) {
+      await this.runSafely('gps-signal-lost', () =>
+        this.vehicleGpsService!.evaluateSignalLostVehicles(),
+      );
+    }
   }
 
   onModuleDestroy() {

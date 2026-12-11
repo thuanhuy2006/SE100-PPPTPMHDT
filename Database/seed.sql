@@ -65,3 +65,26 @@ VALUES
 ON CONFLICT ("promotion_id") DO UPDATE SET
   "code" = EXCLUDED."code",
   "status" = EXCLUDED."status";
+
+-- 6. THIẾT BỊ ĐỊNH VỊ GPS XE (VEHICLE GPS)
+INSERT INTO "vehicle_gps" ("vehicle_id", "lat", "lng", "speed_kmh", "battery_pct", "location_label", "gps_status", "last_ping_at")
+VALUES
+  ('v0000000-0000-0000-0000-000000000001', 11.9404, 108.4583, 0, 95, 'Trạm Tô Hiến Thành, TP. Đà Lạt', 'ONLINE', now()),
+  ('v0000000-0000-0000-0000-000000000002', 11.9425, 108.4368, 28, 88, 'Khu vực Chợ Đêm Đà Lạt', 'ONLINE', now()),
+  ('v0000000-0000-0000-0000-000000000003', 11.8970, 108.4310, 35, 76, 'Đường ven Hồ Tuyền Lâm, Đà Lạt', 'ONLINE', now()),
+  ('v0000000-0000-0000-0000-000000000004', 11.9482, 108.4451, 0, 91, 'Đường Bùi Thị Xuân, Đà Lạt', 'ONLINE', now()),
+  ('v0000000-0000-0000-0000-000000000005', 11.8710, 108.5320, 42, 64, 'Khu vực Đồi chè Cầu Đất, Đà Lạt', 'ONLINE', now()),
+  ('v0000000-0000-0000-0000-000000000006', 11.7340, 108.3740, 56, 52, 'Quốc lộ 20 - Đức Trọng (Ngoài vùng 18km)', 'OUT_OF_ZONE', now()),
+  ('v0000000-0000-0000-0000-000000000007', 11.9331, 108.4412, 0, 18, 'Đường Trần Phú, TP. Đà Lạt (Pin yếu)', 'SIGNAL_LOST', now() - interval '45 minutes'),
+  ('v0000000-0000-0000-0000-000000000008', 11.9395, 108.4601, 0, 99, 'Trạm Tô Hiến Thành, TP. Đà Lạt', 'ONLINE', now()),
+  ('v0000000-0000-0000-0000-000000000009', 11.9440, 108.4380, 18, 84, 'Đường Nguyễn Thị Minh Khai, Đà Lạt', 'ONLINE', now()),
+  ('v0000000-0000-0000-0000-000000000010', 11.9510, 108.4490, 0, 79, 'Khu vực Đại học Đà Lạt', 'ONLINE', now()),
+  ('v0000000-0000-0000-0000-000000000011', 11.9220, 108.4550, 0, 92, 'Trung tâm TP. Đà Lạt', 'ONLINE', now())
+ON CONFLICT ("vehicle_id") DO UPDATE SET
+  "lat" = EXCLUDED."lat",
+  "lng" = EXCLUDED."lng",
+  "speed_kmh" = EXCLUDED."speed_kmh",
+  "battery_pct" = EXCLUDED."battery_pct",
+  "location_label" = EXCLUDED."location_label",
+  "gps_status" = EXCLUDED."gps_status",
+  "last_ping_at" = EXCLUDED."last_ping_at";
