@@ -920,6 +920,24 @@ paths:
               schema:
                 $ref: '#/components/schemas/InspectionResponse'
 
+  /operations/inspections/{agreementId}:
+    get:
+      tags: [Operations]
+      summary: Read handover records (checkout & checkin) of an agreement
+      description: Station staff, or the CUSTOMER who owns the agreement (403 otherwise).
+      operationId: getInspection
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: agreementId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Checkout/checkin data per vehicle (ODO, 4 photos, accessories, staff)
+        '403':
+          description: Customer does not own this agreement
+        '404':
+          description: Agreement not found
+
   /operations/calculate-surcharge:
     post:
       tags: [Operations]
@@ -955,6 +973,12 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: includeInactive
+          in: query
+          description: Include disabled policies so Admin can re-enable them
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           content:
@@ -1034,6 +1058,77 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PaymentResponse'
+    get:
+      tags: [Payments]
+      summary: List payment transactions (ADMIN, MANAGER, STAFF)
+      operationId: listPayments
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: branchId, in: query, schema: { type: string, format: uuid } }
+        - { name: paymentMethod, in: query, schema: { type: string, enum: [CASH, BANK_TRANSFER, VNPAY] } }
+        - { name: transactionType, in: query, schema: { type: string, enum: [DEPOSIT, RENTAL_PAYMENT, SURCHARGE, DEBT_PAYMENT, REFUND, REVERSAL] } }
+        - { name: status, in: query, schema: { type: string, enum: [PENDING, SUCCESS, FAILED, CANCELLED] } }
+        - { name: agreementId, in: query, schema: { type: string, format: uuid } }
+        - { name: startDate, in: query, schema: { type: string, format: date } }
+        - { name: endDate, in: query, schema: { type: string, format: date } }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PaymentTransaction'
+
+  /payments/{id}:
+    get:
+      tags: [Payments]
+      summary: Get payment transaction detail
+      operationId: getPayment
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentTransaction'
+        '404':
+          description: Transaction not found
+
+  /payments/{id}/reverse:
+    post:
+      tags: [Payments]
+      summary: Reverse a SUCCESS transaction with a REVERSAL record (ADMIN, MANAGER)
+      description: |
+        Keeps the original record, creates a REVERSAL linked via related_transaction_id,
+        and rolls back agreement balance or reopens the debt. A transaction can be reversed only once.
+      operationId: reversePayment
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReversePaymentDto'
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentTransaction'
+        '400':
+          description: Missing reason or transaction is not SUCCESS
+        '403':
+          description: STAFF is not allowed
+        '409':
+          description: Transaction already reversed
 
   /payments/vnpay-callback:
     get:
@@ -1070,7 +1165,7 @@ paths:
   /debts:
     get:
       tags: [Debts]
-      summary: List receivable debts (Staff / Admin)
+      summary: List receivable debts (Staff / Admin; CUSTOMER sees only own debts, 403 for others)
       operationId: getDebts
       security:
         - bearerAuth: []
@@ -1112,6 +1207,44 @@ paths:
               schema:
                 $ref: '#/components/schemas/ReceivableDebt'
 
+  /debts/scan-traffic-fines:
+    post:
+      tags: [Debts]
+      summary: Scan traffic fines now and auto-create TRAFFIC_FINE debts (ADMIN, MANAGER)
+      description: |
+        Looks up fines via TRAFFIC_FINE_API_URL (or the mock adapter), matches violated_at with
+        [actual_pickup_at, actual_return_at] of rental items and creates debts without duplicates.
+      operationId: scanTrafficFines
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: license_plate, in: query, required: false, schema: { type: string } }
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrafficFineScanResult'
+
+  /debts/summary:
+    get:
+      tags: [Debts]
+      summary: Total UNPAID amount and count (ADMIN, MANAGER, STAFF)
+      operationId: getDebtSummary
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: customerId, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total_unpaid_amount: { type: number, example: 1500000 }
+                  count: { type: integer, example: 3 }
+
   /debts/{id}:
     get:
       tags: [Debts]
@@ -1147,6 +1280,43 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ReceivableDebt'
+    delete:
+      tags: [Debts]
+      summary: Cancel (soft delete) debt and auto-release restriction (ADMIN, MANAGER)
+      operationId: cancelDebt
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReceivableDebt'
+        '400':
+          description: Debt already PAID
+
+  /scheduler/alerts:
+    get:
+      tags: [Scheduler]
+      summary: Dashboard alerts - insurance, 2,000 km maintenance, overdue rentals & debts (ADMIN)
+      operationId: getSchedulerAlerts
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  insuranceExpiring: { type: array, items: { type: object } }
+                  maintenanceDue: { type: array, items: { type: object } }
+                  overdueAgreements: { type: array, items: { type: object } }
+                  overdueDebts: { type: array, items: { type: object } }
+        '403':
+          description: Only ADMIN
 
   # ============================================================================
   # TRANSFER ORDERS (INTER-BRANCH LOGISTICS)
@@ -2289,7 +2459,7 @@ components:
           nullable: true
         transaction_type:
           type: string
-          enum: [DEPOSIT, RENTAL_PAYMENT, SURCHARGE, DEBT_PAYMENT, REFUND]
+          enum: [DEPOSIT, RENTAL_PAYMENT, SURCHARGE, DEBT_PAYMENT, REFUND, REVERSAL]
         payment_method:
           type: string
           enum: [CASH, BANK_TRANSFER, VNPAY]
@@ -2301,9 +2471,35 @@ components:
         provider_transaction_id:
           type: string
           nullable: true
+        related_transaction_id:
+          type: string
+          format: uuid
+          nullable: true
+        reason:
+          type: string
+          nullable: true
+        created_by:
+          type: string
+          format: uuid
+          nullable: true
         created_at:
           type: string
           format: date-time
+
+    ReversePaymentDto:
+      type: object
+      properties:
+        reason:
+          type: string
+          example: Nhân viên nhập sai số tiền
+      required: [reason]
+
+    TrafficFineScanResult:
+      type: object
+      properties:
+        scannedVehicles: { type: integer, example: 42 }
+        violationsFound: { type: integer, example: 3 }
+        debtsCreated: { type: integer, example: 1 }
 
     # Debts
     ReceivableDebt:
@@ -2336,6 +2532,13 @@ components:
           type: string
         evidence_url:
           type: string
+          nullable: true
+        provider_violation_id:
+          type: string
+          nullable: true
+        violated_at:
+          type: string
+          format: date-time
           nullable: true
         status:
           type: string

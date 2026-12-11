@@ -1,4 +1,4 @@
-import { Controller, Post, Body, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Body, Param, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { OperationsService } from './operations.service';
 import { CheckoutAgreementDto } from './dto/checkout.dto';
@@ -14,6 +14,14 @@ import { CurrentUser } from '../../core/auth/decorators/current-user.decorator';
 @UseGuards(JwtAuthGuard, RolesGuard)
 export class OperationsController {
   constructor(private readonly operationsService: OperationsService) {}
+
+  @Get('inspections/:agreementId')
+  @Roles('ADMIN', 'MANAGER', 'STAFF', 'CUSTOMER')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Xem Biên bản giao nhận (Phiếu giao & Phiếu nhận) theo hợp đồng' })
+  async getInspection(@Param('agreementId') agreementId: string, @CurrentUser() user: any) {
+    return this.operationsService.getInspection(agreementId, user);
+  }
 
   @Post('calculate-surcharge')
   @ApiOperation({ summary: 'Báo giá phụ thu và phí phạt khi nhận lại xe' })

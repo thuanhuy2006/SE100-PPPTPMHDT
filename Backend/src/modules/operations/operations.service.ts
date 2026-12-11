@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { CheckoutAgreementDto } from './dto/checkout.dto';
 import { CheckinAgreementDto } from './dto/checkin.dto';
@@ -421,6 +421,82 @@ export class OperationsService {
   /**
    * Helper to resolve staff UUID from either staff_id or auth user_id
    */
+  /**
+   * [BE2-09] Read Inspection Records (Biên bản giao nhận)
+   * Trả về Phiếu giao (checkout_*) và Phiếu nhận (checkin_*) của từng xe trong hợp đồng.
+   * CUSTOMER chỉ xem được hợp đồng của chính mình.
+   */
+  async getInspection(
+    agreementId: string,
+    user?: { role?: string; profile?: { id?: string } },
+  ): Promise<any> {
+    const client = this.supabaseService.getClient();
+
+    const { data: agreement, error } = await client
+      .from('rental_agreements')
+      .select(
+        'agreement_id, customer_id, status, pickup_branch_id, return_branch_id, expected_pickup_at, expected_return_at, ' +
+          'items:rental_agreement_items(*, vehicle:vehicles(vehicle_id, license_plate, model_id))',
+      )
+      .eq('agreement_id', agreementId)
+      .single();
+
+    if (error || !agreement) {
+      throw new NotFoundException(`Agreement with ID ${agreementId} not found`);
+    }
+
+    const ag = agreement as any;
+    if (user?.role === 'CUSTOMER' && ag.customer_id !== user.profile?.id) {
+      throw new ForbiddenException('Bạn chỉ được xem biên bản giao nhận của hợp đồng của mình');
+    }
+
+    const items: any[] = ag.items || [];
+    const staffIds = [
+      ...new Set(items.flatMap((i) => [i.checkout_staff_id, i.checkin_staff_id]).filter(Boolean)),
+    ];
+    const staffNames = new Map<string, string>();
+    if (staffIds.length > 0) {
+      const { data: staffs } = await client
+        .from('staffs')
+        .select('staff_id, full_name')
+        .in('staff_id', staffIds);
+      (staffs || []).forEach((s: any) => staffNames.set(s.staff_id, s.full_name));
+    }
+
+    return {
+      agreement_id: ag.agreement_id,
+      customer_id: ag.customer_id,
+      status: ag.status,
+      pickup_branch_id: ag.pickup_branch_id,
+      return_branch_id: ag.return_branch_id,
+      expected_pickup_at: ag.expected_pickup_at,
+      expected_return_at: ag.expected_return_at,
+      items: items.map((i) => ({
+        item_id: i.item_id,
+        status: i.status,
+        vehicle: i.vehicle || null,
+        accessories: i.accessories || [],
+        checkout: {
+          odometer: i.checkout_odometer,
+          condition: i.checkout_condition,
+          photos: i.checkout_photos || [],
+          staff_id: i.checkout_staff_id,
+          staff_name: staffNames.get(i.checkout_staff_id) || null,
+          at: i.actual_pickup_at,
+        },
+        checkin: {
+          odometer: i.checkin_odometer,
+          condition: i.checkin_condition,
+          photos: i.checkin_photos || [],
+          staff_id: i.checkin_staff_id,
+          staff_name: staffNames.get(i.checkin_staff_id) || null,
+          at: i.actual_return_at,
+          penalty_amount: Number(i.penalty_amount || 0),
+        },
+      })),
+    };
+  }
+
   private async resolveStaffId(identifier: string): Promise<string | null> {
     if (!identifier) return null;
 
