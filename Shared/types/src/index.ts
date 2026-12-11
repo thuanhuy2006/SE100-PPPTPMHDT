@@ -586,8 +586,26 @@ export interface ReceivableDebt {
   due_date?: string | null;
   description?: string | null;
   evidence_url?: string | null;
+  provider_violation_id?: string | null;
+  violated_at?: string | null;
   status: 'UNPAID' | 'PAID' | 'CANCELLED';
   created_at: string;
+}
+
+/** Một vi phạm trả về từ nguồn tra cứu phạt nguội (BE2-06) */
+export interface TrafficViolation {
+  violation_code: string;
+  license_plate: string;
+  violated_at: string;
+  fine_amount: number;
+  location?: string | null;
+  evidence_url?: string | null;
+}
+
+export interface TrafficFineScanResult {
+  scannedVehicles: number;
+  violationsFound: number;
+  debtsCreated: number;
 }
 
 export interface CreateDebtDto {

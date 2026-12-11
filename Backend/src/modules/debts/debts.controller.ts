@@ -1,6 +1,7 @@
 import { Controller, Get, Post, Put, Delete, Body, Param, Query, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { DebtsService } from './debts.service';
+import { TrafficFineService } from './traffic-fine.service';
 import { CreateDebtDto } from './dto/create-debt.dto';
 import { UpdateDebtDto } from './dto/update-debt.dto';
 import { JwtAuthGuard } from '../../core/auth/guards/jwt-auth.guard';
@@ -12,7 +13,22 @@ import { CurrentUser } from '../../core/auth/decorators/current-user.decorator';
 @Controller('debts')
 @UseGuards(JwtAuthGuard, RolesGuard)
 export class DebtsController {
-  constructor(private readonly debtsService: DebtsService) {}
+  constructor(
+    private readonly debtsService: DebtsService,
+    private readonly trafficFineService: TrafficFineService,
+  ) {}
+
+  @Post('scan-traffic-fines')
+  @Roles('ADMIN', 'MANAGER')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Quét phạt nguội tức thì & tự sinh công nợ TRAFFIC_FINE' })
+  @ApiQuery({ name: 'license_plate', required: false, description: 'Chỉ quét 1 biển số' })
+  async scanTrafficFines(
+    @Query('license_plate') licensePlate?: string,
+    @Body() body?: { license_plate?: string },
+  ) {
+    return this.trafficFineService.scanAndSyncTrafficFines(licensePlate || body?.license_plate);
+  }
 
   @Get()
   @Roles('ADMIN', 'MANAGER', 'STAFF', 'CUSTOMER')

@@ -1207,6 +1207,25 @@ paths:
               schema:
                 $ref: '#/components/schemas/ReceivableDebt'
 
+  /debts/scan-traffic-fines:
+    post:
+      tags: [Debts]
+      summary: Scan traffic fines now and auto-create TRAFFIC_FINE debts (ADMIN, MANAGER)
+      description: |
+        Looks up fines via TRAFFIC_FINE_API_URL (or the mock adapter), matches violated_at with
+        [actual_pickup_at, actual_return_at] of rental items and creates debts without duplicates.
+      operationId: scanTrafficFines
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: license_plate, in: query, required: false, schema: { type: string } }
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrafficFineScanResult'
+
   /debts/summary:
     get:
       tags: [Debts]
@@ -2454,6 +2473,13 @@ components:
           example: Nhân viên nhập sai số tiền
       required: [reason]
 
+    TrafficFineScanResult:
+      type: object
+      properties:
+        scannedVehicles: { type: integer, example: 42 }
+        violationsFound: { type: integer, example: 3 }
+        debtsCreated: { type: integer, example: 1 }
+
     # Debts
     ReceivableDebt:
       type: object
@@ -2485,6 +2511,13 @@ components:
           type: string
         evidence_url:
           type: string
+          nullable: true
+        provider_violation_id:
+          type: string
+          nullable: true
+        violated_at:
+          type: string
+          format: date-time
           nullable: true
         status:
           type: string
