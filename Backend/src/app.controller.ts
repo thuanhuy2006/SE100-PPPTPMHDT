@@ -12,4 +12,10 @@ export class AppController {
   getHello(): string {
     return this.appService.getHello();
   }
+
+  @Get('health/supabase')
+  @ApiOperation({ summary: 'Kiểm tra trạng thái kết nối Supabase PostgreSQL' })
+  async getSupabaseHealth() {
+    return this.appService.checkSupabaseHealth();
+  }
 }

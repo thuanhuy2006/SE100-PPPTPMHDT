@@ -59,6 +59,7 @@ Toàn bộ 12 bảng dữ liệu đều đã được kích hoạt tính năng *
 2. **Nguyên tắc bất biến (Immutability)**:
    * **Tuyệt đối không sửa đổi** nội dung của các file migration đã được chạy lên môi trường chung (Production / Remote Supabase).
    * Mọi thay đổi về cấu trúc bảng (thêm cột, sửa kiểu dữ liệu) phải được viết trong một file migration mới tiếp theo.
-3. **Cách áp dụng migration vào Supabase**:
+3. **Cách áp dụng migration & seed vào Supabase**:
    * Mở giao diện **Supabase Dashboard** $\rightarrow$ **SQL Editor**.
-   * Sao chép nội dung file migration và nhấn **RUN**.
+   * Nếu database của bạn đã chạy `001`–`003` và cần đồng bộ lên `008` + nạp dữ liệu mẫu một lần: mở [`Database/supabase_sync_and_seed.sql`](file:///c:/Github/SE100-PPPTPMHDT/Database/supabase_sync_and_seed.sql), dán toàn bộ vào SQL Editor và nhấn **RUN** (script hoàn toàn idempotent).
+   * Hoặc chạy tuần tự các file trong `Database/migrations/` (`001` đến `008`) rồi chạy [`Database/seed.sql`](file:///c:/Github/SE100-PPPTPMHDT/Database/seed.sql).
