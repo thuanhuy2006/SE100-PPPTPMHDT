@@ -23,3 +23,31 @@ body {
   font-family: 'SVN-Gilroy', var(--font-gilroy-fallback), -apple-system, BlinkMacSystemFont,
     'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
 }
+
+@keyframes toastIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes toastProgress {
+  from {
+    width: 100%;
+  }
+  to {
+    width: 0%;
+  }
+}
+
+.animate-toast-in {
+  animation: toastIn 0.2s ease-out forwards;
+}
+
+.animate-toast-progress {
+  animation: toastProgress 4.2s linear forwards;
+}

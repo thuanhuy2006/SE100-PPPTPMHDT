@@ -5,12 +5,8 @@ import Link from 'next/link';
 import {
   Plus,
   ArrowUpRight,
-  ShieldCheck,
   CheckCircle2,
   RefreshCw,
-  AlertCircle,
-  Wifi,
-  WifiOff,
   Building2,
   Bike,
   TrendingUp,
@@ -80,27 +76,9 @@ export default function AdminDashboardPage() {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-6 border-b border-hairline">
         <div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="text-2xl font-semibold text-ink tracking-tight">
-              Bảng điều khiển trung tâm
-            </h1>
-            {IS_DEMO_MODE ? (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-info-bg text-info border border-info-border">
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>Chế độ Demo (Đà Lạt)</span>
-              </span>
-            ) : backendOnline ? (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-success-bg text-success border border-success-border">
-                <Wifi className="w-3.5 h-3.5" />
-                <span>Backend Trực tuyến</span>
-              </span>
-            ) : backendOnline === false ? (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-warning-bg text-warning border border-warning-border">
-                <WifiOff className="w-3.5 h-3.5" />
-                <span>Backend Ngoại tuyến</span>
-              </span>
-            ) : null}
-          </div>
+          <h1 className="text-2xl font-semibold text-ink tracking-tight">
+            Bảng điều khiển trung tâm
+          </h1>
           <p className="text-sm text-muted mt-1">
             Tổng quan đội xe, hiệu suất khai thác và các hợp đồng cần xử lý trong ca trực
           </p>

@@ -1,6 +1,9 @@
 import type {
   Branch,
+  CancelReason,
   Customer,
+  PaymentMethod,
+  ReceivableDebt,
   RentalAgreement,
   UpdateCustomerDto,
   VehicleModel,
@@ -148,8 +151,37 @@ export async function checkAvailability(
   modelId: string,
   pickupAt: string,
   returnAt: string,
+  quantity = 1,
 ): Promise<{ available: boolean; remainingSlots: number }> {
-  const query = `?branchId=${branchId}&modelId=${modelId}&pickupAt=${pickupAt}&returnAt=${returnAt}`;
+  if (IS_DEMO_MODE) {
+    const db = loadDemoDb();
+    const physicalCount = db.vehicles.filter(
+      (v) =>
+        v.current_branch_id === branchId &&
+        v.model_id === modelId &&
+        ['AVAILABLE', 'CLEANING', 'RESERVED'].includes(v.status),
+    ).length;
+
+    const pStart = new Date(pickupAt).getTime();
+    const pEnd = new Date(returnAt).getTime();
+    const overlapping = db.agreements
+      .filter(
+        (ag) =>
+          ag.pickup_branch_id === branchId &&
+          ['PENDING_DEPOSIT', 'CONFIRMED', 'CHECKED_OUT'].includes(ag.status) &&
+          new Date(ag.expected_pickup_at).getTime() < pEnd &&
+          new Date(ag.expected_return_at).getTime() > pStart,
+      )
+      .reduce(
+        (sum, ag) =>
+          sum + (ag.items || []).filter((it) => it.model_id === modelId && it.status !== 'CANCELLED').length,
+        0,
+      );
+
+    const remainingSlots = Math.max(0, physicalCount - overlapping);
+    return { available: remainingSlots >= quantity, remainingSlots };
+  }
+  const query = `?branchId=${branchId}&modelId=${modelId}&pickupAt=${pickupAt}&returnAt=${returnAt}&quantity=${quantity}`;
   const res = await apiClient<any>(`/rental-agreements/check-availability${query}`);
   return res.data || res;
 }
@@ -157,6 +189,13 @@ export async function checkAvailability(
 export async function createBooking(payload: BookingPayload): Promise<BookingResponse> {
   if (IS_DEMO_MODE) {
     const db = loadDemoDb();
+    const customer = db.customers.find((c) => c.customer_id === payload.customer_id);
+    if (customer?.is_restricted) {
+      throw new Error(
+        'Tài khoản của bạn đang bị tạm khóa quyền đặt xe do còn công nợ chưa thanh toán. Vui lòng tất toán công nợ để tiếp tục.',
+      );
+    }
+
     const pickup = new Date(payload.expected_pickup_at).getTime();
     const ret = new Date(payload.expected_return_at).getTime();
     const days = Math.max(1, Math.ceil((ret - pickup) / DAY_MS));
@@ -264,24 +303,39 @@ export async function fetchMyAgreements(customerId: string): Promise<RentalAgree
   return [...list].sort((a, b) => b.created_at.localeCompare(a.created_at));
 }
 
-export async function confirmBookingDeposit(agreementId: string): Promise<any> {
+export async function confirmBookingDeposit(
+  agreementId: string,
+  paymentMethod: PaymentMethod = 'BANK_TRANSFER',
+): Promise<any> {
   if (IS_DEMO_MODE) {
     const db = loadDemoDb();
     const ag = db.agreements.find((a) => a.agreement_id === agreementId);
     if (!ag) throw new Error(`Không tìm thấy đơn thuê ${agreementId}`);
+    if (ag.status !== 'PENDING_DEPOSIT') {
+      throw new Error('Đơn thuê không còn ở trạng thái Chờ đặt cọc.');
+    }
     ag.status = 'CONFIRMED';
     ag.payment_status = 'DEPOSITED';
     ag.booking_expires_at = null;
     saveDemoDb(db);
     return { success: true, message: 'Xác nhận cọc thành công' };
   }
-  const res = await apiClient<any>(`/rental-agreements/${agreementId}/confirm-deposit`, {
+  const res = await apiClient<any>('/payments', {
     method: 'POST',
+    body: JSON.stringify({
+      agreement_id: agreementId,
+      transaction_type: 'DEPOSIT',
+      payment_method: paymentMethod,
+    }),
   });
   return res.data || res;
 }
 
-export async function cancelBooking(agreementId: string, reason = 'Khách hàng chủ động hủy đơn'): Promise<any> {
+export async function cancelBooking(
+  agreementId: string,
+  reason = 'Khách hàng chủ động hủy đơn',
+  cancelReason: CancelReason = 'CUSTOMER_CANCELLED',
+): Promise<any> {
   if (IS_DEMO_MODE) {
     const db = loadDemoDb();
     const ag = db.agreements.find((a) => a.agreement_id === agreementId);
@@ -290,15 +344,26 @@ export async function cancelBooking(agreementId: string, reason = 'Khách hàng 
       throw new Error('Chỉ có thể hủy đơn ở trạng thái Chờ cọc hoặc Sắp nhận');
     }
     ag.status = 'CANCELLED';
-    ag.cancel_reason = reason;
+    ag.cancel_reason = cancelReason;
     ag.booking_expires_at = null;
+    for (const item of ag.items || []) {
+      item.status = 'CANCELLED';
+    }
     saveDemoDb(db);
     return { success: true, message: 'Đã hủy đơn thuê xe' };
   }
   const res = await apiClient<any>(`/rental-agreements/${agreementId}/cancel`, {
-    method: 'POST',
-    body: JSON.stringify({ cancel_reason: reason }),
+    method: 'PUT',
+    body: JSON.stringify({ reason, cancel_reason: cancelReason }),
   });
+  return res.data || res;
+}
+
+export async function fetchMyDebts(customerId: string): Promise<ReceivableDebt[]> {
+  if (IS_DEMO_MODE) {
+    return loadDemoDb().debts.filter((d) => d.customer_id === customerId);
+  }
+  const res = await apiClient<any>(`/debts?customerId=${encodeURIComponent(customerId)}`);
   return res.data || res;
 }
 

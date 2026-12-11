@@ -26,8 +26,12 @@ export class SurchargePoliciesController {
   @Get()
   @ApiOperation({ summary: 'Lấy danh sách các chính sách phụ thu hiện hành' })
   @ApiQuery({ name: 'branchId', required: false, description: 'Lọc theo chi nhánh áp dụng' })
-  async findAll(@Query('branchId') branchId?: string) {
-    return this.surchargePoliciesService.findAll(branchId);
+  @ApiQuery({ name: 'includeInactive', required: false, type: Boolean, description: 'Bao gồm chính sách đã vô hiệu hóa' })
+  async findAll(
+    @Query('branchId') branchId?: string,
+    @Query('includeInactive') includeInactive?: string,
+  ) {
+    return this.surchargePoliciesService.findAll(branchId, includeInactive === 'true');
   }
 
   @Get(':id')

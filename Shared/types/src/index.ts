@@ -500,7 +500,8 @@ export type TransactionType =
   | 'RENTAL_PAYMENT'
   | 'SURCHARGE'
   | 'DEBT_PAYMENT'
-  | 'REFUND';
+  | 'REFUND'
+  | 'REVERSAL';
 
 export type PaymentMethod = 'CASH' | 'BANK_TRANSFER' | 'VNPAY';
 export type TransactionStatus = 'PENDING' | 'SUCCESS' | 'FAILED' | 'CANCELLED';
@@ -516,7 +517,23 @@ export interface PaymentTransaction {
   status: TransactionStatus;
   provider_transaction_id?: string | null;
   related_transaction_id?: string | null;
+  reason?: string | null;
+  created_by?: string | null;
   created_at: string;
+}
+
+export interface QueryPaymentDto {
+  branchId?: string;
+  paymentMethod?: PaymentMethod;
+  transactionType?: TransactionType;
+  status?: TransactionStatus;
+  agreementId?: string;
+  startDate?: string;
+  endDate?: string;
+}
+
+export interface ReversePaymentDto {
+  reason: string;
 }
 
 export interface CreatePaymentDto {
@@ -569,8 +586,26 @@ export interface ReceivableDebt {
   due_date?: string | null;
   description?: string | null;
   evidence_url?: string | null;
+  provider_violation_id?: string | null;
+  violated_at?: string | null;
   status: 'UNPAID' | 'PAID' | 'CANCELLED';
   created_at: string;
+}
+
+/** Một vi phạm trả về từ nguồn tra cứu phạt nguội (BE2-06) */
+export interface TrafficViolation {
+  violation_code: string;
+  license_plate: string;
+  violated_at: string;
+  fine_amount: number;
+  location?: string | null;
+  evidence_url?: string | null;
+}
+
+export interface TrafficFineScanResult {
+  scannedVehicles: number;
+  violationsFound: number;
+  debtsCreated: number;
 }
 
 export interface CreateDebtDto {

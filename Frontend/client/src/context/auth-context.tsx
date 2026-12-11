@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { User, loginApi, quickLoginApi, registerCustomerApi, getMeApi } from '@/services/api';
+import { IS_DEMO_MODE } from '@/services/demo-store';
 
 interface AuthContextType {
   user: User | null;
@@ -41,17 +42,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setToken(savedToken);
         setUser(JSON.parse(savedUserStr));
 
-        // Thử đồng bộ profile mới nhất từ backend
-        getMeApi()
-          .then((res) => {
-            if (res && res.user) {
-              setUser(res.user);
-              localStorage.setItem('auth_user', JSON.stringify(res.user));
-            }
-          })
-          .catch(() => {
-            // Không ngắt phiên nếu backend chưa phản hồi, giữ token/user local
-          });
+        // Chỉ đồng bộ profile từ Backend khi không ở Demo Mode
+        if (!IS_DEMO_MODE) {
+          getMeApi()
+            .then((res) => {
+              if (res && res.user) {
+                setUser(res.user);
+                localStorage.setItem('auth_user', JSON.stringify(res.user));
+              }
+            })
+            .catch(() => {
+              // Không ngắt phiên nếu backend chưa phản hồi, giữ token/user local
+            });
+        }
       }
     } catch (e) {
       console.warn('Lỗi đọc auth storage:', e);

@@ -134,6 +134,23 @@ export async function approveTransferOrder(orderId: string): Promise<StandardAct
     const db = loadDemoDb();
     const tr = db.transfers.find((item) => item.transfer_order_id === orderId);
     if (!tr) throw new Error('Không tìm thấy lệnh điều chuyển');
+
+    // [TRANSFER-02] Hard-check target branch capacity before approving
+    const targetBranch = db.branches.find((b) => b.branch_id === tr.to_branch_id);
+    if (targetBranch) {
+      const parkedAtTarget = db.vehicles.filter(
+        (v) =>
+          v.current_branch_id === tr.to_branch_id &&
+          ['AVAILABLE', 'RESERVED', 'MAINTENANCE', 'CLEANING'].includes(v.status),
+      ).length;
+      const incomingCount = (tr.items || []).filter((i) => i.status !== 'CANCELLED').length;
+      if (parkedAtTarget + incomingCount > targetBranch.max_capacity) {
+        throw new Error(
+          `Không thể duyệt: ${targetBranch.branch_name} chỉ còn ${Math.max(0, targetBranch.max_capacity - parkedAtTarget)} chỗ trống, không đủ nhận ${incomingCount} xe.`,
+        );
+      }
+    }
+
     tr.status = 'APPROVED';
     tr.approved_at = new Date().toISOString();
     tr.approved_by = 's0000000-0000-0000-0000-000000000000';
@@ -155,6 +172,15 @@ export async function dispatchTransferOrder(
     const tr = db.transfers.find((item) => item.transfer_order_id === orderId);
     if (!tr) throw new Error('Không tìm thấy lệnh điều chuyển');
     const nowIso = new Date().toISOString();
+
+    for (const dItem of dto.items) {
+      const v = db.vehicles.find((veh) => veh.vehicle_id === dItem.vehicle_id);
+      if (v && dItem.odometer_at_dispatch < v.odometer) {
+        throw new Error(
+          `ODO xuất bến của xe ${v.license_plate} (${dItem.odometer_at_dispatch} km) không được nhỏ hơn ODO hiện tại (${v.odometer} km).`,
+        );
+      }
+    }
 
     for (const dItem of dto.items) {
       const item = (tr.items || []).find((i) => i.vehicle_id === dItem.vehicle_id);
@@ -189,6 +215,17 @@ export async function receiveTransferOrder(
     const tr = db.transfers.find((item) => item.transfer_order_id === orderId);
     if (!tr) throw new Error('Không tìm thấy lệnh điều chuyển');
     const nowIso = new Date().toISOString();
+
+    for (const rItem of dto.items) {
+      const item = (tr.items || []).find((i) => i.vehicle_id === rItem.vehicle_id);
+      const v = db.vehicles.find((veh) => veh.vehicle_id === rItem.vehicle_id);
+      const minOdo = item?.odometer_at_dispatch ?? v?.odometer ?? 0;
+      if (rItem.odometer_at_receipt < minOdo) {
+        throw new Error(
+          `ODO nhập bến của xe ${v?.license_plate || rItem.vehicle_id.slice(0, 6)} (${rItem.odometer_at_receipt} km) không được nhỏ hơn ODO xuất bến (${minOdo} km).`,
+        );
+      }
+    }
 
     for (const rItem of dto.items) {
       const item = (tr.items || []).find((i) => i.vehicle_id === rItem.vehicle_id);

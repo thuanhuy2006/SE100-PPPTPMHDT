@@ -8,6 +8,7 @@ import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import BrandLogo from '@/components/BrandLogo';
 import { useAuth } from '@/context/auth-context';
+import { useToast } from '@/components/ToastProvider';
 
 const MEMBER_PERKS = [
   'Tự động điền thông tin KYC khi đặt xe, nhận xe tại trạm chỉ trong 5 phút',
@@ -21,6 +22,7 @@ function LoginForm() {
   const redirectUrl = searchParams.get('redirect') || '/';
 
   const { login, isAuthenticated, user } = useAuth();
+  const toast = useToast();
 
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -39,9 +41,12 @@ function LoginForm() {
     try {
       setIsSubmitting(true);
       await login(identifier, password);
+      toast.success('Đăng nhập thành công', 'Chào mừng bạn quay lại MotoRental.');
       router.push(redirectUrl);
     } catch (err: any) {
-      setError(err?.message || 'Đăng nhập không thành công. Vui lòng kiểm tra lại thông tin.');
+      const msg = err?.message || 'Đăng nhập không thành công. Vui lòng kiểm tra lại thông tin.';
+      setError(msg);
+      toast.error('Đăng nhập thất bại', msg);
     } finally {
       setIsSubmitting(false);
     }

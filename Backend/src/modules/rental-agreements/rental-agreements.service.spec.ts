@@ -530,7 +530,7 @@ describe('RentalAgreementsService', () => {
       mock.customersService as any,
     );
 
-    const customer1 = { role: 'CUSTOMER', profile: { customer_id: 'c-1' } };
+    const customer1 = { role: 'CUSTOMER', profile: { id: 'c-1' } };
     const scopedList = await service.findAll({ customerId: 'c-2' } as any, customer1);
     assert.equal(scopedList.length, 1);
     assert.equal(scopedList[0].agreement_id, 'ag-c1');

@@ -8,6 +8,7 @@ import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import BrandLogo from '@/components/BrandLogo';
 import { useAuth } from '@/context/auth-context';
+import { useToast } from '@/components/ToastProvider';
 
 function RegisterForm() {
   const router = useRouter();
@@ -15,6 +16,7 @@ function RegisterForm() {
   const redirectUrl = searchParams.get('redirect') || '/';
 
   const { register } = useAuth();
+  const toast = useToast();
 
   const [formData, setFormData] = useState({
     fullName: '',
@@ -73,11 +75,14 @@ function RegisterForm() {
       });
 
       setSuccess('Đăng ký tài khoản thành công! Đang chuyển hướng...');
+      toast.success('Đăng ký tài khoản thành công', 'Chào mừng bạn đến với MotoRental.');
       setTimeout(() => {
         router.push(redirectUrl);
       }, 1000);
     } catch (err: any) {
-      setError(err?.message || 'Đăng ký không thành công. Vui lòng kiểm tra lại thông tin.');
+      const msg = err?.message || 'Đăng ký không thành công. Vui lòng kiểm tra lại thông tin.';
+      setError(msg);
+      toast.error('Đăng ký thất bại', msg);
     } finally {
       setIsSubmitting(false);
     }

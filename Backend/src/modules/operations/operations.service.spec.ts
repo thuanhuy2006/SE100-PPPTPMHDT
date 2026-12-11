@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { OperationsService } from './operations.service';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { VehiclesService } from '../vehicles/vehicles.service';
@@ -325,5 +325,86 @@ describe('OperationsService (Field Inspection, Checkin Surcharge & Turnover)', (
         BadRequestException,
       );
     });
+  });
+});
+
+describe('OperationsService.getInspection – BE2-09 (Biên bản giao nhận)', () => {
+  const agreementRow = {
+    agreement_id: 'agr-1',
+    customer_id: 'cust-1',
+    status: 'COMPLETED',
+    items: [
+      {
+        item_id: 'item-1',
+        status: 'CHECKED_IN',
+        vehicle: { vehicle_id: 'veh-1', license_plate: '59A1-12345' },
+        accessories: [{ name: 'Mũ bảo hiểm', quantity: 2 }],
+        checkout_odometer: 12000,
+        checkout_photos: ['f.jpg', 'b.jpg', 'l.jpg', 'r.jpg'],
+        checkout_staff_id: 'staff-1',
+        checkin_odometer: 12350,
+        checkin_photos: ['f2.jpg'],
+        checkin_staff_id: 'staff-2',
+        penalty_amount: '50000.00',
+      },
+    ],
+  };
+
+  const makeService = (agreement: any) => {
+    const client = {
+      from: jest.fn((table: string) => {
+        if (table === 'rental_agreements') {
+          return {
+            select: () => ({
+              eq: () => ({
+                single: () =>
+                  Promise.resolve(agreement ? { data: agreement, error: null } : { data: null, error: { message: 'x' } }),
+              }),
+            }),
+          };
+        }
+        return {
+          select: () => ({
+            in: () =>
+              Promise.resolve({
+                data: [
+                  { staff_id: 'staff-1', full_name: 'NV Giao' },
+                  { staff_id: 'staff-2', full_name: 'NV Nhận' },
+                ],
+                error: null,
+              }),
+          }),
+        };
+      }),
+    };
+    return new OperationsService({ getClient: () => client } as any, {} as any, {} as any, {} as any);
+  };
+
+  it('Trả về đủ Phiếu giao & Phiếu nhận kèm ảnh, phụ kiện, ODO và tên nhân viên', async () => {
+    const res = await makeService(agreementRow).getInspection('agr-1', { role: 'STAFF' });
+
+    const item = res.items[0];
+    expect(item.checkout.odometer).toBe(12000);
+    expect(item.checkout.photos).toHaveLength(4);
+    expect(item.checkout.staff_name).toBe('NV Giao');
+    expect(item.checkin.odometer).toBe(12350);
+    expect(item.checkin.staff_name).toBe('NV Nhận');
+    expect(item.checkin.penalty_amount).toBe(50000);
+    expect(item.accessories).toHaveLength(1);
+  });
+
+  it('Khách hàng sở hữu hợp đồng được xem, khách khác bị 403', async () => {
+    const service = makeService(agreementRow);
+
+    await expect(
+      service.getInspection('agr-1', { role: 'CUSTOMER', profile: { id: 'cust-1' } }),
+    ).resolves.toBeDefined();
+    await expect(
+      service.getInspection('agr-1', { role: 'CUSTOMER', profile: { id: 'cust-2' } }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('Hợp đồng không tồn tại trả 404', async () => {
+    await expect(makeService(null).getInspection('missing')).rejects.toBeInstanceOf(NotFoundException);
   });
 });

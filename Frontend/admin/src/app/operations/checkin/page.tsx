@@ -29,8 +29,8 @@ export default function CheckinWizardPage() {
   const [agreement, setAgreement] = useState<RentalAgreement | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Return inspection & surcharge data
-  const [checkinOdo, setCheckinOdo] = useState<number>(1450);
+  // Return inspection & surcharge data (supports multi-vehicle agreements)
+  const [itemCheckinOdos, setItemCheckinOdos] = useState<Record<string, number>>({});
   const [hoursLate, setHoursLate] = useState<number>(0);
   const [hasDamage, setHasDamage] = useState<boolean>(false);
   const [damagePenalty, setDamagePenalty] = useState<number>(250000);
@@ -46,13 +46,17 @@ export default function CheckinWizardPage() {
 
   const loadActiveRentals = async () => {
     try {
-      const list = await fetchRentalAgreements({ status: 'CHECKED_OUT' });
-      setActiveRentals(list || []);
+      const [checkedOutList, incidentList] = await Promise.all([
+        fetchRentalAgreements({ status: 'CHECKED_OUT' }),
+        fetchRentalAgreements({ status: 'INCIDENT_PROCESSING' }),
+      ]);
+      const list = [...(checkedOutList || []), ...(incidentList || [])];
+      setActiveRentals(list);
       const preselectId =
         typeof window !== 'undefined'
           ? new URLSearchParams(window.location.search).get('id')
           : null;
-      if (preselectId && list) {
+      if (preselectId && list.length > 0) {
         const found = list.find((a) => a.agreement_id === preselectId);
         if (found) selectAgreement(found);
       }
@@ -67,9 +71,12 @@ export default function CheckinWizardPage() {
 
   const selectAgreement = (ag: RentalAgreement) => {
     setAgreement(ag);
-    const baseOdo =
-      ag.items?.[0]?.checkout_odometer ?? ag.items?.[0]?.vehicle?.odometer ?? 1200;
-    setCheckinOdo(baseOdo + 120);
+    const odoMap: Record<string, number> = {};
+    for (const item of ag.items || []) {
+      const baseOdo = item.checkout_odometer ?? item.vehicle?.odometer ?? 1200;
+      odoMap[item.item_id] = baseOdo + 120;
+    }
+    setItemCheckinOdos(odoMap);
     setHoursLate(0);
     setHasDamage(false);
     setMissingHelmets(0);
@@ -123,7 +130,7 @@ export default function CheckinWizardPage() {
       const all = await fetchRentalAgreements();
       const match = all.find(
         (a) =>
-          a.status === 'CHECKED_OUT' &&
+          (a.status === 'CHECKED_OUT' || a.status === 'INCIDENT_PROCESSING') &&
           (a.agreement_id.toLowerCase().includes(searchQuery.toLowerCase()) ||
             a.customer?.phone?.includes(searchQuery.trim()) ||
             a.customer?.full_name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -133,7 +140,7 @@ export default function CheckinWizardPage() {
       );
 
       if (!match) {
-        setErrorMsg('Không tìm thấy hợp đồng đang thuê xe (CHECKED_OUT) phù hợp với thông tin tra cứu.');
+        setErrorMsg('Không tìm thấy hợp đồng đang thuê hoặc đang xử lý sự cố phù hợp với thông tin tra cứu.');
       } else {
         selectAgreement(match);
       }
@@ -147,9 +154,9 @@ export default function CheckinWizardPage() {
   const handleCheckinSubmit = async () => {
     if (!agreement) return;
 
-    const firstItem = agreement.items?.[0];
-    if (!firstItem) {
-      alert('Không tìm thấy chi tiết xe thuê.');
+    const agItems = agreement.items || [];
+    if (agItems.length === 0) {
+      toast.error('Không tìm thấy chi tiết xe thuê.');
       return;
     }
 
@@ -168,16 +175,19 @@ export default function CheckinWizardPage() {
         agreement_id: agreement.agreement_id,
         has_new_damage: hasDamage,
         surcharge_paid_now: surchargePaidNow,
-        items: [
-          {
-            item_id: firstItem.item_id,
-            checkin_odometer: Number(checkinOdo),
-            checkin_condition:
-              reasons.length > 0 ? `Phát sinh: ${reasons.join(', ')}` : 'Ngoại quan bình thường',
-            damage_penalty: totalPenalty,
-            penalty_reason: reasons.join(' | ') || undefined,
-          },
-        ],
+        items: agItems.map((item, idx) => ({
+          item_id: item.item_id,
+          checkin_odometer: Number(
+            itemCheckinOdos[item.item_id] ??
+              item.checkout_odometer ??
+              item.vehicle?.odometer ??
+              0,
+          ),
+          checkin_condition:
+            reasons.length > 0 ? `Phát sinh: ${reasons.join(', ')}` : 'Ngoại quan bình thường',
+          damage_penalty: idx === 0 ? totalPenalty : 0,
+          penalty_reason: idx === 0 ? reasons.join(' | ') || undefined : undefined,
+        })),
       });
 
       await loadActiveRentals();
@@ -193,7 +203,9 @@ export default function CheckinWizardPage() {
     }
   };
 
-  const checkoutOdo = agreement?.items?.[0]?.checkout_odometer ?? 0;
+  const hasInvalidCheckinOdo = (agreement?.items || []).some(
+    (item) => (itemCheckinOdos[item.item_id] ?? 0) < (item.checkout_odometer ?? 0),
+  );
 
   return (
     <div className="max-w-4xl mx-auto space-y-8 font-sans">
@@ -227,10 +239,10 @@ export default function CheckinWizardPage() {
         <div className="bg-canvas p-8 rounded-md border border-hairline shadow-subtle space-y-6">
           <div className="space-y-1">
             <h2 className="text-base font-medium text-ink">
-              Bước 1: Tra cứu hợp đồng đang cho thuê (CHECKED_OUT)
+              Bước 1: Tra cứu hợp đồng đang cho thuê
             </h2>
             <p className="text-xs text-muted">
-              Nhập biển số xe (VD: 59-B1...), số điện thoại, mã đơn hoặc chọn nhanh đơn đang thuê bên dưới
+              Nhập biển số xe (VD: 49-B1...), số điện thoại, mã đơn hoặc chọn nhanh đơn đang thuê / xử lý sự cố bên dưới
             </p>
           </div>
 
@@ -268,7 +280,7 @@ export default function CheckinWizardPage() {
             </span>
             {activeRentals.length === 0 ? (
               <div className="p-4 text-xs text-subtle bg-surface-soft rounded-sm border border-hairline">
-                Hiện chưa có xe nào đang ở trạng thái CHECKED_OUT. Hãy thử Check-out một đơn trước!
+                Hiện chưa có xe nào đang cho thuê cần thu hồi.
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -317,39 +329,68 @@ export default function CheckinWizardPage() {
             <StatusBadge meta={AGREEMENT_STATUS_META[agreement.status]} fallback={agreement.status} />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="p-3.5 bg-surface-soft border border-hairline rounded-sm">
-              <span className="text-xs text-muted block">ODO lúc bàn giao (Check-out):</span>
-              <span className="text-lg font-mono font-medium text-ink tabular-nums">
-                {checkoutOdo.toLocaleString('vi-VN')} km
-              </span>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-muted">
-                Số Odometer khi trả (km) <span className="text-danger">*</span>
-              </label>
-              <input
-                type="number"
-                min={checkoutOdo}
-                value={checkinOdo}
-                onChange={(e) => setCheckinOdo(Number(e.target.value))}
-                className="w-full h-10 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono tabular-nums text-sm focus:border-info-border"
-              />
-            </div>
+          <div className="space-y-3">
+            {(agreement.items || []).map((item, idx) => {
+              const outOdo = item.checkout_odometer ?? 0;
+              const inOdo = itemCheckinOdos[item.item_id] ?? outOdo;
+              const invalid = inOdo < outOdo;
+              return (
+                <div
+                  key={item.item_id}
+                  className="p-3.5 bg-surface-soft/50 border border-hairline rounded-sm space-y-2.5"
+                >
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-ink">
+                      Xe #{idx + 1}: {item.model?.model_name || 'Xe máy'}
+                    </span>
+                    <span className="font-mono font-semibold text-ink px-2 py-0.5 rounded-xs bg-canvas border border-border-strong">
+                      {item.vehicle?.license_plate || 'Xe tại trạm'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="p-3 bg-canvas border border-hairline rounded-sm">
+                      <span className="text-xs text-muted block">ODO lúc bàn giao (Check-out):</span>
+                      <span className="text-base font-mono font-medium text-ink tabular-nums">
+                        {outOdo.toLocaleString('vi-VN')} km
+                      </span>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-xs font-medium text-muted">
+                        Số Odometer khi trả (km) <span className="text-danger">*</span>
+                      </label>
+                      <input
+                        type="number"
+                        min={outOdo}
+                        value={inOdo}
+                        onChange={(e) =>
+                          setItemCheckinOdos((prev) => ({
+                            ...prev,
+                            [item.item_id]: Number(e.target.value),
+                          }))
+                        }
+                        className={`w-full h-10 px-3 border rounded-sm text-ink bg-canvas font-mono tabular-nums text-sm focus:border-info-border ${
+                          invalid ? 'border-danger' : 'border-hairline'
+                        }`}
+                      />
+                    </div>
+                  </div>
+                  <p className="text-xs text-subtle">
+                    Quãng đường di chuyển:{' '}
+                    <strong className="font-mono text-ink">
+                      {Math.max(0, inOdo - outOdo).toLocaleString('vi-VN')} km
+                    </strong>
+                  </p>
+                  <ValidationMessage
+                    message={
+                      invalid
+                        ? `Số ODO trả xe (${inOdo.toLocaleString('vi-VN')} km) không được nhỏ hơn ODO lúc giao (${outOdo.toLocaleString('vi-VN')} km).`
+                        : null
+                    }
+                  />
+                </div>
+              );
+            })}
           </div>
-
-          <p className="text-xs text-subtle">
-            Quãng đường khách đã di chuyển: <strong className="font-mono text-ink">{Math.max(0, checkinOdo - checkoutOdo).toLocaleString('vi-VN')} km</strong>
-          </p>
-
-          <ValidationMessage
-            message={
-              checkinOdo < checkoutOdo
-                ? `Số ODO trả xe (${checkinOdo.toLocaleString('vi-VN')} km) không được nhỏ hơn ODO lúc giao (${checkoutOdo.toLocaleString('vi-VN')} km).`
-                : null
-            }
-          />
 
           <div className="flex justify-between pt-4 border-t border-hairline">
             <button
@@ -359,11 +400,11 @@ export default function CheckinWizardPage() {
               &larr; Tìm đơn khác
             </button>
             <button
-              disabled={checkinOdo < checkoutOdo}
+              disabled={hasInvalidCheckinOdo}
               onClick={() => setStep(3)}
               className="h-10 px-5 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium disabled:opacity-50"
             >
-              Tiếp tục: Giám định & Phụ phí &rarr;
+              Tiếp tục: Giám định &amp; Phụ phí &rarr;
             </button>
           </div>
         </div>
@@ -517,7 +558,7 @@ export default function CheckinWizardPage() {
                     />
                     <span>
                       <strong className="block text-ink">Thu phụ thu ngay tại quầy</strong>
-                      <span className="text-[11px] text-subtle">Ghi nhận giao dịch SURCHARGE, không khóa khách</span>
+                      <span className="text-[11px] text-subtle">Ghi nhận giao dịch phụ thu, không khóa khách</span>
                     </span>
                   </label>
                   <label className={`p-2.5 rounded-sm border cursor-pointer flex items-start gap-2 ${!surchargePaidNow ? 'border-danger-border bg-danger-bg/50' : 'border-hairline bg-canvas'}`}>
@@ -529,7 +570,7 @@ export default function CheckinWizardPage() {
                       className="mt-0.5"
                     />
                     <span>
-                      <strong className="block text-danger">Ghi nợ phải thu (UNPAID)</strong>
+                      <strong className="block text-danger">Ghi nợ phải thu</strong>
                       <span className="text-[11px] text-subtle">Tạo công nợ & tạm khóa khách đến khi tất toán</span>
                     </span>
                   </label>
@@ -620,7 +661,7 @@ export default function CheckinWizardPage() {
         variant={hasDamage ? 'warning' : 'primary'}
         loading={submitting}
         title="Xác nhận thu hồi xe & Đóng hợp đồng?"
-        description={`Thu hồi xe ${agreement?.items?.[0]?.vehicle?.license_plate || ''} với ODO ${checkinOdo.toLocaleString('vi-VN')} km. Xe sẽ chuyển sang trạng thái ${hasDamage ? 'Bảo dưỡng' : 'Chờ vệ sinh'} và tổng quyết toán là ${(Number(agreement?.remaining_amount || 0) + Number(surchargePreview?.totalSurcharge ?? 0)).toLocaleString('vi-VN')} đ.`}
+        description={`Thu hồi ${(agreement?.items || []).length} xe (${(agreement?.items || []).map((i) => i.vehicle?.license_plate).filter(Boolean).join(', ')}). Xe sẽ chuyển sang trạng thái ${hasDamage ? 'Bảo dưỡng' : 'Chờ vệ sinh'} và tổng quyết toán là ${(Number(agreement?.remaining_amount || 0) + Number(surchargePreview?.totalSurcharge ?? 0)).toLocaleString('vi-VN')} đ.`}
         confirmLabel="Hoàn tất Check-in"
         onCancel={() => setConfirmOpen(false)}
         onConfirm={async () => {

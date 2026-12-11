@@ -15,17 +15,23 @@ export const AUTH_USER_KEY = 'motorental_admin_user';
 
 export function getAdminToken(): string | null {
   if (typeof window === 'undefined') return null;
-  return localStorage.getItem(AUTH_TOKEN_KEY);
+  return localStorage.getItem(AUTH_TOKEN_KEY) || sessionStorage.getItem(AUTH_TOKEN_KEY);
 }
 
-export function setAdminToken(token: string): void {
+export function setAdminToken(token: string, remember = true): void {
   if (typeof window === 'undefined') return;
-  localStorage.setItem(AUTH_TOKEN_KEY, token);
+  if (remember) {
+    localStorage.setItem(AUTH_TOKEN_KEY, token);
+    sessionStorage.removeItem(AUTH_TOKEN_KEY);
+  } else {
+    sessionStorage.setItem(AUTH_TOKEN_KEY, token);
+    localStorage.removeItem(AUTH_TOKEN_KEY);
+  }
 }
 
 export function getAdminUser(): any | null {
   if (typeof window === 'undefined') return null;
-  const raw = localStorage.getItem(AUTH_USER_KEY);
+  const raw = localStorage.getItem(AUTH_USER_KEY) || sessionStorage.getItem(AUTH_USER_KEY);
   if (!raw) return null;
   try {
     return JSON.parse(raw);
@@ -34,15 +40,24 @@ export function getAdminUser(): any | null {
   }
 }
 
-export function setAdminUser(user: any): void {
+export function setAdminUser(user: any, remember = true): void {
   if (typeof window === 'undefined') return;
-  localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user));
+  const serialized = JSON.stringify(user);
+  if (remember) {
+    localStorage.setItem(AUTH_USER_KEY, serialized);
+    sessionStorage.removeItem(AUTH_USER_KEY);
+  } else {
+    sessionStorage.setItem(AUTH_USER_KEY, serialized);
+    localStorage.removeItem(AUTH_USER_KEY);
+  }
 }
 
 export function clearAdminAuth(): void {
   if (typeof window === 'undefined') return;
   localStorage.removeItem(AUTH_TOKEN_KEY);
   localStorage.removeItem(AUTH_USER_KEY);
+  sessionStorage.removeItem(AUTH_TOKEN_KEY);
+  sessionStorage.removeItem(AUTH_USER_KEY);
 }
 
 export async function adminApiClient<T>(

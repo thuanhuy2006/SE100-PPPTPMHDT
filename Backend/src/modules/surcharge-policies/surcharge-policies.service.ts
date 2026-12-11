@@ -18,10 +18,15 @@ export class SurchargePoliciesService {
 
   /**
    * [POLICY-01] Get all surcharge policies, optionally filtered by branch
+   * [BE2-09] includeInactive = true để Admin xem & bật lại chính sách đã vô hiệu hóa.
    */
-  async findAll(branchId?: string): Promise<SurchargePolicy[]> {
+  async findAll(branchId?: string, includeInactive = false): Promise<SurchargePolicy[]> {
     const client = this.supabaseService.getClient();
-    let query = client.from('surcharge_policies').select('*').eq('is_active', true);
+    let query = client.from('surcharge_policies').select('*');
+
+    if (!includeInactive) {
+      query = query.eq('is_active', true);
+    }
 
     if (branchId) {
       query = query.or(`branch_id.is.null,branch_id.eq.${branchId}`);

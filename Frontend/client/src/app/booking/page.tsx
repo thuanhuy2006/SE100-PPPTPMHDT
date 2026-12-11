@@ -21,9 +21,11 @@ import Footer from '@/components/Footer';
 import DateTimeField from '@/components/DateTimeField';
 import { formatFullDateTime } from '@/lib/rental-format';
 import { useAuth } from '@/context/auth-context';
+import { useToast } from '@/components/ToastProvider';
 import {
   fetchBranches,
   fetchVehicleModels,
+  fetchCustomerProfile,
   createBooking,
   updateCustomerKyc,
   Branch,
@@ -59,6 +61,7 @@ function BookingContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { user, isAuthenticated, isLoading, updateUser } = useAuth();
+  const toast = useToast();
 
   const paramModelId = searchParams.get('modelId') || '';
   const initialPickupBranch = searchParams.get('pickupBranch') || '';
@@ -110,6 +113,17 @@ function BookingContent() {
 
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
+  const [isRestrictedAccount, setIsRestrictedAccount] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (user?.type === 'CUSTOMER' && user.id) {
+      fetchCustomerProfile(user.id)
+        .then((profile) => setIsRestrictedAccount(!!profile?.is_restricted))
+        .catch(() => setIsRestrictedAccount(false));
+    } else {
+      setIsRestrictedAccount(false);
+    }
+  }, [user]);
 
   useEffect(() => {
     fetchBranches()
@@ -304,8 +318,24 @@ function BookingContent() {
       setErrorMsg('Vui lòng nhập số CCCD / Hộ chiếu để tiếp tục đặt xe.');
       return;
     }
+    if (isRestrictedAccount) {
+      const msg =
+        'Tài khoản của bạn đang bị tạm khóa quyền đặt xe do còn công nợ chưa thanh toán. Vui lòng xem mục Đơn thuê của tôi hoặc liên hệ trạm để tất toán.';
+      setErrorMsg(msg);
+      toast.error('Không thể đặt xe', msg);
+      return;
+    }
     if (!driverLicense) {
-      setErrorMsg('Vui lòng chọn hạng giấy phép lái xe để tiếp tục đặt xe.');
+      const msg = 'Vui lòng chọn hạng giấy phép lái xe để tiếp tục đặt xe.';
+      setErrorMsg(msg);
+      toast.warning('Thiếu thông tin bằng lái', msg);
+      return;
+    }
+    if (hasOver125cc && driverLicense === 'A1') {
+      const msg =
+        'Xe phân khối trên 125cc yêu cầu giấy phép lái xe hạng A, A2 hoặc Bằng quốc tế (IDP). Bằng A1 không đủ điều kiện thuê mẫu xe này.';
+      setErrorMsg(msg);
+      toast.warning('Chưa đủ điều kiện bằng lái', msg);
       return;
     }
 
@@ -373,10 +403,12 @@ function BookingContent() {
         response && response.agreement_id
           ? response.agreement_id
           : `agr-${Date.now().toString(36)}`;
+      toast.success('Đã tạo đơn giữ chỗ 15 phút', 'Vui lòng hoàn tất cọc 30% để xác nhận xe.');
       router.push(`/booking/${agId}/payment?${paymentQueryParams.toString()}`);
-    } catch {
-      const fallbackId = `agr-${Date.now().toString(36)}`;
-      router.push(`/booking/${fallbackId}/payment?mock=true&${paymentQueryParams.toString()}`);
+    } catch (err: any) {
+      const msg = err?.message || 'Không thể tạo đơn đặt xe. Vui lòng kiểm tra lại thông tin.';
+      setErrorMsg(msg);
+      toast.error('Đặt xe không thành công', msg);
     } finally {
       setIsSubmitting(false);
     }
@@ -523,6 +555,20 @@ function BookingContent() {
             Hỗ trợ đặt nhiều xe, nhiều dòng xe khác nhau trong cùng một đơn cho cá nhân hoặc hội nhóm đi chung.
           </p>
         </div>
+
+        {isRestrictedAccount && (
+          <div className="p-4 bg-rose-50 border border-rose-200 text-rose-800 rounded-2xl text-sm flex flex-wrap items-center justify-between gap-3">
+            <span className="font-semibold">
+              Tài khoản của bạn đang bị tạm khóa đặt xe do còn công nợ chưa tất toán.
+            </span>
+            <Link
+              href="/my-rentals"
+              className="text-xs font-bold underline text-rose-700 hover:text-rose-900"
+            >
+              Xem công nợ tại Đơn thuê của tôi &rarr;
+            </Link>
+          </div>
+        )}
 
         {errorMsg && (
           <div className="p-4 bg-rose-50 border border-rose-200 text-rose-700 rounded-2xl text-sm font-semibold">

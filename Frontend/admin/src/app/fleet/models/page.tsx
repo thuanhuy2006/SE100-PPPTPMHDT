@@ -1,14 +1,18 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Plus, RefreshCw, X } from 'lucide-react';
+import { Plus, RefreshCw, X, Pencil, Trash2, Power } from 'lucide-react';
 import {
   fetchVehicleModels,
   createVehicleModel,
   updateVehicleModel,
+  deleteVehicleModel,
 } from '@/services/fleet.service';
 import { StatusBadge } from '@/lib/labels';
 import Modal from '@/components/Modal';
+import ConfirmModal from '@/components/ConfirmModal';
+import RowActionMenu from '@/components/RowActionMenu';
+import { useToast } from '@/components/ToastProvider';
 import type { VehicleModel, VehicleType } from '@shared/types';
 
 const TYPE_LABELS: Record<VehicleType, string> = {
@@ -19,9 +23,14 @@ const TYPE_LABELS: Record<VehicleType, string> = {
 };
 
 export default function FleetModelsPage() {
+  const toast = useToast();
   const [models, setModels] = useState<VehicleModel[]>([]);
   const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+
   const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState<VehicleModel | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<VehicleModel | null>(null);
 
   const [modelName, setModelName] = useState('');
   const [brand, setBrand] = useState('Honda');
@@ -34,6 +43,8 @@ export default function FleetModelsPage() {
     setLoading(true);
     try {
       setModels((await fetchVehicleModels()) || []);
+    } catch (err: any) {
+      toast.error('Lỗi tải danh mục dòng xe', err.message);
     } finally {
       setLoading(false);
     }
@@ -43,28 +54,82 @@ export default function FleetModelsPage() {
     loadData();
   }, []);
 
-  const handleCreate = async (e: React.FormEvent) => {
+  const openCreateModal = () => {
+    setEditing(null);
+    setModelName('');
+    setBrand('Honda');
+    setVehicleType('SCOOTER');
+    setDisplacement(125);
+    setDailyPrice(160000);
+    setDescription('');
+    setModalOpen(true);
+  };
+
+  const openEditModal = (m: VehicleModel) => {
+    setEditing(m);
+    setModelName(m.model_name);
+    setBrand(m.brand);
+    setVehicleType(m.vehicle_type);
+    setDisplacement(m.displacement || 0);
+    setDailyPrice(m.daily_rent_price);
+    setDescription(m.description || '');
+    setModalOpen(true);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!modelName.trim()) return;
-    await createVehicleModel({
-      model_name: modelName.trim(),
-      brand: brand.trim(),
-      vehicle_type: vehicleType,
-      displacement: Number(displacement),
-      daily_rent_price: Number(dailyPrice),
-      description: description.trim() || undefined,
-    });
-    setModalOpen(false);
-    setModelName('');
-    setDescription('');
-    loadData();
+    setSaving(true);
+    try {
+      const payload = {
+        model_name: modelName.trim(),
+        brand: brand.trim(),
+        vehicle_type: vehicleType,
+        displacement: vehicleType === 'ELECTRIC' ? 0 : Number(displacement),
+        daily_rent_price: Math.max(10000, Number(dailyPrice)),
+        description: description.trim() || undefined,
+      };
+      if (editing) {
+        await updateVehicleModel(editing.model_id, payload);
+        toast.success('Đã cập nhật dòng xe', modelName.trim());
+      } else {
+        await createVehicleModel(payload);
+        toast.success('Đã thêm dòng xe mới', modelName.trim());
+      }
+      setModalOpen(false);
+      loadData();
+    } catch (err: any) {
+      toast.error('Không thể lưu dòng xe', err.message);
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleToggleStatus = async (m: VehicleModel) => {
-    await updateVehicleModel(m.model_id, {
-      status: m.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE',
-    });
-    loadData();
+    try {
+      const next = m.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE';
+      await updateVehicleModel(m.model_id, { status: next });
+      toast.success(
+        next === 'ACTIVE' ? 'Đã kích hoạt dòng xe' : 'Đã tạm ẩn dòng xe',
+        m.model_name,
+      );
+      loadData();
+    } catch (err: any) {
+      toast.error('Lỗi cập nhật trạng thái', err.message);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    try {
+      await deleteVehicleModel(deleteTarget.model_id);
+      toast.success('Đã xóa dòng xe', deleteTarget.model_name);
+      setDeleteTarget(null);
+      loadData();
+    } catch (err: any) {
+      toast.error('Không thể xóa dòng xe', err.message);
+      setDeleteTarget(null);
+    }
   };
 
   return (
@@ -72,7 +137,7 @@ export default function FleetModelsPage() {
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-hairline">
         <div>
           <h1 className="text-2xl font-medium text-ink tracking-tight">
-            Dòng xe & Bảng giá thuê
+            Dòng xe &amp; Bảng giá thuê
           </h1>
           <p className="text-sm text-muted mt-0.5">
             Quản lý phân khúc dòng xe, dung tích động cơ và đơn giá niêm yết theo ngày
@@ -88,7 +153,7 @@ export default function FleetModelsPage() {
             <span>Làm mới</span>
           </button>
           <button
-            onClick={() => setModalOpen(true)}
+            onClick={openCreateModal}
             className="h-10 px-4 rounded-md bg-primary hover:bg-primary-active text-on-primary text-sm font-medium inline-flex items-center gap-1.5"
           >
             <Plus className="w-4 h-4" />
@@ -102,39 +167,39 @@ export default function FleetModelsPage() {
           <table className="w-full text-left text-sm">
             <thead className="bg-surface-soft border-b border-hairline text-xs font-medium text-muted">
               <tr>
-                <th className="px-4 py-3 text-left whitespace-nowrap">Tên dòng xe</th>
-                <th className="px-4 py-3 text-left whitespace-nowrap">Hãng</th>
-                <th className="px-4 py-3 text-left whitespace-nowrap">Phân khúc</th>
-                <th className="px-4 py-3 text-right whitespace-nowrap">Dung tích</th>
-                <th className="px-4 py-3 text-right whitespace-nowrap">Đơn giá / ngày</th>
-                <th className="px-4 py-3 text-center whitespace-nowrap">Trạng thái</th>
-                <th className="px-4 py-3 text-right whitespace-nowrap">Thao tác</th>
+                <th className="px-3 py-3 text-left whitespace-nowrap">Tên dòng xe</th>
+                <th className="px-3 py-3 text-left whitespace-nowrap">Hãng</th>
+                <th className="px-3 py-3 text-left whitespace-nowrap">Phân khúc</th>
+                <th className="px-3 py-3 text-right whitespace-nowrap">Dung tích</th>
+                <th className="px-3 py-3 text-right whitespace-nowrap">Đơn giá / ngày</th>
+                <th className="px-3 py-3 text-center whitespace-nowrap">Trạng thái</th>
+                <th className="px-3 py-3 text-right whitespace-nowrap">Thao tác</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-hairline">
               {models.map((m) => (
                 <tr key={m.model_id} className="hover:bg-surface-soft/60 transition-colors">
-                  <td className="px-4 py-3 text-left text-xs font-medium text-ink">
+                  <td className="px-3 py-3 text-left text-xs font-medium text-ink">
                     <div>{m.model_name}</div>
                     {m.description && (
-                      <div className="text-[11px] text-subtle font-normal truncate max-w-xs mt-0.5">
+                      <div className="text-[11px] text-subtle font-normal truncate max-w-[220px] mt-0.5">
                         {m.description}
                       </div>
                     )}
                   </td>
-                  <td className="px-4 py-3 text-left text-xs text-body whitespace-nowrap">{m.brand}</td>
-                  <td className="px-4 py-3 text-left text-xs whitespace-nowrap">
+                  <td className="px-3 py-3 text-left text-xs text-body whitespace-nowrap">{m.brand}</td>
+                  <td className="px-3 py-3 text-left text-xs whitespace-nowrap">
                     <span className="inline-block px-2 py-0.5 rounded-xs bg-surface-soft border border-hairline text-body font-medium text-[11px]">
                       {TYPE_LABELS[m.vehicle_type]}
                     </span>
                   </td>
-                  <td className="px-4 py-3 text-xs text-right font-mono tabular-nums text-muted whitespace-nowrap">
+                  <td className="px-3 py-3 text-xs text-right font-mono tabular-nums text-muted whitespace-nowrap">
                     {m.displacement ? `${m.displacement} cc` : 'Điện'}
                   </td>
-                  <td className="px-4 py-3 text-xs text-right font-mono tabular-nums font-semibold text-ink whitespace-nowrap">
+                  <td className="px-3 py-3 text-xs text-right font-mono tabular-nums font-semibold text-ink whitespace-nowrap">
                     {Number(m.daily_rent_price).toLocaleString('vi-VN')}&nbsp;đ
                   </td>
-                  <td className="px-4 py-3 text-xs text-center whitespace-nowrap">
+                  <td className="px-3 py-3 text-xs text-center whitespace-nowrap">
                     <StatusBadge
                       meta={
                         m.status === 'ACTIVE'
@@ -151,13 +216,34 @@ export default function FleetModelsPage() {
                       }
                     />
                   </td>
-                  <td className="px-4 py-3 text-xs text-right whitespace-nowrap">
-                    <button
-                      onClick={() => handleToggleStatus(m)}
-                      className="px-2.5 py-1 rounded-sm border border-hairline hover:bg-surface-soft text-xs font-medium text-ink"
-                    >
-                      {m.status === 'ACTIVE' ? 'Tạm ẩn' : 'Kích hoạt'}
-                    </button>
+                  <td className="px-3 py-3 text-xs text-right whitespace-nowrap">
+                    <RowActionMenu
+                      header={m.model_name}
+                      ariaLabel={`Thao tác dòng xe ${m.model_name}`}
+                      items={[
+                        {
+                          key: 'edit',
+                          label: 'Sửa thông tin & giá',
+                          icon: <Pencil className="w-3.5 h-3.5 shrink-0" />,
+                          onClick: () => openEditModal(m),
+                        },
+                        {
+                          key: 'toggle',
+                          label: m.status === 'ACTIVE' ? 'Tạm ẩn dòng xe' : 'Kích hoạt lại',
+                          icon: <Power className="w-3.5 h-3.5 shrink-0" />,
+                          variant: m.status === 'ACTIVE' ? 'warning' : 'success',
+                          onClick: () => handleToggleStatus(m),
+                        },
+                        {
+                          key: 'delete',
+                          label: 'Xóa dòng xe',
+                          icon: <Trash2 className="w-3.5 h-3.5 shrink-0" />,
+                          variant: 'danger',
+                          dividerBefore: true,
+                          onClick: () => setDeleteTarget(m),
+                        },
+                      ]}
+                    />
                   </td>
                 </tr>
               ))}
@@ -166,99 +252,118 @@ export default function FleetModelsPage() {
         </div>
       </div>
 
-      <Modal open={modalOpen} onClose={() => setModalOpen(false)} maxWidthClass="max-w-md">
+      <Modal open={modalOpen} onClose={() => setModalOpen(false)} closeDisabled={saving} maxWidthClass="max-w-md">
         <form
-          onSubmit={handleCreate}
+          onSubmit={handleSubmit}
           className="bg-canvas border border-hairline rounded-lg w-full p-6 space-y-4 shadow-overlay"
         >
-            <div className="flex items-center justify-between pb-3 border-b border-hairline">
-              <h3 className="text-base font-medium text-ink">Thêm dòng xe mới</h3>
-              <button type="button" onClick={() => setModalOpen(false)} className="text-subtle hover:text-ink">
-                <X className="w-5 h-5" />
-              </button>
+          <div className="flex items-center justify-between pb-3 border-b border-hairline">
+            <h3 className="text-base font-medium text-ink">
+              {editing ? 'Chỉnh sửa dòng xe' : 'Thêm dòng xe mới'}
+            </h3>
+            <button type="button" onClick={() => setModalOpen(false)} className="text-subtle hover:text-ink">
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+          <div className="space-y-3 text-xs">
+            <div>
+              <label className="block font-medium text-muted mb-1">Tên dòng xe *</label>
+              <input
+                required
+                value={modelName}
+                onChange={(e) => setModelName(e.target.value)}
+                placeholder="VD: Honda SH 160i ABS"
+                className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas"
+              />
             </div>
-            <div className="space-y-3 text-xs">
+            <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block font-medium text-muted mb-1">Tên dòng xe *</label>
+                <label className="block font-medium text-muted mb-1">Hãng xe</label>
                 <input
                   required
-                  value={modelName}
-                  onChange={(e) => setModelName(e.target.value)}
-                  placeholder="VD: Honda SH 160i ABS"
+                  value={brand}
+                  onChange={(e) => setBrand(e.target.value)}
                   className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-muted mb-1">Hãng xe</label>
-                  <input
-                    value={brand}
-                    onChange={(e) => setBrand(e.target.value)}
-                    className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-muted mb-1">Phân khúc</label>
-                  <select
-                    value={vehicleType}
-                    onChange={(e) => setVehicleType(e.target.value as VehicleType)}
-                    className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
-                  >
-                    {Object.entries(TYPE_LABELS).map(([k, v]) => (
-                      <option key={k} value={k}>
-                        {v}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              <div>
+                <label className="block font-medium text-muted mb-1">Phân khúc</label>
+                <select
+                  value={vehicleType}
+                  onChange={(e) => setVehicleType(e.target.value as VehicleType)}
+                  className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
+                >
+                  {Object.entries(TYPE_LABELS).map(([k, v]) => (
+                    <option key={k} value={k}>
+                      {v}
+                    </option>
+                  ))}
+                </select>
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-muted mb-1">Dung tích (cc)</label>
-                  <input
-                    type="number"
-                    value={displacement}
-                    onChange={(e) => setDisplacement(Number(e.target.value))}
-                    className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-muted mb-1">Giá thuê/ngày (đ)</label>
-                  <input
-                    type="number"
-                    value={dailyPrice}
-                    onChange={(e) => setDailyPrice(Number(e.target.value))}
-                    className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
-                  />
-                </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-medium text-muted mb-1">Dung tích (cc)</label>
+                <input
+                  type="number"
+                  min={0}
+                  disabled={vehicleType === 'ELECTRIC'}
+                  value={vehicleType === 'ELECTRIC' ? 0 : displacement}
+                  onChange={(e) => setDisplacement(Number(e.target.value))}
+                  className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono disabled:opacity-50"
+                />
               </div>
               <div>
-                <label className="block font-medium text-muted mb-1">Mô tả ngắn</label>
-                <textarea
-                  rows={2}
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  className="w-full p-2 border border-hairline rounded-sm text-ink bg-canvas"
+                <label className="block font-medium text-muted mb-1">Giá thuê/ngày (đ) *</label>
+                <input
+                  type="number"
+                  min={10000}
+                  step={5000}
+                  required
+                  value={dailyPrice}
+                  onChange={(e) => setDailyPrice(Number(e.target.value))}
+                  className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
                 />
               </div>
             </div>
-            <div className="flex justify-end gap-2 pt-3 border-t border-hairline">
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                className="h-9 px-4 rounded-md border border-hairline text-xs font-medium text-ink"
-              >
-                Hủy
-              </button>
-              <button
-                type="submit"
-                className="h-9 px-4 rounded-md bg-primary text-on-primary text-xs font-medium"
-              >
-                Lưu dòng xe
-              </button>
+            <div>
+              <label className="block font-medium text-muted mb-1">Mô tả ngắn</label>
+              <textarea
+                rows={2}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                className="w-full p-2 border border-hairline rounded-sm text-ink bg-canvas"
+              />
             </div>
-          </form>
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-hairline">
+            <button
+              type="button"
+              onClick={() => setModalOpen(false)}
+              className="h-9 px-4 rounded-md border border-hairline text-xs font-medium text-ink"
+            >
+              Hủy
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="h-9 px-4 rounded-md bg-primary text-on-primary text-xs font-medium disabled:opacity-60"
+            >
+              {saving ? 'Đang lưu...' : editing ? 'Lưu thay đổi' : 'Lưu dòng xe'}
+            </button>
+          </div>
+        </form>
       </Modal>
+
+      <ConfirmModal
+        open={!!deleteTarget}
+        variant="danger"
+        title={`Xóa dòng xe ${deleteTarget?.model_name}?`}
+        description="Dòng xe chỉ có thể xóa khi chưa có xe vật lý nào thuộc dòng này."
+        confirmLabel="Xác nhận xóa"
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={handleConfirmDelete}
+      />
     </div>
   );
 }

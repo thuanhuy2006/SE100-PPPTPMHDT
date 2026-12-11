@@ -3,6 +3,7 @@ import {
   NotFoundException,
   BadRequestException,
   ForbiddenException,
+  ConflictException,
   NotImplementedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -10,6 +11,8 @@ import * as crypto from 'crypto';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { CreatePaymentDto } from './dto/create-payment.dto';
 import { VnPayCallbackDto } from './dto/vnpay-callback.dto';
+import { QueryPaymentDto } from './dto/query-payment.dto';
+import { PaymentTransaction } from '@shared/types';
 import { RentalAgreementsService } from '../rental-agreements/rental-agreements.service';
 import { DebtsService } from '../debts/debts.service';
 
@@ -112,7 +115,8 @@ export class PaymentsService {
           .eq('agreement_id', dto.agreement_id)
           .single();
 
-        if (!ag || ag.customer_id !== callerUser.profile?.customer_id) {
+        const ownCustomerId = callerUser.profile?.id ?? callerUser.profile?.customer_id;
+        if (!ag || !ownCustomerId || ag.customer_id !== ownCustomerId) {
           throw new ForbiddenException('Bạn chỉ được khởi tạo thanh toán cho hợp đồng của chính mình');
         }
       }
@@ -148,6 +152,155 @@ export class PaymentsService {
     }
 
     throw new BadRequestException(`Unsupported payment method: ${dto.payment_method}`);
+  }
+
+  /**
+   * [BE2-07] List Payment Transactions with Filters
+   * Phục vụ trang Frontend/admin/src/app/finance/transactions.
+   */
+  async findAll(query: QueryPaymentDto = {}): Promise<PaymentTransaction[]> {
+    let q = this.supabaseService.getClient().from('payment_transactions').select('*');
+
+    if (query.branchId) q = q.eq('branch_id', query.branchId);
+    if (query.paymentMethod) q = q.eq('payment_method', query.paymentMethod);
+    if (query.transactionType) q = q.eq('transaction_type', query.transactionType);
+    if (query.status) q = q.eq('status', query.status);
+    if (query.agreementId) q = q.eq('agreement_id', query.agreementId);
+    if (query.startDate) q = q.gte('created_at', query.startDate);
+    if (query.endDate) {
+      // endDate dạng YYYY-MM-DD -> bao trọn cả ngày
+      const end = query.endDate.length === 10 ? `${query.endDate}T23:59:59.999Z` : query.endDate;
+      q = q.lte('created_at', end);
+    }
+
+    const { data, error } = await q.order('created_at', { ascending: false });
+
+    if (error) {
+      throw new BadRequestException(`Failed to retrieve payments: ${error.message}`);
+    }
+
+    return (data || []) as PaymentTransaction[];
+  }
+
+  /**
+   * [BE2-07] Get Payment Transaction Detail
+   */
+  async findOne(transactionId: string): Promise<PaymentTransaction> {
+    const { data, error } = await this.supabaseService
+      .getClient()
+      .from('payment_transactions')
+      .select('*')
+      .eq('transaction_id', transactionId)
+      .single();
+
+    if (error || !data) {
+      throw new NotFoundException(`Payment transaction ${transactionId} not found`);
+    }
+
+    return data as PaymentTransaction;
+  }
+
+  /**
+   * [BE2-07] Reverse Payment Transaction (Giao dịch đảo)
+   * Không xóa bản ghi gốc. Sinh bản ghi REVERSAL liên kết related_transaction_id.
+   * Chỉ đảo được giao dịch SUCCESS và mỗi giao dịch chỉ đảo 1 lần.
+   */
+  async reversePayment(
+    transactionId: string,
+    reason: string,
+    staffId?: string | null,
+  ): Promise<PaymentTransaction> {
+    if (!reason || !reason.trim()) {
+      throw new BadRequestException('Bắt buộc nhập lý do đảo giao dịch');
+    }
+
+    const original = await this.findOne(transactionId);
+
+    if (original.transaction_type === 'REVERSAL') {
+      throw new BadRequestException('Không thể đảo một giao dịch đảo');
+    }
+    if (original.status !== 'SUCCESS') {
+      throw new BadRequestException('Chỉ có thể đảo giao dịch đã thành công (SUCCESS)');
+    }
+
+    const { count, error: countError } = await this.supabaseService
+      .getClient()
+      .from('payment_transactions')
+      .select('transaction_id', { count: 'exact', head: true })
+      .eq('related_transaction_id', transactionId)
+      .eq('transaction_type', 'REVERSAL');
+
+    if (countError) {
+      throw new BadRequestException(`Failed to check reversal history: ${countError.message}`);
+    }
+    if ((count || 0) > 0) {
+      throw new ConflictException('Giao dịch này đã bị đảo trước đó');
+    }
+
+    const { data: reversal, error } = await this.supabaseService
+      .getClient()
+      .from('payment_transactions')
+      .insert({
+        agreement_id: original.agreement_id || null,
+        debt_id: original.debt_id || null,
+        branch_id: original.branch_id || null,
+        transaction_type: 'REVERSAL',
+        payment_method: original.payment_method,
+        amount: original.amount,
+        status: 'SUCCESS',
+        related_transaction_id: original.transaction_id,
+        reason: reason.trim(),
+        created_by: staffId || null,
+      })
+      .select()
+      .single();
+
+    if (error) {
+      throw new BadRequestException(`Failed to create reversal: ${error.message}`);
+    }
+
+    await this.rollbackReversedEffects(original);
+
+    return reversal as PaymentTransaction;
+  }
+
+  /**
+   * [BE2-07] Hoàn ngược trạng thái nghiệp vụ mà giao dịch gốc đã kích hoạt.
+   * - DEPOSIT / RENTAL_PAYMENT: cộng lại remaining_amount trên hợp đồng.
+   * - DEBT_PAYMENT: mở lại công nợ UNPAID và khóa lại tài khoản khách.
+   */
+  private async rollbackReversedEffects(original: PaymentTransaction): Promise<void> {
+    const client = this.supabaseService.getClient();
+    const amount = Number(original.amount) || 0;
+
+    if (
+      (original.transaction_type === 'DEPOSIT' || original.transaction_type === 'RENTAL_PAYMENT') &&
+      original.agreement_id
+    ) {
+      const { data: agreement } = await client
+        .from('rental_agreements')
+        .select('remaining_amount, deposit_amount')
+        .eq('agreement_id', original.agreement_id)
+        .single();
+
+      if (agreement) {
+        const newRemaining = (Number(agreement.remaining_amount) || 0) + amount;
+        await client
+          .from('rental_agreements')
+          .update({
+            remaining_amount: newRemaining,
+            payment_status: original.transaction_type === 'DEPOSIT' ? 'UNPAID' : 'DEPOSITED',
+            updated_at: new Date().toISOString(),
+          })
+          .eq('agreement_id', original.agreement_id);
+      }
+    } else if (original.transaction_type === 'DEBT_PAYMENT' && original.debt_id) {
+      const debt = await this.debtsService.update(original.debt_id, { status: 'UNPAID' });
+      await client
+        .from('customers')
+        .update({ is_restricted: true, updated_at: new Date().toISOString() })
+        .eq('customer_id', debt.customer_id);
+    }
   }
 
   /**

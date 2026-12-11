@@ -597,7 +597,8 @@ export class RentalAgreementsService {
   }
 
   private assertAgreementOwnership(agreement: any, callerUser?: any): void {
-    if (callerUser?.role === 'CUSTOMER' && agreement.customer_id !== callerUser.profile?.customer_id) {
+    const ownCustomerId = callerUser?.profile?.id ?? callerUser?.profile?.customer_id;
+    if (callerUser?.role === 'CUSTOMER' && (!ownCustomerId || agreement.customer_id !== ownCustomerId)) {
       throw new ForbiddenException('Bạn chỉ có quyền thao tác trên hợp đồng thuê của chính mình');
     }
   }
@@ -1355,10 +1356,11 @@ export class RentalAgreementsService {
     const client = this.supabaseService.getClient();
     let effectiveCustomerId = query.customerId;
     if (callerUser?.role === 'CUSTOMER') {
-      if (!callerUser.profile?.customer_id) {
+      const ownCustomerId = callerUser.profile?.id ?? callerUser.profile?.customer_id;
+      if (!ownCustomerId) {
         return [];
       }
-      effectiveCustomerId = callerUser.profile.customer_id;
+      effectiveCustomerId = ownCustomerId;
     }
 
     let req = client

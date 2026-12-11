@@ -3,12 +3,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ArrowRight, CheckCircle2, ShieldCheck, UploadCloud } from 'lucide-react';
-import type { Customer, KycStatus, LicenseClass, UpdateCustomerDto } from '@shared/types';
+import type {
+  Customer,
+  KycStatus,
+  LicenseClass,
+  ReceivableDebt,
+  UpdateCustomerDto,
+} from '@shared/types';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/auth-context';
-import { fetchCustomerProfile, updateCustomerKyc } from '@/services/api';
+import { useToast } from '@/components/ToastProvider';
+import { fetchCustomerProfile, fetchMyDebts, updateCustomerKyc } from '@/services/api';
 import { IS_DEMO_MODE } from '@/services/demo-store';
+import { formatDebtType } from '@/lib/rental-format';
 
 type IdType = 'CCCD' | 'PASSPORT';
 type ImgKey = 'front' | 'back' | 'license';
@@ -141,9 +149,11 @@ const emptyImg: ImgState = { url: '', preview: '' };
 
 export default function KycPage() {
   const { user, isAuthenticated, isLoading, updateUser } = useAuth();
+  const toast = useToast();
   const customerId = user?.type === 'CUSTOMER' ? user.id : null;
 
   const [profile, setProfile] = useState<Customer | null>(null);
+  const [unpaidDebts, setUnpaidDebts] = useState<ReceivableDebt[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
@@ -190,8 +200,14 @@ export default function KycPage() {
     if (!customerId) return;
     setLoadError(null);
     setProfile(null);
-    fetchCustomerProfile(customerId)
-      .then(applyProfile)
+    Promise.all([
+      fetchCustomerProfile(customerId),
+      fetchMyDebts(customerId).catch(() => [] as ReceivableDebt[]),
+    ])
+      .then(([cust, debts]) => {
+        applyProfile(cust);
+        setUnpaidDebts((debts || []).filter((d) => d.status === 'UNPAID'));
+      })
       .catch((e: unknown) => setLoadError(e instanceof Error ? e.message : 'Không thể tải hồ sơ'));
   }, [customerId, applyProfile]);
 
@@ -293,8 +309,14 @@ export default function KycPage() {
         licenseNumber: updated.license_number,
       });
       setSuccess(true);
+      toast.success(
+        'Đã gửi hồ sơ định danh thành công',
+        'Nhân viên trạm sẽ xác minh hồ sơ của bạn trong thời gian sớm nhất.',
+      );
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Gửi hồ sơ thất bại');
+      const msg = err instanceof Error ? err.message : 'Gửi hồ sơ thất bại';
+      setSubmitError(msg);
+      toast.error('Gửi hồ sơ thất bại', msg);
     } finally {
       setSubmitting(false);
     }
@@ -679,10 +701,24 @@ export default function KycPage() {
                 </li>
               ))}
             </ol>
-            {profile.is_restricted && (
-              <p className="text-sm font-semibold text-rose-800 bg-rose-50 border border-rose-200 rounded-xl px-4 py-3">
-                Tài khoản đang tạm khóa đặt xe do còn khoản phí chưa hoàn tất.
-              </p>
+            {(profile.is_restricted || unpaidDebts.length > 0) && (
+              <div className="bg-rose-50 border border-rose-200 rounded-xl px-4 py-3 space-y-2">
+                <p className="text-xs font-bold text-rose-800">
+                  Tài khoản đang tạm khóa đặt xe do còn khoản phí chưa hoàn tất.
+                </p>
+                {unpaidDebts.length > 0 && (
+                  <ul className="space-y-1 text-xs text-rose-900">
+                    {unpaidDebts.map((d) => (
+                      <li key={d.debt_id} className="flex justify-between gap-2">
+                        <span className="truncate">{d.description || formatDebtType(d.debt_type)}</span>
+                        <span className="font-bold shrink-0">
+                          {Number(d.amount).toLocaleString('vi-VN')}đ
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             )}
           </div>
 

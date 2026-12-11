@@ -30,7 +30,8 @@ export class CustomersService {
   }
 
   private assertCustomerAccess(customerId: string, callerUser?: any): void {
-    if (callerUser?.role === 'CUSTOMER' && callerUser.profile?.customer_id !== customerId) {
+    const ownCustomerId = callerUser?.profile?.id ?? callerUser?.profile?.customer_id;
+    if (callerUser?.role === 'CUSTOMER' && (!ownCustomerId || ownCustomerId !== customerId)) {
       throw new ForbiddenException('Bạn chỉ có quyền truy cập hồ sơ của chính mình');
     }
   }
