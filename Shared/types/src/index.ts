@@ -212,6 +212,33 @@ export interface CustomerEligibilityResponse {
   debts?: ReceivableDebt[];
 }
 
+export type OcrDocumentType = 'CCCD' | 'PASSPORT' | 'DRIVER_LICENSE';
+
+export interface OcrExtractRequestDto {
+  document_type: OcrDocumentType;
+  image_base64?: string;
+  image_url?: string;
+  raw_text?: string;
+}
+
+export interface OcrExtractResponse {
+  success: boolean;
+  document_type: OcrDocumentType;
+  provider: string;
+  full_name?: string | null;
+  id_number?: string | null;
+  date_of_birth?: string | null;
+  nationality?: string | null;
+  address?: string | null;
+  license_number?: string | null;
+  license_class?: LicenseClass | null;
+  issue_date?: string | null;
+  expiry_date?: string | null;
+  confidence: number;
+  warning?: string | null;
+  raw_text?: string | null;
+}
+
 // ----------------------------------------------------------------------------
 // STAFFS
 // ----------------------------------------------------------------------------
@@ -271,6 +298,10 @@ export interface CreatePromotionDto {
   usage_limit?: number;
   start_date: string;
   end_date: string;
+}
+
+export interface UpdatePromotionDto extends Partial<CreatePromotionDto> {
+  status?: 'ACTIVE' | 'EXPIRED' | 'DISABLED';
 }
 
 export interface ApplyPromotionDto {
@@ -738,6 +769,84 @@ export interface RevenueByBranchResponse {
   total_revenue: number;
 }
 
+export interface BranchOccupancyItem {
+  branch_id: string;
+  branch_name: string;
+  actual_vehicles: number;
+  rented_vehicles: number;
+  max_capacity: number;
+  occupancy_rate: number;
+}
+
+export interface ModelUtilizationItem {
+  model_id: string;
+  model_name: string;
+  brand: string;
+  total_rentals: number;
+  online_rentals: number;
+  walk_in_rentals: number;
+  total_rental_days: number;
+}
+
+export interface OperationsReportResponse {
+  branch_id?: string | null;
+  start_date?: string | null;
+  end_date?: string | null;
+  branch_occupancy: BranchOccupancyItem[];
+  model_utilization: ModelUtilizationItem[];
+  transfer_summary: {
+    total_trips: number;
+    completed_trips: number;
+    total_vehicles_transferred: number;
+  };
+  maintenance_summary: {
+    completed_records_count: number;
+    in_progress_records_count: number;
+    total_maintenance_cost: number;
+  };
+}
+
+export interface CashflowByMethodItem {
+  payment_method: 'CASH' | 'BANK_TRANSFER' | 'VNPAY';
+  gross_inflow: number;
+  refund_amount: number;
+  reversal_amount: number;
+  net_amount: number;
+  transaction_count: number;
+}
+
+export interface FinanceReportResponse {
+  branch_id?: string | null;
+  start_date?: string | null;
+  end_date?: string | null;
+  revenue: {
+    gross_rental_revenue: number;
+    total_discount_amount: number;
+    net_rental_revenue: number;
+    surcharge_revenue: number;
+    total_net_revenue: number;
+  };
+  unapplied_deposits: {
+    confirmed_agreements_count: number;
+    total_deposit_amount: number;
+  };
+  debts: {
+    unpaid_total: number;
+    paid_total: number;
+    traffic_fine_unpaid: number;
+    traffic_fine_paid: number;
+    other_debts_unpaid: number;
+    other_debts_paid: number;
+  };
+  cashflow: {
+    gross_inflow: number;
+    total_refunds: number;
+    total_reversals: number;
+    net_collected: number;
+    by_method: CashflowByMethodItem[];
+  };
+}
+
 // ----------------------------------------------------------------------------
 // SURCHARGE POLICIES & PENALTY CALCULATION
 // ----------------------------------------------------------------------------
@@ -913,4 +1022,63 @@ export interface UpdateGpsStatusDto {
 export interface QueryVehicleGpsDto {
   branchId?: string;
   gpsStatus?: GpsStatus;
+}
+
+// ----------------------------------------------------------------------------
+// MAINTENANCE RECORDS (BE3-05 - EXTERNAL GARAGE)
+// ----------------------------------------------------------------------------
+export type MaintenanceStatus = 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED';
+
+export interface MaintenanceRecord {
+  record_id: string;
+  vehicle_id: string;
+  branch_id: string;
+  garage_name: string;
+  work_summary: string;
+  cost: number;
+  odo_at_maintenance: number;
+  next_maintenance_odo?: number | null;
+  status: MaintenanceStatus;
+  created_by?: string | null;
+  started_at: string;
+  completed_at?: string | null;
+  created_at: string;
+  updated_at?: string;
+  vehicle?: Vehicle;
+  branch?: Branch;
+}
+
+export interface CreateMaintenanceDto {
+  vehicle_id: string;
+  branch_id?: string;
+  garage_name: string;
+  work_summary: string;
+  cost?: number;
+  odo_at_maintenance?: number;
+  next_maintenance_odo?: number;
+  started_at?: string;
+}
+
+export interface UpdateMaintenanceDto {
+  garage_name?: string;
+  work_summary?: string;
+  cost?: number;
+  odo_at_maintenance?: number;
+  next_maintenance_odo?: number;
+}
+
+export interface CompleteMaintenanceDto {
+  cost?: number;
+  work_summary?: string;
+  odo_at_maintenance?: number;
+  next_maintenance_odo?: number;
+  completed_at?: string;
+}
+
+export interface QueryMaintenanceDto {
+  vehicleId?: string;
+  branchId?: string;
+  status?: MaintenanceStatus;
+  startDate?: string;
+  endDate?: string;
 }

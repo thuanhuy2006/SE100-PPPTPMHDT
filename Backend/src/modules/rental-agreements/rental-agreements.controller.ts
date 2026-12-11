@@ -71,8 +71,8 @@ export class RentalAgreementsController {
   @Roles('ADMIN', 'MANAGER', 'STAFF')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Xác nhận đã nhận tiền cọc và chuyển hợp đồng sang trạng thái CONFIRMED (Nhân viên / Quản trị)' })
-  async confirmDeposit(@Param('id') id: string) {
-    return this.rentalAgreementsService.confirmDeposit(id);
+  async confirmDeposit(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.rentalAgreementsService.confirmDeposit(id, undefined, user);
   }
 
   @Put(':id/modify')
@@ -104,8 +104,8 @@ export class RentalAgreementsController {
   @Roles('ADMIN', 'MANAGER', 'STAFF')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Gán xe vật lý (biển số) cho mục hợp đồng trước khi giao xe' })
-  async assignVehicle(@Body() dto: AssignVehicleDto) {
-    return this.rentalAgreementsService.assignPhysicalVehicle(dto);
+  async assignVehicle(@Body() dto: AssignVehicleDto, @CurrentUser() user: any) {
+    return this.rentalAgreementsService.assignPhysicalVehicle(dto, user);
   }
 
   @Post(':id/swap-vehicle')
@@ -113,8 +113,12 @@ export class RentalAgreementsController {
   @Roles('ADMIN', 'MANAGER', 'STAFF')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Đổi xe tương đương hoặc phân khúc cao hơn trên hợp đồng (giữ nguyên đơn giá thuê)' })
-  async swapVehicle(@Param('id') id: string, @Body() dto: SwapVehicleDto) {
-    return this.rentalAgreementsService.swapVehicle(id, dto);
+  async swapVehicle(
+    @Param('id') id: string,
+    @Body() dto: SwapVehicleDto,
+    @CurrentUser() user: any,
+  ) {
+    return this.rentalAgreementsService.swapVehicle(id, dto, user);
   }
 
   @Post('evaluate-overdue')

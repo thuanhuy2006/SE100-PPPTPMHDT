@@ -34,7 +34,7 @@ export class OperationsController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Thực hiện thủ tục Check-out bàn giao xe cho khách' })
   async checkout(@Body() dto: CheckoutAgreementDto, @CurrentUser() user: any) {
-    return this.operationsService.checkoutAgreement(dto, user.id);
+    return this.operationsService.checkoutAgreement(dto, user.id, user);
   }
 
   @Post('checkin')

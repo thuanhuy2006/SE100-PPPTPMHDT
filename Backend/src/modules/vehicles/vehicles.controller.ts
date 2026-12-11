@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Put, Body, Param, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, Body, Param, Query, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { VehiclesService } from './vehicles.service';
 import { VehicleGpsService } from './vehicle-gps.service';
@@ -9,8 +9,10 @@ import { GpsPingDto } from './dto/gps-ping.dto';
 import { UpdateGpsStatusDto } from './dto/update-gps-status.dto';
 import { QueryGpsDto } from './dto/query-gps.dto';
 import { JwtAuthGuard } from '../../core/auth/guards/jwt-auth.guard';
+import { OptionalJwtAuthGuard } from '../../core/auth/guards/optional-jwt-auth.guard';
 import { RolesGuard } from '../../core/auth/guards/roles.guard';
 import { Roles } from '../../core/auth/decorators/roles.decorator';
+import { CurrentUser } from '../../core/auth/decorators/current-user.decorator';
 
 @ApiTags('Vehicles (Quản lý đội xe vật lý)')
 @Controller('vehicles')
@@ -21,9 +23,10 @@ export class VehiclesController {
   ) {}
 
   @Get()
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Tìm kiếm danh sách xe (theo trạm, dòng xe, trạng thái, biển số)' })
-  async findAll(@Query() query: QueryVehicleDto) {
-    return this.vehiclesService.findAll(query);
+  async findAll(@Query() query: QueryVehicleDto, @CurrentUser() user?: any) {
+    return this.vehiclesService.findAll(query, user);
   }
 
   // Static route 'gps' MUST be declared before ':id'
@@ -66,9 +69,10 @@ export class VehiclesController {
   }
 
   @Get(':id')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Xem chi tiết thông tin và lý lịch của 1 xe' })
-  async findOne(@Param('id') id: string) {
-    return this.vehiclesService.findOne(id);
+  async findOne(@Param('id') id: string, @CurrentUser() user?: any) {
+    return this.vehiclesService.findOne(id, user);
   }
 
   @Post()
@@ -76,8 +80,17 @@ export class VehiclesController {
   @Roles('ADMIN', 'MANAGER')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Thêm xe mới vào đội xe (Admin / Quản lý trạm)' })
-  async create(@Body() dto: CreateVehicleDto) {
-    return this.vehiclesService.create(dto);
+  async create(@Body() dto: CreateVehicleDto, @CurrentUser() user: any) {
+    return this.vehiclesService.create(dto, user);
+  }
+
+  @Put(':id/complete-cleaning')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'MANAGER', 'STAFF')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Hoàn tất vệ sinh xe sau Check-in (CLEANING -> AVAILABLE)' })
+  async completeCleaning(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.vehiclesService.completeCleaning(id, user);
   }
 
   @Put(':id')
@@ -85,7 +98,18 @@ export class VehiclesController {
   @Roles('ADMIN', 'MANAGER', 'STAFF')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Cập nhật trạng thái / ODO / bảo hiểm của xe' })
-  async update(@Param('id') id: string, @Body() dto: UpdateVehicleDto) {
-    return this.vehiclesService.update(id, dto);
+  async update(@Param('id') id: string, @Body() dto: UpdateVehicleDto, @CurrentUser() user: any) {
+    return this.vehiclesService.update(id, dto, user);
+  }
+
+  @Delete(':id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'MANAGER')
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Xóa xe vật lý (chặn nếu đang RENTED/RESERVED/IN_TRANSIT; soft-delete DECOMMISSIONED nếu đã có lịch sử thuê)',
+  })
+  async remove(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.vehiclesService.remove(id, user);
   }
 }

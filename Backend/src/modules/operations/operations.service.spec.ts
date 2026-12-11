@@ -332,6 +332,8 @@ describe('OperationsService.getInspection – BE2-09 (Biên bản giao nhận)',
   const agreementRow = {
     agreement_id: 'agr-1',
     customer_id: 'cust-1',
+    pickup_branch_id: 'br-1',
+    return_branch_id: 'br-1',
     status: 'COMPLETED',
     items: [
       {
@@ -381,7 +383,10 @@ describe('OperationsService.getInspection – BE2-09 (Biên bản giao nhận)',
   };
 
   it('Trả về đủ Phiếu giao & Phiếu nhận kèm ảnh, phụ kiện, ODO và tên nhân viên', async () => {
-    const res = await makeService(agreementRow).getInspection('agr-1', { role: 'STAFF' });
+    const res = await makeService(agreementRow).getInspection('agr-1', {
+      role: 'STAFF',
+      branch_id: 'br-1',
+    } as any);
 
     const item = res.items[0];
     expect(item.checkout.odometer).toBe(12000);

@@ -539,7 +539,7 @@ describe('RentalAgreementsService', () => {
     );
 
     const cust1User = { role: 'CUSTOMER', profile: { id: 'cust-1' } };
-    const staffUser = { role: 'STAFF', profile: { id: 'staff-1' } };
+    const staffUser = { role: 'STAFF', branch_id: 'bA', profile: { id: 'staff-1' } };
 
     // CUSTOMER findAll auto-scopes to own agreements
     const ownList = await service.findAll({}, cust1User);

@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Put, Body, Param, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, Body, Param, Query, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { VehicleModelsService } from './vehicle-models.service';
 import { CreateVehicleModelDto } from './dto/create-vehicle-model.dto';
@@ -45,5 +45,14 @@ export class VehicleModelsController {
   @ApiOperation({ summary: 'Cập nhật dòng xe & đơn giá (Admin)' })
   async update(@Param('id') id: string, @Body() dto: UpdateVehicleModelDto) {
     return this.vehicleModelsService.update(id, dto);
+  }
+
+  @Delete(':id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Xóa dòng xe (Admin — chặn nếu đang có xe vật lý thuộc dòng này)' })
+  async remove(@Param('id') id: string) {
+    return this.vehicleModelsService.remove(id);
   }
 }
