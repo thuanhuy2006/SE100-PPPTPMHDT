@@ -33,4 +33,42 @@ export class ReportsController {
   ) {
     return this.reportsService.getRevenueByBranch(startDate, endDate, user);
   }
+
+  @Get('operations')
+  @Roles('ADMIN', 'MANAGER')
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary:
+      'Báo cáo vận hành đầy đủ (tỷ lệ lấp đầy bãi, khai thác theo dòng xe ONLINE/WALK_IN, điều chuyển, chi phí bảo dưỡng gara ngoài)',
+  })
+  @ApiQuery({ name: 'branchId', required: false })
+  @ApiQuery({ name: 'startDate', required: false })
+  @ApiQuery({ name: 'endDate', required: false })
+  async getOperationsReport(
+    @Query('branchId') branchId?: string,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+    @CurrentUser() user?: any,
+  ) {
+    return this.reportsService.getOperationsReport({ branchId, startDate, endDate }, user);
+  }
+
+  @Get('finance')
+  @Roles('ADMIN', 'MANAGER')
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary:
+      'Báo cáo tài chính đầy đủ (doanh thu thuần, phụ thu, khuyến mãi, cọc giữ chỗ, công nợ tách phạt nguội, dòng tiền trừ REVERSAL)',
+  })
+  @ApiQuery({ name: 'branchId', required: false })
+  @ApiQuery({ name: 'startDate', required: false })
+  @ApiQuery({ name: 'endDate', required: false })
+  async getFinanceReport(
+    @Query('branchId') branchId?: string,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+    @CurrentUser() user?: any,
+  ) {
+    return this.reportsService.getFinanceReport({ branchId, startDate, endDate }, user);
+  }
 }

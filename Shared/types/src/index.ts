@@ -769,6 +769,84 @@ export interface RevenueByBranchResponse {
   total_revenue: number;
 }
 
+export interface BranchOccupancyItem {
+  branch_id: string;
+  branch_name: string;
+  actual_vehicles: number;
+  rented_vehicles: number;
+  max_capacity: number;
+  occupancy_rate: number;
+}
+
+export interface ModelUtilizationItem {
+  model_id: string;
+  model_name: string;
+  brand: string;
+  total_rentals: number;
+  online_rentals: number;
+  walk_in_rentals: number;
+  total_rental_days: number;
+}
+
+export interface OperationsReportResponse {
+  branch_id?: string | null;
+  start_date?: string | null;
+  end_date?: string | null;
+  branch_occupancy: BranchOccupancyItem[];
+  model_utilization: ModelUtilizationItem[];
+  transfer_summary: {
+    total_trips: number;
+    completed_trips: number;
+    total_vehicles_transferred: number;
+  };
+  maintenance_summary: {
+    completed_records_count: number;
+    in_progress_records_count: number;
+    total_maintenance_cost: number;
+  };
+}
+
+export interface CashflowByMethodItem {
+  payment_method: 'CASH' | 'BANK_TRANSFER' | 'VNPAY';
+  gross_inflow: number;
+  refund_amount: number;
+  reversal_amount: number;
+  net_amount: number;
+  transaction_count: number;
+}
+
+export interface FinanceReportResponse {
+  branch_id?: string | null;
+  start_date?: string | null;
+  end_date?: string | null;
+  revenue: {
+    gross_rental_revenue: number;
+    total_discount_amount: number;
+    net_rental_revenue: number;
+    surcharge_revenue: number;
+    total_net_revenue: number;
+  };
+  unapplied_deposits: {
+    confirmed_agreements_count: number;
+    total_deposit_amount: number;
+  };
+  debts: {
+    unpaid_total: number;
+    paid_total: number;
+    traffic_fine_unpaid: number;
+    traffic_fine_paid: number;
+    other_debts_unpaid: number;
+    other_debts_paid: number;
+  };
+  cashflow: {
+    gross_inflow: number;
+    total_refunds: number;
+    total_reversals: number;
+    net_collected: number;
+    by_method: CashflowByMethodItem[];
+  };
+}
+
 // ----------------------------------------------------------------------------
 // SURCHARGE POLICIES & PENALTY CALCULATION
 // ----------------------------------------------------------------------------

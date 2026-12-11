@@ -1871,6 +1871,68 @@ paths:
                 items:
                   $ref: '#/components/schemas/RevenueByBranchResponse'
 
+  /reports/operations:
+    get:
+      tags: [Reports & Analytics]
+      summary: Full operations report (branch occupancy, model utilization ONLINE vs WALK_IN, transfers, external garage maintenance cost)
+      operationId: getOperationsReport
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: branchId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: startDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: endDate
+          in: query
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: Detailed operations analytics report (auto-scoped by branch_id for MANAGER)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationsReportResponse'
+
+  /reports/finance:
+    get:
+      tags: [Reports & Analytics]
+      summary: Full financial report (net rental revenue, surcharges, promotions, unapplied deposits, debts with TRAFFIC_FINE split, cashflow net of REVERSAL)
+      operationId: getFinanceReport
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: branchId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: startDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: endDate
+          in: query
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: Detailed financial analytics report (auto-scoped by branch_id for MANAGER)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceReportResponse'
+
 # ==============================================================================
 # COMPONENTS & DATA SCHEMAS
 # ==============================================================================
@@ -4014,3 +4076,151 @@ components:
         completed_at:
           type: string
           format: date-time
+
+    OperationsReportResponse:
+      type: object
+      properties:
+        branch_id:
+          type: string
+          format: uuid
+          nullable: true
+        start_date:
+          type: string
+          nullable: true
+        end_date:
+          type: string
+          nullable: true
+        branch_occupancy:
+          type: array
+          items:
+            type: object
+            properties:
+              branch_id:
+                type: string
+                format: uuid
+              branch_name:
+                type: string
+              actual_vehicles:
+                type: integer
+              rented_vehicles:
+                type: integer
+              max_capacity:
+                type: integer
+              occupancy_rate:
+                type: number
+        model_utilization:
+          type: array
+          items:
+            type: object
+            properties:
+              model_id:
+                type: string
+                format: uuid
+              model_name:
+                type: string
+              brand:
+                type: string
+              total_rentals:
+                type: integer
+              online_rentals:
+                type: integer
+              walk_in_rentals:
+                type: integer
+              total_rental_days:
+                type: integer
+        transfer_summary:
+          type: object
+          properties:
+            total_trips:
+              type: integer
+            completed_trips:
+              type: integer
+            total_vehicles_transferred:
+              type: integer
+        maintenance_summary:
+          type: object
+          properties:
+            completed_records_count:
+              type: integer
+            in_progress_records_count:
+              type: integer
+            total_maintenance_cost:
+              type: number
+
+    FinanceReportResponse:
+      type: object
+      properties:
+        branch_id:
+          type: string
+          format: uuid
+          nullable: true
+        start_date:
+          type: string
+          nullable: true
+        end_date:
+          type: string
+          nullable: true
+        revenue:
+          type: object
+          properties:
+            gross_rental_revenue:
+              type: number
+            total_discount_amount:
+              type: number
+            net_rental_revenue:
+              type: number
+            surcharge_revenue:
+              type: number
+            total_net_revenue:
+              type: number
+        unapplied_deposits:
+          type: object
+          properties:
+            confirmed_agreements_count:
+              type: integer
+            total_deposit_amount:
+              type: number
+        debts:
+          type: object
+          properties:
+            unpaid_total:
+              type: number
+            paid_total:
+              type: number
+            traffic_fine_unpaid:
+              type: number
+            traffic_fine_paid:
+              type: number
+            other_debts_unpaid:
+              type: number
+            other_debts_paid:
+              type: number
+        cashflow:
+          type: object
+          properties:
+            gross_inflow:
+              type: number
+            total_refunds:
+              type: number
+            total_reversals:
+              type: number
+            net_collected:
+              type: number
+            by_method:
+              type: array
+              items:
+                type: object
+                properties:
+                  payment_method:
+                    type: string
+                    enum: [CASH, BANK_TRANSFER, VNPAY]
+                  gross_inflow:
+                    type: number
+                  refund_amount:
+                    type: number
+                  reversal_amount:
+                    type: number
+                  net_amount:
+                    type: number
+                  transaction_count:
+                    type: integer

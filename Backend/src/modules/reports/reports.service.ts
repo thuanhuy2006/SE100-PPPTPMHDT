@@ -1,7 +1,42 @@
 import { Injectable } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
-import type { DashboardSummaryResponse, RevenueByBranchResponse } from '@shared/types';
-import { BranchScopedUser, getRestrictedBranchId } from '../../core/auth/branch-scope.helper';
+import type {
+  BranchOccupancyItem,
+  CashflowByMethodItem,
+  DashboardSummaryResponse,
+  FinanceReportResponse,
+  ModelUtilizationItem,
+  OperationsReportResponse,
+  RevenueByBranchResponse,
+} from '@shared/types';
+import {
+  BranchScopedUser,
+  getRestrictedBranchId,
+  resolveScopedBranchId,
+} from '../../core/auth/branch-scope.helper';
+
+const PAYMENT_METHODS: Array<'CASH' | 'BANK_TRANSFER' | 'VNPAY'> = [
+  'CASH',
+  'BANK_TRANSFER',
+  'VNPAY',
+];
+const INFLOW_TYPES = new Set(['DEPOSIT', 'RENTAL_PAYMENT', 'SURCHARGE', 'DEBT_PAYMENT']);
+const PARKED_VEHICLE_STATUSES = new Set(['AVAILABLE', 'RESERVED', 'MAINTENANCE', 'CLEANING']);
+
+function normalizeEndBound(endDate?: string): string | undefined {
+  if (!endDate) return undefined;
+  return endDate.includes('T') ? endDate : `${endDate}T23:59:59.999Z`;
+}
+
+function isWithinRange(iso?: string | null, startDate?: string, endDate?: string): boolean {
+  if (!iso) return !startDate && !endDate;
+  const ts = new Date(iso).getTime();
+  if (Number.isNaN(ts)) return false;
+  if (startDate && ts < new Date(startDate).getTime()) return false;
+  const endBound = normalizeEndBound(endDate);
+  if (endBound && ts > new Date(endBound).getTime()) return false;
+  return true;
+}
 
 /**
  * ============================================================================
@@ -118,5 +153,426 @@ export class ReportsService {
     }
 
     return [];
+  }
+
+  /**
+   * [BE3-08 / REPORT-03] Full Operations Report
+   * - Branch occupancy vs max_capacity
+   * - Model utilization split by ONLINE vs WALK_IN
+   * - Inter-branch transfer trips & total vehicles transferred
+   * - External garage maintenance total cost (COMPLETED maintenance_records within date range)
+   */
+  async getOperationsReport(
+    filters: { branchId?: string; startDate?: string; endDate?: string } = {},
+    user?: BranchScopedUser,
+  ): Promise<OperationsReportResponse> {
+    const effectiveBranchId = resolveScopedBranchId(user, filters.branchId);
+    const startDate = filters.startDate || undefined;
+    const endDate = filters.endDate || undefined;
+    const endBound = normalizeEndBound(endDate);
+
+    const client = this.supabaseService.getClient();
+    if (!client) {
+      return {
+        branch_id: effectiveBranchId ?? null,
+        start_date: startDate ?? null,
+        end_date: endDate ?? null,
+        branch_occupancy: [],
+        model_utilization: [],
+        transfer_summary: { total_trips: 0, completed_trips: 0, total_vehicles_transferred: 0 },
+        maintenance_summary: {
+          completed_records_count: 0,
+          in_progress_records_count: 0,
+          total_maintenance_cost: 0,
+        },
+      };
+    }
+
+    let branchReq = client.from('branches').select('branch_id, branch_name, max_capacity');
+    if (effectiveBranchId) branchReq = branchReq.eq('branch_id', effectiveBranchId);
+
+    let vehicleReq = client.from('vehicles').select('vehicle_id, current_branch_id, status');
+    if (effectiveBranchId) vehicleReq = vehicleReq.eq('current_branch_id', effectiveBranchId);
+
+    const modelReq = client.from('vehicle_models').select('model_id, model_name, brand');
+
+    let agReq = client
+      .from('rental_agreements')
+      .select(
+        'agreement_id, pickup_branch_id, rental_channel, status, created_at, items:rental_agreement_items(model_id, rental_days, status)',
+      )
+      .in('status', ['CONFIRMED', 'CHECKED_OUT', 'INCIDENT_PROCESSING', 'COMPLETED']);
+    if (effectiveBranchId) agReq = agReq.eq('pickup_branch_id', effectiveBranchId);
+    if (startDate) agReq = agReq.gte('created_at', startDate);
+    if (endBound) agReq = agReq.lte('created_at', endBound);
+
+    let transferReq = client
+      .from('transfer_orders')
+      .select(
+        'transfer_order_id, from_branch_id, to_branch_id, status, created_at, completed_at, items:transfer_order_items(vehicle_id, status)',
+      );
+    if (startDate) transferReq = transferReq.gte('created_at', startDate);
+    if (endBound) transferReq = transferReq.lte('created_at', endBound);
+
+    let maintenanceReq = client
+      .from('maintenance_records')
+      .select('record_id, branch_id, cost, status, started_at, completed_at');
+    if (effectiveBranchId) maintenanceReq = maintenanceReq.eq('branch_id', effectiveBranchId);
+
+    const [branchesRes, vehiclesRes, modelsRes, agRes, transfersRes, mntRes] = await Promise.all([
+      branchReq,
+      vehicleReq,
+      modelReq,
+      agReq,
+      transferReq,
+      maintenanceReq,
+    ]);
+
+    const branches: any[] = branchesRes.data || [];
+    const vehicles: any[] = vehiclesRes.data || [];
+    const models: any[] = modelsRes.data || [];
+    const agreements: any[] = agRes.data || [];
+    const transfers: any[] = (transfersRes.data || []).filter((t: any) =>
+      effectiveBranchId
+        ? t.from_branch_id === effectiveBranchId || t.to_branch_id === effectiveBranchId
+        : true,
+    );
+    const maintenanceRecords: any[] = mntRes.data || [];
+
+    // 1. Branch occupancy vs max_capacity
+    const branchOccupancy: BranchOccupancyItem[] = branches.map((b) => {
+      const branchVehicles = vehicles.filter((v) => v.current_branch_id === b.branch_id);
+      const actualVehicles = branchVehicles.filter((v) =>
+        PARKED_VEHICLE_STATUSES.has(v.status),
+      ).length;
+      const rentedVehicles = branchVehicles.filter((v) => v.status === 'RENTED').length;
+      const maxCap = Number(b.max_capacity || 0);
+      const occupancyRate =
+        maxCap > 0 ? Math.round((actualVehicles / maxCap) * 10000) / 100 : 0;
+
+      return {
+        branch_id: b.branch_id,
+        branch_name: b.branch_name,
+        actual_vehicles: actualVehicles,
+        rented_vehicles: rentedVehicles,
+        max_capacity: maxCap,
+        occupancy_rate: occupancyRate,
+      };
+    });
+
+    // 2. Model utilization split by ONLINE vs WALK_IN
+    const modelMeta = new Map<string, { model_name: string; brand: string }>();
+    for (const m of models) {
+      modelMeta.set(m.model_id, { model_name: m.model_name, brand: m.brand || '' });
+    }
+
+    const utilMap = new Map<string, ModelUtilizationItem>();
+    for (const ag of agreements) {
+      const isWalkIn = ag.rental_channel === 'WALK_IN';
+      for (const item of ag.items || []) {
+        if (item.status === 'CANCELLED' || !item.model_id) continue;
+        const meta = modelMeta.get(item.model_id) || { model_name: item.model_id, brand: '' };
+        const entry = utilMap.get(item.model_id) || {
+          model_id: item.model_id,
+          model_name: meta.model_name,
+          brand: meta.brand,
+          total_rentals: 0,
+          online_rentals: 0,
+          walk_in_rentals: 0,
+          total_rental_days: 0,
+        };
+        entry.total_rentals += 1;
+        if (isWalkIn) {
+          entry.walk_in_rentals += 1;
+        } else {
+          entry.online_rentals += 1;
+        }
+        entry.total_rental_days += Number(item.rental_days || 0);
+        utilMap.set(item.model_id, entry);
+      }
+    }
+    const modelUtilization = Array.from(utilMap.values()).sort(
+      (a, b) => b.total_rentals - a.total_rentals,
+    );
+
+    // 3. Inter-branch transfers summary
+    const nonCancelledTransfers = transfers.filter((t) => t.status !== 'CANCELLED');
+    const completedTransfers = transfers.filter((t) => t.status === 'COMPLETED');
+    const totalVehiclesTransferred = completedTransfers.reduce(
+      (sum, t) =>
+        sum + (t.items || []).filter((it: any) => it.status !== 'CANCELLED').length,
+      0,
+    );
+
+    // 4. External garage maintenance cost (COMPLETED records within date filter)
+    const completedMaintenance = maintenanceRecords.filter(
+      (r) =>
+        r.status === 'COMPLETED' &&
+        isWithinRange(r.completed_at || r.started_at, startDate, endDate),
+    );
+    const inProgressMaintenance = maintenanceRecords.filter((r) => r.status === 'IN_PROGRESS');
+    const totalMaintenanceCost = completedMaintenance.reduce(
+      (sum, r) => sum + (Number(r.cost) || 0),
+      0,
+    );
+
+    return {
+      branch_id: effectiveBranchId ?? null,
+      start_date: startDate ?? null,
+      end_date: endDate ?? null,
+      branch_occupancy: branchOccupancy,
+      model_utilization: modelUtilization,
+      transfer_summary: {
+        total_trips: nonCancelledTransfers.length,
+        completed_trips: completedTransfers.length,
+        total_vehicles_transferred: totalVehiclesTransferred,
+      },
+      maintenance_summary: {
+        completed_records_count: completedMaintenance.length,
+        in_progress_records_count: inProgressMaintenance.length,
+        total_maintenance_cost: Math.round(totalMaintenanceCost),
+      },
+    };
+  }
+
+  /**
+   * [BE3-08 / REPORT-04] Full Finance Report
+   * - Net rental revenue, surcharge revenue, total promotions applied
+   * - Unapplied deposits on CONFIRMED agreements
+   * - Receivable debts (UNPAID/PAID, separating TRAFFIC_FINE)
+   * - Cashflow reconciliation by payment method (CASH, BANK_TRANSFER, VNPAY) strictly net of REVERSAL
+   */
+  async getFinanceReport(
+    filters: { branchId?: string; startDate?: string; endDate?: string } = {},
+    user?: BranchScopedUser,
+  ): Promise<FinanceReportResponse> {
+    const effectiveBranchId = resolveScopedBranchId(user, filters.branchId);
+    const startDate = filters.startDate || undefined;
+    const endDate = filters.endDate || undefined;
+    const endBound = normalizeEndBound(endDate);
+
+    const emptyByMethod = (): CashflowByMethodItem[] =>
+      PAYMENT_METHODS.map((payment_method) => ({
+        payment_method,
+        gross_inflow: 0,
+        refund_amount: 0,
+        reversal_amount: 0,
+        net_amount: 0,
+        transaction_count: 0,
+      }));
+
+    const client = this.supabaseService.getClient();
+    if (!client) {
+      return {
+        branch_id: effectiveBranchId ?? null,
+        start_date: startDate ?? null,
+        end_date: endDate ?? null,
+        revenue: {
+          gross_rental_revenue: 0,
+          total_discount_amount: 0,
+          net_rental_revenue: 0,
+          surcharge_revenue: 0,
+          total_net_revenue: 0,
+        },
+        unapplied_deposits: { confirmed_agreements_count: 0, total_deposit_amount: 0 },
+        debts: {
+          unpaid_total: 0,
+          paid_total: 0,
+          traffic_fine_unpaid: 0,
+          traffic_fine_paid: 0,
+          other_debts_unpaid: 0,
+          other_debts_paid: 0,
+        },
+        cashflow: {
+          gross_inflow: 0,
+          total_refunds: 0,
+          total_reversals: 0,
+          net_collected: 0,
+          by_method: emptyByMethod(),
+        },
+      };
+    }
+
+    let agReq = client
+      .from('rental_agreements')
+      .select(
+        'agreement_id, pickup_branch_id, total_rental_amount, discount_amount, deposit_amount, status, created_at',
+      )
+      .in('status', ['CONFIRMED', 'CHECKED_OUT', 'INCIDENT_PROCESSING', 'COMPLETED']);
+    if (effectiveBranchId) agReq = agReq.eq('pickup_branch_id', effectiveBranchId);
+    if (startDate) agReq = agReq.gte('created_at', startDate);
+    if (endBound) agReq = agReq.lte('created_at', endBound);
+
+    let confirmedReq = client
+      .from('rental_agreements')
+      .select('agreement_id, pickup_branch_id, deposit_amount, status')
+      .eq('status', 'CONFIRMED');
+    if (effectiveBranchId) confirmedReq = confirmedReq.eq('pickup_branch_id', effectiveBranchId);
+
+    let debtReq = client
+      .from('receivable_debts')
+      .select(
+        'debt_id, debt_type, amount, status, created_at, agreement:rental_agreements(pickup_branch_id, return_branch_id)',
+      );
+    if (startDate) debtReq = debtReq.gte('created_at', startDate);
+    if (endBound) debtReq = debtReq.lte('created_at', endBound);
+
+    let txReq = client
+      .from('payment_transactions')
+      .select(
+        'transaction_id, branch_id, transaction_type, payment_method, amount, status, related_transaction_id, created_at',
+      )
+      .eq('status', 'SUCCESS');
+    if (effectiveBranchId) txReq = txReq.eq('branch_id', effectiveBranchId);
+    if (startDate) txReq = txReq.gte('created_at', startDate);
+    if (endBound) txReq = txReq.lte('created_at', endBound);
+
+    const [agRes, confirmedRes, debtsRes, txRes] = await Promise.all([
+      agReq,
+      confirmedReq,
+      debtReq,
+      txReq,
+    ]);
+
+    const agreements: any[] = agRes.data || [];
+    const confirmedAgreements: any[] = confirmedRes.data || [];
+    const debts: any[] = (debtsRes.data || []).filter((d: any) =>
+      effectiveBranchId
+        ? d.agreement?.pickup_branch_id === effectiveBranchId ||
+          d.agreement?.return_branch_id === effectiveBranchId
+        : true,
+    );
+    const transactions: any[] = txRes.data || [];
+
+    // 1. Rental & Discount Revenue
+    let grossRentalRevenue = 0;
+    let totalDiscountAmount = 0;
+    for (const ag of agreements) {
+      grossRentalRevenue += Number(ag.total_rental_amount) || 0;
+      totalDiscountAmount += Number(ag.discount_amount) || 0;
+    }
+    const netRentalRevenue = Math.max(0, grossRentalRevenue - totalDiscountAmount);
+
+    // 2. Cashflow reconciliation by payment method & surcharge revenue (net of REVERSAL)
+    const txById = new Map<string, any>();
+    for (const tx of transactions) {
+      if (tx.transaction_id) txById.set(tx.transaction_id, tx);
+    }
+
+    const methodMap = new Map<string, CashflowByMethodItem>();
+    for (const item of emptyByMethod()) {
+      methodMap.set(item.payment_method, item);
+    }
+
+    let surchargeRevenue = 0;
+    let totalGrossInflow = 0;
+    let totalRefunds = 0;
+    let totalReversals = 0;
+    let totalNetCollected = 0;
+
+    for (const tx of transactions) {
+      const amount = Number(tx.amount) || 0;
+      const methodKey = PAYMENT_METHODS.includes(tx.payment_method)
+        ? tx.payment_method
+        : 'CASH';
+      const bucket = methodMap.get(methodKey)!;
+      bucket.transaction_count += 1;
+
+      if (INFLOW_TYPES.has(tx.transaction_type)) {
+        bucket.gross_inflow += amount;
+        bucket.net_amount += amount;
+        totalGrossInflow += amount;
+        totalNetCollected += amount;
+        if (tx.transaction_type === 'SURCHARGE') {
+          surchargeRevenue += amount;
+        }
+      } else if (tx.transaction_type === 'REFUND') {
+        bucket.refund_amount += amount;
+        bucket.net_amount -= amount;
+        totalRefunds += amount;
+        totalNetCollected -= amount;
+      } else if (tx.transaction_type === 'REVERSAL') {
+        const original = tx.related_transaction_id
+          ? txById.get(tx.related_transaction_id)
+          : null;
+        bucket.reversal_amount += amount;
+        totalReversals += amount;
+
+        if (original?.transaction_type === 'REFUND') {
+          bucket.net_amount += amount;
+          totalNetCollected += amount;
+        } else {
+          bucket.net_amount -= amount;
+          totalNetCollected -= amount;
+          if (original?.transaction_type === 'SURCHARGE') {
+            surchargeRevenue -= amount;
+          }
+        }
+      }
+    }
+
+    surchargeRevenue = Math.max(0, Math.round(surchargeRevenue));
+
+    // 3. Unapplied Deposits (CONFIRMED agreements not yet checked out/completed)
+    const totalUnappliedDeposits = confirmedAgreements.reduce(
+      (sum, ag) => sum + (Number(ag.deposit_amount) || 0),
+      0,
+    );
+
+    // 4. Receivable Debts (UNPAID/OVERDUE vs PAID, separated TRAFFIC_FINE)
+    let unpaidTotal = 0;
+    let paidTotal = 0;
+    let trafficFineUnpaid = 0;
+    let trafficFinePaid = 0;
+
+    for (const d of debts) {
+      const amt = Number(d.amount) || 0;
+      const isTrafficFine = d.debt_type === 'TRAFFIC_FINE';
+      if (d.status === 'UNPAID' || d.status === 'OVERDUE') {
+        unpaidTotal += amt;
+        if (isTrafficFine) trafficFineUnpaid += amt;
+      } else if (d.status === 'PAID') {
+        paidTotal += amt;
+        if (isTrafficFine) trafficFinePaid += amt;
+      }
+    }
+
+    return {
+      branch_id: effectiveBranchId ?? null,
+      start_date: startDate ?? null,
+      end_date: endDate ?? null,
+      revenue: {
+        gross_rental_revenue: Math.round(grossRentalRevenue),
+        total_discount_amount: Math.round(totalDiscountAmount),
+        net_rental_revenue: Math.round(netRentalRevenue),
+        surcharge_revenue: surchargeRevenue,
+        total_net_revenue: Math.round(netRentalRevenue + surchargeRevenue),
+      },
+      unapplied_deposits: {
+        confirmed_agreements_count: confirmedAgreements.length,
+        total_deposit_amount: Math.round(totalUnappliedDeposits),
+      },
+      debts: {
+        unpaid_total: Math.round(unpaidTotal),
+        paid_total: Math.round(paidTotal),
+        traffic_fine_unpaid: Math.round(trafficFineUnpaid),
+        traffic_fine_paid: Math.round(trafficFinePaid),
+        other_debts_unpaid: Math.round(unpaidTotal - trafficFineUnpaid),
+        other_debts_paid: Math.round(paidTotal - trafficFinePaid),
+      },
+      cashflow: {
+        gross_inflow: Math.round(totalGrossInflow),
+        total_refunds: Math.round(totalRefunds),
+        total_reversals: Math.round(totalReversals),
+        net_collected: Math.round(totalNetCollected),
+        by_method: Array.from(methodMap.values()).map((m) => ({
+          ...m,
+          gross_inflow: Math.round(m.gross_inflow),
+          refund_amount: Math.round(m.refund_amount),
+          reversal_amount: Math.round(m.reversal_amount),
+          net_amount: Math.round(m.net_amount),
+        })),
+      },
+    };
   }
 }
