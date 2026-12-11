@@ -914,3 +914,62 @@ export interface QueryVehicleGpsDto {
   branchId?: string;
   gpsStatus?: GpsStatus;
 }
+
+// ----------------------------------------------------------------------------
+// MAINTENANCE RECORDS (BE3-05 - EXTERNAL GARAGE)
+// ----------------------------------------------------------------------------
+export type MaintenanceStatus = 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED';
+
+export interface MaintenanceRecord {
+  record_id: string;
+  vehicle_id: string;
+  branch_id: string;
+  garage_name: string;
+  work_summary: string;
+  cost: number;
+  odo_at_maintenance: number;
+  next_maintenance_odo?: number | null;
+  status: MaintenanceStatus;
+  created_by?: string | null;
+  started_at: string;
+  completed_at?: string | null;
+  created_at: string;
+  updated_at?: string;
+  vehicle?: Vehicle;
+  branch?: Branch;
+}
+
+export interface CreateMaintenanceDto {
+  vehicle_id: string;
+  branch_id?: string;
+  garage_name: string;
+  work_summary: string;
+  cost?: number;
+  odo_at_maintenance?: number;
+  next_maintenance_odo?: number;
+  started_at?: string;
+}
+
+export interface UpdateMaintenanceDto {
+  garage_name?: string;
+  work_summary?: string;
+  cost?: number;
+  odo_at_maintenance?: number;
+  next_maintenance_odo?: number;
+}
+
+export interface CompleteMaintenanceDto {
+  cost?: number;
+  work_summary?: string;
+  odo_at_maintenance?: number;
+  next_maintenance_odo?: number;
+  completed_at?: string;
+}
+
+export interface QueryMaintenanceDto {
+  vehicleId?: string;
+  branchId?: string;
+  status?: MaintenanceStatus;
+  startDate?: string;
+  endDate?: string;
+}

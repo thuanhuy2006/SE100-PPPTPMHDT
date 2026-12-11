@@ -45,6 +45,8 @@ tags:
     description: Inter-branch convoy transfers, destination max_capacity enforcement, departure/arrival ODO.
   - name: Incidents
     description: Incident reports during rental trips and settlement workflows (continue, swap, terminate, lost).
+  - name: Maintenance Records
+    description: External garage maintenance and repair records with vehicle availability lock and ODO tracking.
   - name: Reports & Analytics
     description: Business intelligence, executive KPI summaries, and branch revenue breakdowns.
 
@@ -1798,6 +1800,156 @@ paths:
               schema:
                 $ref: '#/components/schemas/IncidentReport'
 
+  # ============================================================================
+  # MAINTENANCE RECORDS (EXTERNAL GARAGE)
+  # ============================================================================
+  /maintenance-records:
+    get:
+      tags: [Maintenance Records]
+      summary: List external garage maintenance records
+      operationId: getMaintenanceRecords
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: vehicleId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: branchId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [IN_PROGRESS, COMPLETED, CANCELLED]
+        - name: startDate
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: endDate
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+      responses:
+        '200':
+          description: List of maintenance records
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MaintenanceRecord'
+    post:
+      tags: [Maintenance Records]
+      summary: Create external garage maintenance record and lock vehicle to MAINTENANCE
+      operationId: createMaintenanceRecord
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateMaintenanceDto'
+      responses:
+        '201':
+          description: Maintenance record created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaintenanceRecord'
+        '409':
+          description: Vehicle is not eligible for maintenance or already has an active maintenance record
+
+  /maintenance-records/{id}:
+    get:
+      tags: [Maintenance Records]
+      summary: Get maintenance record detail
+      operationId: getMaintenanceRecordById
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          description: Maintenance record detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaintenanceRecord'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+    put:
+      tags: [Maintenance Records]
+      summary: Update IN_PROGRESS maintenance record (garage, summary, estimated cost)
+      operationId: updateMaintenanceRecord
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateMaintenanceDto'
+      responses:
+        '200':
+          description: Maintenance record updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaintenanceRecord'
+    delete:
+      tags: [Maintenance Records]
+      summary: Cancel mistaken IN_PROGRESS maintenance record and restore vehicle to AVAILABLE (Admin / Manager)
+      operationId: cancelMaintenanceRecord
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          description: Maintenance record cancelled and vehicle restored to AVAILABLE
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaintenanceRecord'
+
+  /maintenance-records/{id}/complete:
+    put:
+      tags: [Maintenance Records]
+      summary: Complete maintenance record, record actual cost, update last_maintenance_odo and set vehicle AVAILABLE
+      operationId: completeMaintenanceRecord
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CompleteMaintenanceDto'
+      responses:
+        '200':
+          description: Maintenance record completed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaintenanceRecord'
+
 components:
   securitySchemes:
     bearerAuth:
@@ -3444,3 +3596,110 @@ components:
         resolution_note:
           type: string
       required: [resolution_type]
+
+    MaintenanceRecord:
+      type: object
+      properties:
+        record_id:
+          type: string
+          format: uuid
+        vehicle_id:
+          type: string
+          format: uuid
+        branch_id:
+          type: string
+          format: uuid
+        garage_name:
+          type: string
+        work_summary:
+          type: string
+        cost:
+          type: number
+        odo_at_maintenance:
+          type: integer
+        next_maintenance_odo:
+          type: integer
+          nullable: true
+        status:
+          type: string
+          enum: [IN_PROGRESS, COMPLETED, CANCELLED]
+        created_by:
+          type: string
+          format: uuid
+          nullable: true
+        started_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required: [record_id, vehicle_id, branch_id, garage_name, work_summary, cost, odo_at_maintenance, status, started_at, created_at]
+
+    CreateMaintenanceDto:
+      type: object
+      properties:
+        vehicle_id:
+          type: string
+          format: uuid
+        branch_id:
+          type: string
+          format: uuid
+        garage_name:
+          type: string
+        work_summary:
+          type: string
+        cost:
+          type: number
+          minimum: 0
+        odo_at_maintenance:
+          type: integer
+          minimum: 0
+        next_maintenance_odo:
+          type: integer
+          minimum: 0
+        started_at:
+          type: string
+          format: date-time
+      required: [vehicle_id, garage_name, work_summary]
+
+    UpdateMaintenanceDto:
+      type: object
+      properties:
+        garage_name:
+          type: string
+        work_summary:
+          type: string
+        cost:
+          type: number
+          minimum: 0
+        odo_at_maintenance:
+          type: integer
+          minimum: 0
+        next_maintenance_odo:
+          type: integer
+          minimum: 0
+
+    CompleteMaintenanceDto:
+      type: object
+      properties:
+        cost:
+          type: number
+          minimum: 0
+        work_summary:
+          type: string
+        odo_at_maintenance:
+          type: integer
+          minimum: 0
+        next_maintenance_odo:
+          type: integer
+          minimum: 0
+        completed_at:
+          type: string
+          format: date-time
