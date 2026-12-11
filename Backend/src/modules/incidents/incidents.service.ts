@@ -1,0 +1,500 @@
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { IncidentReport } from '@shared/types';
+import { SupabaseService } from '../../core/supabase/supabase.service';
+import { RentalAgreementsService } from '../rental-agreements/rental-agreements.service';
+import { DebtsService } from '../debts/debts.service';
+import { CreateIncidentDto } from './dto/create-incident.dto';
+import { UpdateIncidentDto } from './dto/update-incident.dto';
+import { ResolveIncidentDto } from './dto/resolve-incident.dto';
+import { QueryIncidentDto } from './dto/query-incident.dto';
+
+const HOUR_MS = 3_600_000;
+
+@Injectable()
+export class IncidentsService {
+  constructor(
+    private readonly supabaseService: SupabaseService,
+    private readonly rentalAgreementsService: RentalAgreementsService,
+    private readonly debtsService: DebtsService,
+  ) {}
+
+  async findAll(query: QueryIncidentDto = {}): Promise<IncidentReport[]> {
+    const client = this.supabaseService.getClient();
+    let req = client
+      .from('incident_reports')
+      .select(
+        '*, agreement:rental_agreements(*), vehicle:vehicles(*, model:vehicle_models(*), branch:branches(*))',
+      );
+
+    if (query.agreementId) {
+      req = req.eq('agreement_id', query.agreementId);
+    }
+    if (query.status) {
+      req = req.eq('status', query.status);
+    }
+
+    const { data, error } = await req.order('created_at', { ascending: false });
+    if (error) {
+      throw new BadRequestException(`Failed to fetch incident reports: ${error.message}`);
+    }
+
+    let rows = (data || []) as IncidentReport[];
+    if (query.branchId) {
+      rows = rows.filter(
+        (inc) =>
+          inc.agreement?.pickup_branch_id === query.branchId ||
+          inc.agreement?.return_branch_id === query.branchId ||
+          inc.vehicle?.current_branch_id === query.branchId,
+      );
+    }
+
+    return rows;
+  }
+
+  async findOne(incidentId: string): Promise<IncidentReport> {
+    const client = this.supabaseService.getClient();
+    const { data, error } = await client
+      .from('incident_reports')
+      .select(
+        '*, agreement:rental_agreements(*, items:rental_agreement_items(*)), vehicle:vehicles(*, model:vehicle_models(*), branch:branches(*))',
+      )
+      .eq('incident_id', incidentId)
+      .single();
+
+    if (error || !data) {
+      throw new NotFoundException(`Incident report '${incidentId}' not found`);
+    }
+
+    return data as IncidentReport;
+  }
+
+  async create(dto: CreateIncidentDto, user?: { profile?: { id?: string } }): Promise<IncidentReport> {
+    const client = this.supabaseService.getClient();
+
+    const { data: agreement, error: agError } = await client
+      .from('rental_agreements')
+      .select('*, items:rental_agreement_items(*)')
+      .eq('agreement_id', dto.agreement_id)
+      .single();
+
+    if (agError || !agreement) {
+      throw new NotFoundException(`Rental agreement '${dto.agreement_id}' not found`);
+    }
+
+    if (!['CHECKED_OUT', 'INCIDENT_PROCESSING'].includes(agreement.status)) {
+      throw new BadRequestException(
+        `Cannot report incident for agreement in status '${agreement.status}'. Agreement must be CHECKED_OUT or INCIDENT_PROCESSING.`,
+      );
+    }
+
+    const items: any[] = agreement.items || [];
+    let resolvedItemId: string | null = dto.item_id || null;
+    let resolvedVehicleId: string | null = dto.vehicle_id || null;
+
+    if (resolvedItemId) {
+      const matchedItem = items.find((it) => it.item_id === resolvedItemId);
+      if (!matchedItem) {
+        throw new BadRequestException(
+          `Agreement item '${resolvedItemId}' does not belong to agreement '${dto.agreement_id}'`,
+        );
+      }
+      resolvedVehicleId = resolvedVehicleId || matchedItem.vehicle_id || null;
+    } else if (resolvedVehicleId) {
+      const matchedItem = items.find((it) => it.vehicle_id === resolvedVehicleId);
+      if (matchedItem) {
+        resolvedItemId = matchedItem.item_id;
+      }
+    } else if (items.length === 1) {
+      resolvedItemId = items[0].item_id;
+      resolvedVehicleId = items[0].vehicle_id || null;
+    }
+
+    const { data: created, error: insertError } = await client
+      .from('incident_reports')
+      .insert({
+        agreement_id: dto.agreement_id,
+        item_id: resolvedItemId,
+        vehicle_id: resolvedVehicleId,
+        reported_by: dto.reported_by || user?.profile?.id || null,
+        occurred_at: dto.occurred_at || new Date().toISOString(),
+        location: dto.location || null,
+        description: dto.description,
+        photos: dto.photos || [],
+        severity: dto.severity || 'MEDIUM',
+        fault_party: dto.fault_party,
+        garage_quote_amount: dto.garage_quote_amount ?? 0,
+        status: 'OPEN',
+      })
+      .select('*')
+      .single();
+
+    if (insertError || !created) {
+      throw new BadRequestException(insertError?.message || 'Failed to create incident report');
+    }
+
+    if (agreement.status === 'CHECKED_OUT') {
+      await client
+        .from('rental_agreements')
+        .update({ status: 'INCIDENT_PROCESSING' })
+        .eq('agreement_id', dto.agreement_id);
+    }
+
+    return created as IncidentReport;
+  }
+
+  async update(incidentId: string, dto: UpdateIncidentDto): Promise<IncidentReport> {
+    const existing = await this.findOne(incidentId);
+
+    if (['RESOLVED', 'CANCELLED'].includes(existing.status)) {
+      throw new BadRequestException(`Cannot update incident in status '${existing.status}'`);
+    }
+
+    const payload: Record<string, any> = {};
+    if (dto.location !== undefined) payload.location = dto.location;
+    if (dto.description !== undefined) payload.description = dto.description;
+    if (dto.photos !== undefined) payload.photos = dto.photos;
+    if (dto.severity !== undefined) payload.severity = dto.severity;
+    if (dto.fault_party !== undefined) payload.fault_party = dto.fault_party;
+    if (dto.garage_quote_amount !== undefined) payload.garage_quote_amount = dto.garage_quote_amount;
+    if (dto.status !== undefined) payload.status = dto.status;
+
+    const { data, error } = await this.supabaseService
+      .getClient()
+      .from('incident_reports')
+      .update(payload)
+      .eq('incident_id', incidentId)
+      .select('*')
+      .single();
+
+    if (error || !data) {
+      throw new BadRequestException(error?.message || 'Failed to update incident report');
+    }
+
+    return data as IncidentReport;
+  }
+
+  async resolve(
+    incidentId: string,
+    dto: ResolveIncidentDto,
+    user?: { profile?: { id?: string } },
+  ): Promise<IncidentReport> {
+    const existing = await this.findOne(incidentId);
+    if (['RESOLVED', 'CANCELLED'].includes(existing.status)) {
+      throw new BadRequestException(`Incident '${incidentId}' is already '${existing.status}'`);
+    }
+
+    const client = this.supabaseService.getClient();
+    const { data: agreement } = await client
+      .from('rental_agreements')
+      .select('*, items:rental_agreement_items(*)')
+      .eq('agreement_id', existing.agreement_id)
+      .single();
+
+    if (!agreement) {
+      throw new NotFoundException(`Rental agreement '${existing.agreement_id}' not found`);
+    }
+
+    const faultParty = dto.fault_party ?? existing.fault_party;
+    const resolvedAt = new Date();
+    const resolvedAtIso = resolvedAt.toISOString();
+    const items: any[] = agreement.items || [];
+    const matchedItem = existing.item_id
+      ? items.find((it) => it.item_id === existing.item_id)
+      : items[0];
+
+    const targetVehicleIds = existing.vehicle_id
+      ? [existing.vehicle_id]
+      : items.map((it) => it.vehicle_id).filter(Boolean);
+
+    let compensationAmount = Number(dto.compensation_amount ?? 0);
+    let refundAmount = Number(dto.refund_amount ?? 0);
+
+    if (dto.resolution_type === 'CONTINUE') {
+      refundAmount = 0;
+      if (compensationAmount > 0) {
+        await this.debtsService.create({
+          customer_id: agreement.customer_id,
+          agreement_id: agreement.agreement_id,
+          item_id: existing.item_id || undefined,
+          debt_type: 'DAMAGE_COMPENSATION',
+          amount: compensationAmount,
+          description: dto.resolution_note || `Incident compensation (${incidentId})`,
+        });
+      }
+      await this.revertAgreementToCheckedOutIfNoOtherOpenIncidents(
+        agreement.agreement_id,
+        incidentId,
+      );
+    } else if (dto.resolution_type === 'SWAP_VEHICLE') {
+      const targetItemId = existing.item_id || matchedItem?.item_id;
+      if (!dto.new_vehicle_id || !targetItemId) {
+        throw new BadRequestException(
+          'new_vehicle_id and an agreement item are required for SWAP_VEHICLE resolution',
+        );
+      }
+
+      await this.rentalAgreementsService.swapVehicle(agreement.agreement_id, {
+        item_id: targetItemId,
+        new_vehicle_id: dto.new_vehicle_id,
+        reason: dto.resolution_note || existing.description,
+        mark_old_vehicle_maintenance: dto.mark_old_vehicle_maintenance ?? true,
+      });
+
+      refundAmount = 0;
+      if (compensationAmount > 0) {
+        await this.debtsService.create({
+          customer_id: agreement.customer_id,
+          agreement_id: agreement.agreement_id,
+          item_id: targetItemId,
+          debt_type: 'DAMAGE_COMPENSATION',
+          amount: compensationAmount,
+          description: dto.resolution_note || `Incident compensation on swap (${incidentId})`,
+        });
+      }
+    } else if (dto.resolution_type === 'TERMINATE_TRIP') {
+      const activeItems = items.filter((it) => it.status !== 'CANCELLED');
+
+      if (faultParty === 'VEHICLE_TECHNICAL') {
+        compensationAmount = 0;
+        const startIso = matchedItem?.actual_pickup_at || agreement.expected_pickup_at;
+        const elapsedHours = Math.max(0, (resolvedAt.getTime() - new Date(startIso).getTime()) / HOUR_MS);
+        const plannedDays = Math.max(
+          1,
+          ...activeItems.map((it) => Number(it.rental_days || 1)),
+        );
+        const usedDays =
+          elapsedHours < 2
+            ? 0
+            : Math.min(plannedDays, Math.max(1, Math.ceil(elapsedHours / 24)));
+        const dailySum = activeItems.reduce((sum, it) => sum + Number(it.daily_price || 0), 0);
+        const usedAmount = Math.round(usedDays * dailySum);
+
+        const paidAmount = await this.computeAgreementPaidAmount(
+          agreement.agreement_id,
+          Number(agreement.total_rental_amount || 0),
+          Number(agreement.remaining_amount || 0),
+        );
+
+        refundAmount =
+          dto.refund_amount !== undefined
+            ? Number(dto.refund_amount)
+            : Math.max(0, Math.round(paidAmount - usedAmount));
+
+        if (refundAmount > 0) {
+          await client.from('payment_transactions').insert({
+            agreement_id: agreement.agreement_id,
+            branch_id: agreement.pickup_branch_id,
+            transaction_type: 'REFUND',
+            payment_method: 'BANK_TRANSFER',
+            amount: refundAmount,
+            status: 'SUCCESS',
+          });
+        }
+
+        await client
+          .from('rental_agreements')
+          .update({
+            status: 'COMPLETED',
+            total_rental_amount: usedAmount,
+            remaining_amount: 0,
+            payment_status: 'FULLY_PAID',
+          })
+          .eq('agreement_id', agreement.agreement_id);
+
+        await this.markAgreementItemsCheckedIn(agreement.agreement_id, resolvedAtIso);
+
+        // Update vehicles AFTER agreement -> COMPLETED so it overrides trg_auto_update_vehicle_location (CLEANING)
+        if (targetVehicleIds.length > 0) {
+          await client
+            .from('vehicles')
+            .update({ status: 'MAINTENANCE' })
+            .in('vehicle_id', targetVehicleIds);
+        }
+      } else {
+        compensationAmount = Number(dto.compensation_amount ?? existing.garage_quote_amount ?? 0);
+        refundAmount = Number(dto.refund_amount ?? 0);
+
+        if (refundAmount > 0) {
+          await client.from('payment_transactions').insert({
+            agreement_id: agreement.agreement_id,
+            branch_id: agreement.pickup_branch_id,
+            transaction_type: 'REFUND',
+            payment_method: 'BANK_TRANSFER',
+            amount: refundAmount,
+            status: 'SUCCESS',
+          });
+        }
+
+        if (compensationAmount > 0) {
+          await this.debtsService.create({
+            customer_id: agreement.customer_id,
+            agreement_id: agreement.agreement_id,
+            item_id: existing.item_id || undefined,
+            debt_type: 'DAMAGE_COMPENSATION',
+            amount: compensationAmount,
+            description:
+              dto.resolution_note || `Early trip termination incident compensation (${incidentId})`,
+          });
+        }
+
+        await client
+          .from('rental_agreements')
+          .update({ status: 'COMPLETED' })
+          .eq('agreement_id', agreement.agreement_id);
+
+        await this.markAgreementItemsCheckedIn(agreement.agreement_id, resolvedAtIso);
+
+        const markMaintenance = dto.mark_old_vehicle_maintenance ?? faultParty === 'CUSTOMER';
+        if (markMaintenance && targetVehicleIds.length > 0) {
+          await client
+            .from('vehicles')
+            .update({ status: 'MAINTENANCE' })
+            .in('vehicle_id', targetVehicleIds);
+        }
+      }
+    } else if (dto.resolution_type === 'VEHICLE_LOST') {
+      compensationAmount = Number(dto.compensation_amount ?? existing.garage_quote_amount ?? 0);
+      if (compensationAmount <= 0) {
+        throw new BadRequestException(
+          'compensation_amount (> 0) is required when resolving VEHICLE_LOST',
+        );
+      }
+      refundAmount = 0;
+
+      // Update agreement -> COMPLETED first, then set vehicles -> LOST to override trigger CLEANING
+      await client
+        .from('rental_agreements')
+        .update({ status: 'COMPLETED' })
+        .eq('agreement_id', agreement.agreement_id);
+
+      await this.markAgreementItemsCheckedIn(agreement.agreement_id, resolvedAtIso);
+
+      if (targetVehicleIds.length > 0) {
+        await client
+          .from('vehicles')
+          .update({ status: 'LOST' })
+          .in('vehicle_id', targetVehicleIds);
+      }
+
+      await client
+        .from('customers')
+        .update({ is_restricted: true })
+        .eq('customer_id', agreement.customer_id);
+
+      await this.debtsService.create({
+        customer_id: agreement.customer_id,
+        agreement_id: agreement.agreement_id,
+        item_id: existing.item_id || undefined,
+        debt_type: 'DAMAGE_COMPENSATION',
+        amount: compensationAmount,
+        description: dto.resolution_note || `Vehicle lost compensation (${incidentId})`,
+      });
+    }
+
+    const { data: updated, error: updateErr } = await client
+      .from('incident_reports')
+      .update({
+        resolution_type: dto.resolution_type,
+        fault_party: faultParty,
+        compensation_amount: compensationAmount,
+        refund_amount: refundAmount,
+        resolution_note: dto.resolution_note || null,
+        status: 'RESOLVED',
+        resolved_at: resolvedAtIso,
+        resolved_by: user?.profile?.id || null,
+      })
+      .eq('incident_id', incidentId)
+      .select('*')
+      .single();
+
+    if (updateErr || !updated) {
+      throw new BadRequestException(updateErr?.message || 'Failed to resolve incident report');
+    }
+
+    return updated as IncidentReport;
+  }
+
+  async remove(incidentId: string): Promise<{ success: boolean; message: string }> {
+    const existing = await this.findOne(incidentId);
+    if (existing.status === 'RESOLVED') {
+      throw new BadRequestException('Cannot delete a resolved incident report');
+    }
+
+    const client = this.supabaseService.getClient();
+    const { error } = await client
+      .from('incident_reports')
+      .delete()
+      .eq('incident_id', incidentId);
+
+    if (error) {
+      throw new BadRequestException(`Failed to delete incident report: ${error.message}`);
+    }
+
+    await this.revertAgreementToCheckedOutIfNoOtherOpenIncidents(
+      existing.agreement_id,
+      incidentId,
+    );
+
+    return {
+      success: true,
+      message: `Incident report '${incidentId}' deleted`,
+    };
+  }
+
+  private async computeAgreementPaidAmount(
+    agreementId: string,
+    totalRentalAmount: number,
+    remainingAmount: number,
+  ): Promise<number> {
+    const { data: txs } = await this.supabaseService
+      .getClient()
+      .from('payment_transactions')
+      .select('transaction_type, amount, status')
+      .eq('agreement_id', agreementId)
+      .eq('status', 'SUCCESS')
+      .in('transaction_type', ['DEPOSIT', 'RENTAL_PAYMENT']);
+
+    if (txs && txs.length > 0) {
+      return txs.reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+    }
+
+    return Math.max(0, totalRentalAmount - remainingAmount);
+  }
+
+  private async markAgreementItemsCheckedIn(agreementId: string, actualReturnIso: string) {
+    await this.supabaseService
+      .getClient()
+      .from('rental_agreement_items')
+      .update({
+        status: 'CHECKED_IN',
+        actual_return_at: actualReturnIso,
+      })
+      .eq('agreement_id', agreementId)
+      .neq('status', 'CANCELLED');
+  }
+
+  private async revertAgreementToCheckedOutIfNoOtherOpenIncidents(
+    agreementId: string,
+    excludingIncidentId: string,
+  ): Promise<void> {
+    const client = this.supabaseService.getClient();
+    const { data: openIncidents } = await client
+      .from('incident_reports')
+      .select('incident_id')
+      .eq('agreement_id', agreementId)
+      .in('status', ['OPEN', 'IN_PROGRESS'])
+      .neq('incident_id', excludingIncidentId);
+
+    if (!openIncidents || openIncidents.length === 0) {
+      await client
+        .from('rental_agreements')
+        .update({ status: 'CHECKED_OUT' })
+        .eq('agreement_id', agreementId)
+        .eq('status', 'INCIDENT_PROCESSING');
+    }
+  }
+}
