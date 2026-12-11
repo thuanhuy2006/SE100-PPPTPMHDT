@@ -7,6 +7,7 @@ import { VehiclesService } from '../vehicles/vehicles.service';
 import { DebtsService } from '../debts/debts.service';
 import { SurchargePoliciesService } from '../surcharge-policies/surcharge-policies.service';
 import { SurchargeCalculationResult } from '@shared/types';
+import { assertBranchAccess, BranchScopedUser } from '../../core/auth/branch-scope.helper';
 
 /**
  * ============================================================================
@@ -35,7 +36,11 @@ export class OperationsService {
    *
    * Input: `dto: CheckoutAgreementDto`, `staffId: string`
    */
-  async checkoutAgreement(dto: CheckoutAgreementDto, staffId: string): Promise<any> {
+  async checkoutAgreement(
+    dto: CheckoutAgreementDto,
+    staffId: string,
+    callerUser?: BranchScopedUser,
+  ): Promise<any> {
     // 1. Query agreement and verify status
     const { data: agreement, error: agError } = await this.supabaseService
       .getClient()
@@ -47,6 +52,13 @@ export class OperationsService {
     if (agError || !agreement) {
       throw new NotFoundException(`Rental agreement with ID ${dto.agreement_id} not found`);
     }
+
+    // Branch isolation: STAFF/MANAGER can only check out agreements assigned to their pickup branch
+    assertBranchAccess(
+      callerUser,
+      [agreement.pickup_branch_id],
+      'Bạn không có quyền bàn giao (Check-out) hợp đồng của chi nhánh khác',
+    );
 
     if (agreement.status !== 'CONFIRMED') {
       throw new BadRequestException('Agreement must be in CONFIRMED status to checkout');
@@ -449,6 +461,11 @@ export class OperationsService {
     if (user?.role === 'CUSTOMER' && ag.customer_id !== user.profile?.id) {
       throw new ForbiddenException('Bạn chỉ được xem biên bản giao nhận của hợp đồng của mình');
     }
+    assertBranchAccess(
+      user as BranchScopedUser,
+      [ag.pickup_branch_id, ag.return_branch_id],
+      'Bạn không có quyền xem biên bản giao nhận của chi nhánh khác',
+    );
 
     const items: any[] = ag.items || [];
     const staffIds = [

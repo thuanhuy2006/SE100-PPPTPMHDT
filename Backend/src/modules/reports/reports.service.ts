@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import type { DashboardSummaryResponse, RevenueByBranchResponse } from '@shared/types';
+import { BranchScopedUser, getRestrictedBranchId } from '../../core/auth/branch-scope.helper';
 
 /**
  * ============================================================================
@@ -16,20 +17,27 @@ export class ReportsService {
   /**
    * [REPORT-01] Get high-level KPI dashboard metrics directly from Supabase
    */
-  async getDashboardSummary(): Promise<DashboardSummaryResponse> {
+  async getDashboardSummary(user?: BranchScopedUser): Promise<DashboardSummaryResponse> {
+    const scopedBranchId = getRestrictedBranchId(user);
     try {
       const client = this.supabaseService.getClient();
       if (client) {
         // 1. Query live vehicles count and statuses
-        const { data: vehicles, error: vError } = await client
-          .from('vehicles')
-          .select('status');
+        let vehicleQuery = client.from('vehicles').select('status');
+        if (scopedBranchId) {
+          vehicleQuery = vehicleQuery.eq('current_branch_id', scopedBranchId);
+        }
+        const { data: vehicles, error: vError } = await vehicleQuery;
 
         // 2. Query active agreements count
-        const { count: activeAgreementsCount, error: agError } = await client
+        let agQuery = client
           .from('rental_agreements')
           .select('*', { count: 'exact', head: true })
           .in('status', ['CONFIRMED', 'CHECKED_OUT']);
+        if (scopedBranchId) {
+          agQuery = agQuery.eq('pickup_branch_id', scopedBranchId);
+        }
+        const { count: activeAgreementsCount, error: agError } = await agQuery;
 
         const total = !vError && vehicles ? vehicles.length : 0;
         const rented =
@@ -66,13 +74,17 @@ export class ReportsService {
   async getRevenueByBranch(
     startDate?: string,
     endDate?: string,
+    user?: BranchScopedUser,
   ): Promise<RevenueByBranchResponse[]> {
+    const scopedBranchId = getRestrictedBranchId(user);
     try {
       const client = this.supabaseService.getClient();
       if (client) {
-        const { data: branches, error: bError } = await client
-          .from('branches')
-          .select('branch_id, branch_name');
+        let branchQuery = client.from('branches').select('branch_id, branch_name');
+        if (scopedBranchId) {
+          branchQuery = branchQuery.eq('branch_id', scopedBranchId);
+        }
+        const { data: branches, error: bError } = await branchQuery;
 
         if (!bError && branches && branches.length > 0) {
           let query = client
@@ -80,6 +92,7 @@ export class ReportsService {
             .select('pickup_branch_id, total_rental_amount, status, created_at')
             .in('status', ['CONFIRMED', 'CHECKED_OUT', 'COMPLETED']);
 
+          if (scopedBranchId) query = query.eq('pickup_branch_id', scopedBranchId);
           if (startDate) query = query.gte('created_at', startDate);
           if (endDate) query = query.lte('created_at', endDate);
 

@@ -1,14 +1,25 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  ConflictException,
+} from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { CreateVehicleDto } from './dto/create-vehicle.dto';
 import { UpdateVehicleDto } from './dto/update-vehicle.dto';
 import { QueryVehicleDto } from './dto/query-vehicle.dto';
+import {
+  assertBranchAccess,
+  BranchScopedUser,
+  resolveScopedBranchId,
+} from '../../core/auth/branch-scope.helper';
 
 @Injectable()
 export class VehiclesService {
   constructor(private supabaseService: SupabaseService) {}
 
-  async findAll(query?: QueryVehicleDto): Promise<any[]> {
+  async findAll(query?: QueryVehicleDto, callerUser?: BranchScopedUser): Promise<any[]> {
+    const scopedBranchId = resolveScopedBranchId(callerUser, query?.branchId);
     const client = this.supabaseService.getClient();
     if (!client) {
       return [];
@@ -19,7 +30,7 @@ export class VehiclesService {
         .from('vehicles')
         .select('*, model:vehicle_models(*), branch:branches(*)');
 
-      if (query?.branchId) q = q.eq('current_branch_id', query.branchId);
+      if (scopedBranchId) q = q.eq('current_branch_id', scopedBranchId);
       if (query?.modelId) q = q.eq('model_id', query.modelId);
       if (query?.status) q = q.eq('status', query.status);
       if (query?.licensePlate) q = q.ilike('license_plate', `%${query.licensePlate}%`);
@@ -39,7 +50,7 @@ export class VehiclesService {
     }
   }
 
-  async findOne(vehicleId: string): Promise<any> {
+  async findOne(vehicleId: string, callerUser?: BranchScopedUser): Promise<any> {
     const client = this.supabaseService.getClient();
     if (!client) {
       throw new NotFoundException('Vehicle not found (No Supabase client)');
@@ -55,10 +66,16 @@ export class VehiclesService {
       throw new NotFoundException(`Vehicle with ID ${vehicleId} not found in Supabase`);
     }
 
+    assertBranchAccess(callerUser, [data.current_branch_id]);
     return data;
   }
 
-  async create(dto: CreateVehicleDto): Promise<any> {
+  async create(dto: CreateVehicleDto, callerUser?: BranchScopedUser): Promise<any> {
+    assertBranchAccess(
+      callerUser,
+      [dto.current_branch_id],
+      'Bạn không có quyền thêm xe cho chi nhánh khác',
+    );
     const client = this.supabaseService.getClient();
     if (!client) {
       throw new BadRequestException('Kết nối CSDL Supabase chưa sẵn sàng');
@@ -86,10 +103,26 @@ export class VehiclesService {
     return data;
   }
 
-  async update(vehicleId: string, dto: UpdateVehicleDto): Promise<any> {
+  async update(
+    vehicleId: string,
+    dto: UpdateVehicleDto,
+    callerUser?: BranchScopedUser,
+  ): Promise<any> {
     const client = this.supabaseService.getClient();
     if (!client) {
       throw new BadRequestException('Kết nối CSDL Supabase chưa sẵn sàng');
+    }
+
+    if (callerUser && callerUser.role && ['MANAGER', 'STAFF'].includes(callerUser.role)) {
+      const existing = await this.findOne(vehicleId, callerUser);
+      assertBranchAccess(callerUser, [existing.current_branch_id]);
+      if (dto.current_branch_id) {
+        assertBranchAccess(
+          callerUser,
+          [dto.current_branch_id],
+          'Bạn không có quyền chuyển xe sang chi nhánh khác trực tiếp; vui lòng tạo lệnh điều chuyển',
+        );
+      }
     }
 
     const updatePayload: Record<string, any> = {};
@@ -112,5 +145,76 @@ export class VehiclesService {
     }
 
     return data;
+  }
+
+  async completeCleaning(vehicleId: string, callerUser?: BranchScopedUser): Promise<any> {
+    const vehicle = await this.findOne(vehicleId, callerUser);
+    if (vehicle.status !== 'CLEANING') {
+      throw new BadRequestException(
+        `Chỉ có thể hoàn tất vệ sinh cho xe ở trạng thái CLEANING (hiện tại: '${vehicle.status}')`,
+      );
+    }
+
+    const client = this.supabaseService.getClient();
+    const { data, error } = await client
+      .from('vehicles')
+      .update({ status: 'AVAILABLE', updated_at: new Date().toISOString() })
+      .eq('vehicle_id', vehicleId)
+      .select('*, model:vehicle_models(*), branch:branches(*)')
+      .single();
+
+    if (error || !data) {
+      throw new BadRequestException(`Không thể hoàn tất vệ sinh xe: ${error?.message || 'Lỗi không xác định'}`);
+    }
+
+    return data;
+  }
+
+  async remove(
+    vehicleId: string,
+    callerUser?: BranchScopedUser,
+  ): Promise<{ success: boolean; softDeleted: boolean; status?: string; message: string }> {
+    const vehicle = await this.findOne(vehicleId, callerUser);
+    if (['RENTED', 'RESERVED', 'IN_TRANSIT'].includes(vehicle.status)) {
+      throw new ConflictException(
+        `Không thể xóa xe đang ở trạng thái '${vehicle.status}' (RENTED / RESERVED / IN_TRANSIT)`,
+      );
+    }
+
+    const client = this.supabaseService.getClient();
+    const { data: rentalHistory } = await client
+      .from('rental_agreement_items')
+      .select('item_id')
+      .eq('vehicle_id', vehicleId)
+      .limit(1);
+
+    if (rentalHistory && rentalHistory.length > 0) {
+      const { error } = await client
+        .from('vehicles')
+        .update({ status: 'DECOMMISSIONED', updated_at: new Date().toISOString() })
+        .eq('vehicle_id', vehicleId);
+
+      if (error) {
+        throw new BadRequestException(`Không thể thanh lý xe: ${error.message}`);
+      }
+
+      return {
+        success: true,
+        softDeleted: true,
+        status: 'DECOMMISSIONED',
+        message: `Xe '${vehicleId}' đã có lịch sử thuê nên được chuyển sang DECOMMISSIONED`,
+      };
+    }
+
+    const { error } = await client.from('vehicles').delete().eq('vehicle_id', vehicleId);
+    if (error) {
+      throw new BadRequestException(`Không thể xóa xe vật lý: ${error.message}`);
+    }
+
+    return {
+      success: true,
+      softDeleted: false,
+      message: `Xe vật lý '${vehicleId}' đã được xóa thành công`,
+    };
   }
 }

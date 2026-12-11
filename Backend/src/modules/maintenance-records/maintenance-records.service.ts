@@ -6,6 +6,11 @@ import {
 } from '@nestjs/common';
 import { MaintenanceRecord } from '@shared/types';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+import {
+  assertBranchAccess,
+  BranchScopedUser,
+  resolveScopedBranchId,
+} from '../../core/auth/branch-scope.helper';
 import { CreateMaintenanceDto } from './dto/create-maintenance.dto';
 import { UpdateMaintenanceDto } from './dto/update-maintenance.dto';
 import { CompleteMaintenanceDto } from './dto/complete-maintenance.dto';
@@ -18,7 +23,11 @@ const BLOCKED_VEHICLE_STATUSES = ['RENTED', 'RESERVED', 'IN_TRANSIT', 'DECOMMISS
 export class MaintenanceRecordsService {
   constructor(private readonly supabaseService: SupabaseService) {}
 
-  async findAll(query: QueryMaintenanceDto = {}): Promise<MaintenanceRecord[]> {
+  async findAll(
+    query: QueryMaintenanceDto = {},
+    user?: BranchScopedUser,
+  ): Promise<MaintenanceRecord[]> {
+    const scopedBranchId = resolveScopedBranchId(user, query.branchId);
     const client = this.supabaseService.getClient();
     let req = client
       .from('maintenance_records')
@@ -27,8 +36,8 @@ export class MaintenanceRecordsService {
     if (query.vehicleId) {
       req = req.eq('vehicle_id', query.vehicleId);
     }
-    if (query.branchId) {
-      req = req.eq('branch_id', query.branchId);
+    if (scopedBranchId) {
+      req = req.eq('branch_id', scopedBranchId);
     }
     if (query.status) {
       req = req.eq('status', query.status);
@@ -51,7 +60,7 @@ export class MaintenanceRecordsService {
     return (data || []) as MaintenanceRecord[];
   }
 
-  async findOne(recordId: string): Promise<MaintenanceRecord> {
+  async findOne(recordId: string, user?: BranchScopedUser): Promise<MaintenanceRecord> {
     const { data, error } = await this.supabaseService
       .getClient()
       .from('maintenance_records')
@@ -63,12 +72,13 @@ export class MaintenanceRecordsService {
       throw new NotFoundException(`Maintenance record '${recordId}' not found`);
     }
 
+    assertBranchAccess(user, [data.branch_id]);
     return data as MaintenanceRecord;
   }
 
   async create(
     dto: CreateMaintenanceDto,
-    user?: { profile?: { id?: string } },
+    user?: BranchScopedUser,
   ): Promise<MaintenanceRecord> {
     const client = this.supabaseService.getClient();
 
@@ -81,6 +91,10 @@ export class MaintenanceRecordsService {
     if (vehicleErr || !vehicle) {
       throw new NotFoundException(`Vehicle '${dto.vehicle_id}' not found`);
     }
+
+    const targetBranchId = dto.branch_id || vehicle.current_branch_id;
+    assertBranchAccess(user, [vehicle.current_branch_id]);
+    assertBranchAccess(user, [targetBranchId]);
 
     if (BLOCKED_VEHICLE_STATUSES.includes(vehicle.status)) {
       throw new ConflictException(
@@ -145,8 +159,12 @@ export class MaintenanceRecordsService {
     return created as MaintenanceRecord;
   }
 
-  async update(recordId: string, dto: UpdateMaintenanceDto): Promise<MaintenanceRecord> {
-    const existing = await this.findOne(recordId);
+  async update(
+    recordId: string,
+    dto: UpdateMaintenanceDto,
+    user?: BranchScopedUser,
+  ): Promise<MaintenanceRecord> {
+    const existing = await this.findOne(recordId, user);
     if (existing.status !== 'IN_PROGRESS') {
       throw new BadRequestException(
         `Cannot update maintenance record in status '${existing.status}'`,
@@ -184,8 +202,9 @@ export class MaintenanceRecordsService {
   async complete(
     recordId: string,
     dto: CompleteMaintenanceDto = {},
+    user?: BranchScopedUser,
   ): Promise<MaintenanceRecord> {
-    const existing = await this.findOne(recordId);
+    const existing = await this.findOne(recordId, user);
     if (existing.status !== 'IN_PROGRESS') {
       throw new BadRequestException(
         `Cannot complete maintenance record in status '${existing.status}'`,
@@ -252,8 +271,8 @@ export class MaintenanceRecordsService {
     return updated as MaintenanceRecord;
   }
 
-  async cancel(recordId: string): Promise<MaintenanceRecord> {
-    const existing = await this.findOne(recordId);
+  async cancel(recordId: string, user?: BranchScopedUser): Promise<MaintenanceRecord> {
+    const existing = await this.findOne(recordId, user);
     if (existing.status !== 'IN_PROGRESS') {
       throw new BadRequestException(
         `Cannot cancel maintenance record in status '${existing.status}'`,

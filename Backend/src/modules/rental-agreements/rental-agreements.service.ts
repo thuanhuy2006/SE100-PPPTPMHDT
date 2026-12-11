@@ -29,6 +29,11 @@ import {
   evaluateSinglePromotion,
   computeModificationDeposit,
 } from './rental-domain.engine';
+import {
+  assertBranchAccess,
+  BranchScopedUser,
+  getRestrictedBranchId,
+} from '../../core/auth/branch-scope.helper';
 
 const DAY_MS = 86_400_000;
 
@@ -786,7 +791,7 @@ export class RentalAgreementsService {
    * TODO [AGREEMENT-02] Assign Physical Vehicle to Agreement Item
    * Assigned to: THUẬN
    */
-  async assignPhysicalVehicle(dto: AssignVehicleDto): Promise<any> {
+  async assignPhysicalVehicle(dto: AssignVehicleDto, callerUser?: BranchScopedUser): Promise<any> {
     const client = this.supabaseService.getClient();
 
     const { data: item } = await client
@@ -814,6 +819,12 @@ export class RentalAgreementsService {
         'Can only assign a vehicle when agreement is in CONFIRMED or PENDING_DEPOSIT status',
       );
     }
+
+    assertBranchAccess(
+      callerUser,
+      [agreement.pickup_branch_id],
+      'Bạn không có quyền gán xe cho hợp đồng của chi nhánh khác',
+    );
 
     const { data: vehicle } = await client
       .from('vehicles')
@@ -884,7 +895,11 @@ export class RentalAgreementsService {
   /**
    * [FR-30 / Scenarios 3 & 5] Swap Equivalent or Higher-Tier Vehicle Without Increasing Customer Price
    */
-  async swapVehicle(agreementId: string, dto: SwapVehicleDto): Promise<any> {
+  async swapVehicle(
+    agreementId: string,
+    dto: SwapVehicleDto,
+    callerUser?: BranchScopedUser,
+  ): Promise<any> {
     const client = this.supabaseService.getClient();
 
     const { data: agreement } = await client
@@ -896,6 +911,12 @@ export class RentalAgreementsService {
     if (!agreement) {
       throw new NotFoundException(`Rental agreement '${agreementId}' not found`);
     }
+
+    assertBranchAccess(
+      callerUser,
+      [agreement.pickup_branch_id, agreement.return_branch_id],
+      'Bạn không có quyền đổi xe cho hợp đồng thuộc chi nhánh khác',
+    );
 
     if (!['CONFIRMED', 'CHECKED_OUT', 'INCIDENT_PROCESSING'].includes(agreement.status)) {
       throw new BadRequestException(`Cannot swap vehicle for agreement in status '${agreement.status}'`);
@@ -1099,7 +1120,11 @@ export class RentalAgreementsService {
    * TODO [AGREEMENT-03] Confirm Deposit & Transition to CONFIRMED
    * Assigned to: THUẬN
    */
-  async confirmDeposit(agreementId: string, transactionId?: string): Promise<any> {
+  async confirmDeposit(
+    agreementId: string,
+    transactionId?: string,
+    callerUser?: BranchScopedUser,
+  ): Promise<any> {
     const client = this.supabaseService.getClient();
     const { data: agreement } = await client
       .from('rental_agreements')
@@ -1110,6 +1135,12 @@ export class RentalAgreementsService {
     if (!agreement) {
       throw new NotFoundException(`Rental agreement '${agreementId}' not found`);
     }
+
+    assertBranchAccess(
+      callerUser,
+      [agreement.pickup_branch_id],
+      'Bạn không có quyền xác nhận cọc cho hợp đồng của chi nhánh khác',
+    );
 
     if (agreement.status !== 'PENDING_DEPOSIT') {
       throw new BadRequestException(
@@ -1370,16 +1401,32 @@ export class RentalAgreementsService {
   }
 
   private assertAgreementOwnership(
-    agreement: { customer_id?: string | null },
-    user?: { role?: string; profile?: { id?: string; customer_id?: string } },
+    agreement: {
+      customer_id?: string | null;
+      pickup_branch_id?: string | null;
+      return_branch_id?: string | null;
+    },
+    user?: {
+      role?: string;
+      branch_id?: string | null;
+      profile?: { id?: string; customer_id?: string; branchId?: string | null; branch_id?: string | null };
+    },
   ): void {
-    if (!user || user.role !== 'CUSTOMER') {
+    if (!user) {
       return;
     }
-    const ownCustomerId = user.profile?.id ?? user.profile?.customer_id;
-    if (!ownCustomerId || agreement.customer_id !== ownCustomerId) {
-      throw new ForbiddenException('Bạn chỉ được phép truy cập hợp đồng thuê xe của chính mình');
+    if (user.role === 'CUSTOMER') {
+      const ownCustomerId = user.profile?.id ?? user.profile?.customer_id;
+      if (!ownCustomerId || agreement.customer_id !== ownCustomerId) {
+        throw new ForbiddenException('Bạn chỉ được phép truy cập hợp đồng thuê xe của chính mình');
+      }
+      return;
     }
+    assertBranchAccess(
+      user,
+      [agreement.pickup_branch_id, agreement.return_branch_id],
+      'Bạn không có quyền truy cập hoặc thao tác trên hợp đồng thuộc chi nhánh khác',
+    );
   }
 
   /**
@@ -1388,9 +1435,27 @@ export class RentalAgreementsService {
    */
   async findAll(
     query: QueryAgreementDto,
-    user?: { role?: string; profile?: { id?: string; customer_id?: string } },
+    user?: {
+      role?: string;
+      branch_id?: string | null;
+      profile?: { id?: string; customer_id?: string; branchId?: string | null; branch_id?: string | null };
+    },
   ): Promise<any[]> {
     const scopedCustomerId = this.resolveCustomerScope(user, query.customerId);
+    const scopedBranchId = getRestrictedBranchId(user);
+
+    if (
+      scopedBranchId &&
+      ((query.pickupBranchId &&
+        query.pickupBranchId !== scopedBranchId &&
+        query.returnBranchId !== scopedBranchId) ||
+        (query.returnBranchId &&
+          query.returnBranchId !== scopedBranchId &&
+          query.pickupBranchId !== scopedBranchId))
+    ) {
+      throw new ForbiddenException('Bạn không có quyền truy cập danh sách hợp đồng của chi nhánh khác');
+    }
+
     const client = this.supabaseService.getClient();
     let req = client
       .from('rental_agreements')
@@ -1418,7 +1483,15 @@ export class RentalAgreementsService {
     if (error) {
       throw new BadRequestException(error.message);
     }
-    return data || [];
+
+    let rows = data || [];
+    if (scopedBranchId) {
+      rows = rows.filter(
+        (ag: any) =>
+          ag.pickup_branch_id === scopedBranchId || ag.return_branch_id === scopedBranchId,
+      );
+    }
+    return rows;
   }
 
   /**

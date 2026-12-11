@@ -156,6 +156,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Branch'
+    delete:
+      tags: [Branches]
+      summary: Soft-delete branch (INACTIVE, Admin only — blocked if active vehicles/open agreements exist)
+      operationId: deleteBranch
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          description: Branch marked INACTIVE
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StandardActionResponse'
+        '409':
+          description: Branch still has active vehicles or open rental agreements
 
   /branches/{id}/capacity:
     get:
@@ -264,6 +281,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/VehicleModel'
+    delete:
+      tags: [Vehicle Models]
+      summary: Delete vehicle model (Admin only — blocked if physical vehicles exist for this model)
+      operationId: deleteVehicleModel
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          description: Vehicle model deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StandardActionResponse'
+        '409':
+          description: Model still has linked physical vehicles
 
   # ============================================================================
   # VEHICLES (PHYSICAL FLEET)
@@ -448,6 +482,40 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Vehicle'
+    delete:
+      tags: [Vehicles]
+      summary: Delete vehicle (soft-delete DECOMMISSIONED if rental history exists; blocked if RENTED/RESERVED/IN_TRANSIT)
+      operationId: deleteVehicle
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          description: Vehicle deleted or decommissioned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StandardActionResponse'
+        '409':
+          description: Vehicle is RENTED, RESERVED, or IN_TRANSIT
+
+  /vehicles/{id}/complete-cleaning:
+    put:
+      tags: [Vehicles]
+      summary: Complete post-checkin cleaning (CLEANING -> AVAILABLE)
+      operationId: completeVehicleCleaning
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          description: Vehicle transitioned to AVAILABLE
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Vehicle'
 
   # ============================================================================
   # CUSTOMERS & KYC
@@ -521,6 +589,40 @@ paths:
               $ref: '#/components/schemas/UpdateCustomerDto'
       responses:
         '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Customer'
+    delete:
+      tags: [Customers]
+      summary: Delete customer profile (Admin only — blocked if customer has agreements or unpaid debts)
+      operationId: deleteCustomer
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          description: Customer deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StandardActionResponse'
+        '409':
+          description: Customer has existing agreements or unpaid debts
+
+  /customers/{id}/verify-original:
+    put:
+      tags: [Customers]
+      summary: Confirm original CCCD/Passport and Driver License verification (kyc_status -> ORIGINAL_VERIFIED)
+      operationId: verifyCustomerOriginalDocuments
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          description: Customer verified as ORIGINAL_VERIFIED
           content:
             application/json:
               schema:
@@ -621,6 +723,21 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Staff'
+    delete:
+      tags: [Staffs]
+      summary: Soft-delete staff member (INACTIVE, Admin only — self-deletion blocked)
+      operationId: deleteStaff
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          description: Staff member marked INACTIVE
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StandardActionResponse'
 
   # ============================================================================
   # PROMOTIONS
@@ -681,6 +798,59 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+
+  /promotions/{id}:
+    get:
+      tags: [Promotions]
+      summary: Get promotion campaign detail
+      operationId: getPromotionById
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          description: Promotion detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Promotion'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+    put:
+      tags: [Promotions]
+      summary: Update promotion campaign (Admin only)
+      operationId: updatePromotion
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdatePromotionDto'
+      responses:
+        '200':
+          description: Promotion updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Promotion'
+    delete:
+      tags: [Promotions]
+      summary: Delete promotion (Admin only — soft-delete DISABLED if used_count > 0, hard delete otherwise)
+      operationId: deletePromotion
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          description: Promotion deleted or disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StandardActionResponse'
 
   # ============================================================================
   # RENTAL AGREEMENTS (BOOKING LIFECYCLE)
@@ -2517,6 +2687,44 @@ components:
           type: string
           format: date
       required: [code, discount_type, discount_value, start_date, end_date]
+
+    UpdatePromotionDto:
+      type: object
+      properties:
+        code:
+          type: string
+        discount_type:
+          type: string
+          enum: [PERCENTAGE, FIXED_AMOUNT]
+        discount_value:
+          type: number
+        max_discount_amount:
+          type: number
+        min_rental_amount:
+          type: number
+        min_rental_days:
+          type: integer
+        applicable_model_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        applicable_branch_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        usage_limit:
+          type: integer
+        start_date:
+          type: string
+          format: date
+        end_date:
+          type: string
+          format: date
+        status:
+          type: string
+          enum: [ACTIVE, EXPIRED, DISABLED]
 
     ApplyPromotionDto:
       type: object

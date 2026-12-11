@@ -1,4 +1,10 @@
-import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+} from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { CreateCustomerDto } from './dto/create-customer.dto';
 import { UpdateCustomerDto } from './dto/update-customer.dto';
@@ -129,6 +135,77 @@ export class CustomersService {
     }
 
     return data;
+  }
+
+  async verifyOriginal(customerId: string): Promise<any> {
+    const existing = await this.findOne(customerId);
+    if (!existing.id_number) {
+      throw new BadRequestException(
+        'Hồ sơ khách hàng thiếu số CCCD/Hộ chiếu, chưa thể xác minh bản gốc',
+      );
+    }
+
+    const client = this.supabaseService.getClient();
+    const { data, error } = await client
+      .from('customers')
+      .update({
+        kyc_status: 'ORIGINAL_VERIFIED',
+        updated_at: new Date().toISOString(),
+      })
+      .eq('customer_id', customerId)
+      .select()
+      .single();
+
+    if (error || !data) {
+      throw new BadRequestException(
+        `Không thể xác minh bản gốc khách hàng: ${error?.message || 'Lỗi không xác định'}`,
+      );
+    }
+
+    return data;
+  }
+
+  async remove(customerId: string): Promise<{ success: boolean; message: string }> {
+    await this.findOne(customerId);
+    const client = this.supabaseService.getClient();
+    if (!client) {
+      throw new BadRequestException('Kết nối CSDL Supabase chưa sẵn sàng');
+    }
+
+    const { data: agreements } = await client
+      .from('rental_agreements')
+      .select('agreement_id')
+      .eq('customer_id', customerId)
+      .limit(1);
+
+    if (agreements && agreements.length > 0) {
+      throw new ConflictException(
+        'Không thể xóa khách hàng đã phát sinh hợp đồng thuê xe trong hệ thống',
+      );
+    }
+
+    const { data: unpaidDebts } = await client
+      .from('receivable_debts')
+      .select('debt_id')
+      .eq('customer_id', customerId)
+      .in('status', ['UNPAID', 'OVERDUE'])
+      .limit(1);
+
+    if (unpaidDebts && unpaidDebts.length > 0) {
+      throw new ConflictException(
+        'Không thể xóa khách hàng đang có công nợ chưa thanh toán (UNPAID/OVERDUE)',
+      );
+    }
+
+    const { error } = await client.from('customers').delete().eq('customer_id', customerId);
+    if (error) {
+      throw new BadRequestException(`Không thể xóa khách hàng: ${error.message}`);
+    }
+
+    return {
+      success: true,
+      message: `Hồ sơ khách hàng '${customerId}' đã được xóa thành công`,
+    };
   }
 
   async checkEligibility(

@@ -273,6 +273,10 @@ export interface CreatePromotionDto {
   end_date: string;
 }
 
+export interface UpdatePromotionDto extends Partial<CreatePromotionDto> {
+  status?: 'ACTIVE' | 'EXPIRED' | 'DISABLED';
+}
+
 export interface ApplyPromotionDto {
   code: string;
   total_rental_amount: number;

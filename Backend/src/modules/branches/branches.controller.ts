@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Put, Body, Param, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, Body, Param, Query, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { BranchesService } from './branches.service';
 import { CreateBranchDto } from './dto/create-branch.dto';
@@ -54,5 +54,14 @@ export class BranchesController {
   @ApiOperation({ summary: 'Cập nhật thông tin chi nhánh (Admin)' })
   async update(@Param('id') id: string, @Body() dto: UpdateBranchDto) {
     return this.branchesService.update(id, dto);
+  }
+
+  @Delete(':id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Ngưng hoạt động chi nhánh (soft-delete INACTIVE, chặn nếu còn xe/hợp đồng đang mở)' })
+  async remove(@Param('id') id: string) {
+    return this.branchesService.remove(id);
   }
 }

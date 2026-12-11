@@ -32,15 +32,15 @@ export class MaintenanceRecordsController {
   @ApiOperation({
     summary: 'Danh sách phiếu gửi bảo dưỡng/sửa chữa gara ngoài (lọc theo xe, chi nhánh, trạng thái, khoảng ngày)',
   })
-  async findAll(@Query() query: QueryMaintenanceDto) {
-    return this.maintenanceRecordsService.findAll(query);
+  async findAll(@Query() query: QueryMaintenanceDto, @CurrentUser() user: any) {
+    return this.maintenanceRecordsService.findAll(query, user);
   }
 
   @Get(':id')
   @Roles('ADMIN', 'MANAGER', 'STAFF')
   @ApiOperation({ summary: 'Chi tiết một phiếu bảo dưỡng/sửa chữa gara ngoài' })
-  async findOne(@Param('id') id: string) {
-    return this.maintenanceRecordsService.findOne(id);
+  async findOne(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.maintenanceRecordsService.findOne(id, user);
   }
 
   @Post()
@@ -57,8 +57,12 @@ export class MaintenanceRecordsController {
   @ApiOperation({
     summary: 'Cập nhật tên gara, hạng mục công việc, chi phí dự kiến khi phiếu đang IN_PROGRESS',
   })
-  async update(@Param('id') id: string, @Body() dto: UpdateMaintenanceDto) {
-    return this.maintenanceRecordsService.update(id, dto);
+  async update(
+    @Param('id') id: string,
+    @Body() dto: UpdateMaintenanceDto,
+    @CurrentUser() user: any,
+  ) {
+    return this.maintenanceRecordsService.update(id, dto, user);
   }
 
   @Put(':id/complete')
@@ -67,8 +71,12 @@ export class MaintenanceRecordsController {
     summary:
       'Hoàn tất phiếu bảo dưỡng: ghi nhận chi phí thực tế, cập nhật last_maintenance_odo và trả xe về AVAILABLE',
   })
-  async complete(@Param('id') id: string, @Body() dto: CompleteMaintenanceDto) {
-    return this.maintenanceRecordsService.complete(id, dto);
+  async complete(
+    @Param('id') id: string,
+    @Body() dto: CompleteMaintenanceDto,
+    @CurrentUser() user: any,
+  ) {
+    return this.maintenanceRecordsService.complete(id, dto, user);
   }
 
   @Delete(':id')
@@ -76,7 +84,7 @@ export class MaintenanceRecordsController {
   @ApiOperation({
     summary: 'Hủy phiếu bảo dưỡng tạo nhầm (CANCELLED) khi đang IN_PROGRESS và trả xe về AVAILABLE',
   })
-  async cancel(@Param('id') id: string) {
-    return this.maintenanceRecordsService.cancel(id);
+  async cancel(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.maintenanceRecordsService.cancel(id, user);
   }
 }

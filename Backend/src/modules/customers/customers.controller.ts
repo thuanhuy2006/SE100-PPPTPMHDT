@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Put, Body, Param, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, Body, Param, Query, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { CustomersService } from './customers.service';
 import { CreateCustomerDto } from './dto/create-customer.dto';
@@ -48,6 +48,17 @@ export class CustomersController {
     return this.customersService.create(dto);
   }
 
+  @Put(':id/verify-original')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'MANAGER', 'STAFF')
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Xác nhận đã đối chiếu bản gốc CCCD/Hộ chiếu + GPLX (kyc_status -> ORIGINAL_VERIFIED)',
+  })
+  async verifyOriginal(@Param('id') id: string) {
+    return this.customersService.verifyOriginal(id);
+  }
+
   @Put(':id')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
@@ -58,5 +69,14 @@ export class CustomersController {
     @CurrentUser() user: any,
   ) {
     return this.customersService.update(id, dto, user);
+  }
+
+  @Delete(':id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Xóa hồ sơ khách hàng (Admin — chặn nếu đang có hợp đồng hoặc công nợ UNPAID)' })
+  async remove(@Param('id') id: string) {
+    return this.customersService.remove(id);
   }
 }

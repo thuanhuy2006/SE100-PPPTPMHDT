@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { CreateBranchDto } from './dto/create-branch.dto';
 import { UpdateBranchDto } from './dto/update-branch.dto';
@@ -96,6 +96,57 @@ export class BranchesService {
     }
 
     return data;
+  }
+
+  async remove(branchId: string): Promise<{ success: boolean; message: string; branch?: any }> {
+    await this.findOne(branchId);
+    const client = this.supabaseService.getClient();
+    if (!client) {
+      throw new BadRequestException('Kết nối CSDL Supabase chưa sẵn sàng');
+    }
+
+    const { data: activeVehicles } = await client
+      .from('vehicles')
+      .select('vehicle_id, status')
+      .eq('current_branch_id', branchId)
+      .in('status', ['RENTED', 'RESERVED', 'IN_TRANSIT'])
+      .limit(1);
+
+    if (activeVehicles && activeVehicles.length > 0) {
+      throw new ConflictException(
+        'Không thể xóa/ngưng hoạt động chi nhánh khi còn xe đang RENTED, RESERVED hoặc IN_TRANSIT',
+      );
+    }
+
+    const { data: openAgreements } = await client
+      .from('rental_agreements')
+      .select('agreement_id')
+      .or(`pickup_branch_id.eq.${branchId},return_branch_id.eq.${branchId}`)
+      .in('status', ['PENDING_DEPOSIT', 'CONFIRMED', 'CHECKED_OUT', 'INCIDENT_PROCESSING'])
+      .limit(1);
+
+    if (openAgreements && openAgreements.length > 0) {
+      throw new ConflictException(
+        'Không thể xóa/ngưng hoạt động chi nhánh khi vẫn còn hợp đồng thuê xe đang mở',
+      );
+    }
+
+    const { data, error } = await client
+      .from('branches')
+      .update({ status: 'INACTIVE', updated_at: new Date().toISOString() })
+      .eq('branch_id', branchId)
+      .select()
+      .single();
+
+    if (error || !data) {
+      throw new BadRequestException(`Không thể ngưng hoạt động chi nhánh: ${error?.message || 'Lỗi không xác định'}`);
+    }
+
+    return {
+      success: true,
+      message: `Chi nhánh '${branchId}' đã được chuyển sang trạng thái INACTIVE`,
+      branch: data,
+    };
   }
 
   async checkBranchCapacity(

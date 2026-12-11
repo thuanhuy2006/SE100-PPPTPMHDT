@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { CreateVehicleModelDto } from './dto/create-vehicle-model.dto';
 import { UpdateVehicleModelDto } from './dto/update-vehicle-model.dto';
@@ -100,5 +100,35 @@ export class VehicleModelsService {
     }
 
     return data;
+  }
+
+  async remove(modelId: string): Promise<{ success: boolean; message: string }> {
+    await this.findOne(modelId);
+    const client = this.supabaseService.getClient();
+    if (!client) {
+      throw new BadRequestException('Kết nối CSDL Supabase chưa sẵn sàng');
+    }
+
+    const { data: linkedVehicles } = await client
+      .from('vehicles')
+      .select('vehicle_id')
+      .eq('model_id', modelId)
+      .limit(1);
+
+    if (linkedVehicles && linkedVehicles.length > 0) {
+      throw new ConflictException(
+        'Không thể xóa dòng xe đang có xe vật lý trực thuộc. Vui lòng chuyển trạng thái INACTIVE hoặc xóa xe vật lý trước.',
+      );
+    }
+
+    const { error } = await client.from('vehicle_models').delete().eq('model_id', modelId);
+    if (error) {
+      throw new BadRequestException(`Không thể xóa dòng xe: ${error.message}`);
+    }
+
+    return {
+      success: true,
+      message: `Dòng xe '${modelId}' đã được xóa thành công`,
+    };
   }
 }

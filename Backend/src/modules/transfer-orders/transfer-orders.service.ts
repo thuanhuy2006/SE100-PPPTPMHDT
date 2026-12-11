@@ -2,11 +2,17 @@ import {
   Injectable,
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   NotFoundException,
   NotImplementedException,
 } from '@nestjs/common';
 import { BranchAlertItem, BranchCapacityResponse } from '@shared/types';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+import {
+  assertBranchAccess,
+  BranchScopedUser,
+  getRestrictedBranchId,
+} from '../../core/auth/branch-scope.helper';
 import { CreateTransferOrderDto } from './dto/create-transfer-order.dto';
 import { UpdateTransferOrderDto } from './dto/update-transfer-order.dto';
 import { DispatchTransferOrderDto } from './dto/dispatch-transfer.dto';
@@ -189,7 +195,8 @@ export class TransferOrdersService {
   /**
    * [FR-21 / Section 6.10] Get Branch Balancing Alerts (Near-Full >=85% & Model Shortage)
    */
-  async getBranchBalancingAlerts(): Promise<BranchAlertItem[]> {
+  async getBranchBalancingAlerts(callerUser?: BranchScopedUser): Promise<BranchAlertItem[]> {
+    const scopedBranchId = getRestrictedBranchId(callerUser);
     const client = this.supabaseService.getClient();
     const [branchesRes, vehiclesRes, modelsRes, agreementsRes] = await Promise.all([
       client.from('branches').select('*').eq('status', 'ACTIVE'),
@@ -291,14 +298,23 @@ export class TransferOrdersService {
       }
     }
 
-    return alerts;
+    return scopedBranchId ? alerts.filter((a) => a.branch_id === scopedBranchId) : alerts;
   }
 
   /**
    * TODO [TRANSFER-01] Create Transfer Order Request
    * Assigned to: THUẬN
    */
-  async createTransferOrder(dto: CreateTransferOrderDto, staffId: string): Promise<any> {
+  async createTransferOrder(
+    dto: CreateTransferOrderDto,
+    staffId: string,
+    callerUser?: BranchScopedUser,
+  ): Promise<any> {
+    assertBranchAccess(
+      callerUser,
+      [dto.from_branch_id, dto.to_branch_id],
+      'Bạn không có quyền tạo lệnh điều chuyển không liên quan đến chi nhánh mình phụ trách',
+    );
     if (dto.from_branch_id === dto.to_branch_id) {
       throw new BadRequestException('Source branch and destination branch must be different');
     }
@@ -395,7 +411,11 @@ export class TransferOrdersService {
   /**
    * [BE1-08] Update Pending Transfer Order (Admin / Manager)
    */
-  async updateTransferOrder(transferOrderId: string, dto: UpdateTransferOrderDto): Promise<any> {
+  async updateTransferOrder(
+    transferOrderId: string,
+    dto: UpdateTransferOrderDto,
+    callerUser?: BranchScopedUser,
+  ): Promise<any> {
     const client = this.supabaseService.getClient();
     const { data: order } = await client
       .from('transfer_orders')
@@ -406,6 +426,12 @@ export class TransferOrdersService {
     if (!order) {
       throw new NotFoundException(`Transfer order '${transferOrderId}' not found`);
     }
+
+    assertBranchAccess(
+      callerUser,
+      [order.from_branch_id, order.to_branch_id],
+      'Bạn không có quyền cập nhật lệnh điều chuyển thuộc chi nhánh khác',
+    );
 
     if (order.status !== 'PENDING') {
       throw new BadRequestException(
@@ -516,7 +542,11 @@ export class TransferOrdersService {
    * TODO [TRANSFER-02] Approve Transfer Order (Manager / Admin)
    * Assigned to: THUẬN
    */
-  async approveTransferOrder(transferOrderId: string, approverStaffId: string): Promise<any> {
+  async approveTransferOrder(
+    transferOrderId: string,
+    approverStaffId: string,
+    callerUser?: BranchScopedUser,
+  ): Promise<any> {
     const client = this.supabaseService.getClient();
     const { data: order } = await client
       .from('transfer_orders')
@@ -527,6 +557,12 @@ export class TransferOrdersService {
     if (!order) {
       throw new NotFoundException(`Transfer order '${transferOrderId}' not found`);
     }
+
+    assertBranchAccess(
+      callerUser,
+      [order.from_branch_id, order.to_branch_id],
+      'Bạn không có quyền phê duyệt lệnh điều chuyển thuộc chi nhánh khác',
+    );
 
     if (order.status !== 'PENDING') {
       throw new BadRequestException(
@@ -575,7 +611,11 @@ export class TransferOrdersService {
    * TODO [TRANSFER-03] Dispatch Vehicles (Outbound Departure)
    * Assigned to: THUẬN
    */
-  async dispatchTransfer(transferOrderId: string, dto: DispatchTransferOrderDto): Promise<any> {
+  async dispatchTransfer(
+    transferOrderId: string,
+    dto: DispatchTransferOrderDto,
+    callerUser?: BranchScopedUser,
+  ): Promise<any> {
     const client = this.supabaseService.getClient();
     const { data: order } = await client
       .from('transfer_orders')
@@ -586,6 +626,12 @@ export class TransferOrdersService {
     if (!order) {
       throw new NotFoundException(`Transfer order '${transferOrderId}' not found`);
     }
+
+    assertBranchAccess(
+      callerUser,
+      [order.from_branch_id],
+      'Chỉ nhân viên chi nhánh xuất bến mới được phép xác nhận xuất xe điều chuyển',
+    );
 
     if (order.status !== 'APPROVED') {
       throw new BadRequestException(
@@ -651,7 +697,11 @@ export class TransferOrdersService {
    * TODO [TRANSFER-04] Receive & Complete Transfer (Inbound Arrival)
    * Assigned to: THUẬN
    */
-  async receiveTransfer(transferOrderId: string, dto: ReceiveTransferOrderDto): Promise<any> {
+  async receiveTransfer(
+    transferOrderId: string,
+    dto: ReceiveTransferOrderDto,
+    callerUser?: BranchScopedUser,
+  ): Promise<any> {
     const client = this.supabaseService.getClient();
     const { data: order } = await client
       .from('transfer_orders')
@@ -662,6 +712,12 @@ export class TransferOrdersService {
     if (!order) {
       throw new NotFoundException(`Transfer order '${transferOrderId}' not found`);
     }
+
+    assertBranchAccess(
+      callerUser,
+      [order.to_branch_id],
+      'Chỉ nhân viên chi nhánh đích mới được phép tiếp nhận xe điều chuyển',
+    );
 
     if (order.status !== 'IN_TRANSIT') {
       throw new BadRequestException(
@@ -734,7 +790,11 @@ export class TransferOrdersService {
    * TODO [TRANSFER-05] Cancel Transfer Order
    * Assigned to: THUẬN
    */
-  async cancelTransferOrder(transferOrderId: string, reason?: string): Promise<any> {
+  async cancelTransferOrder(
+    transferOrderId: string,
+    reason?: string,
+    callerUser?: BranchScopedUser,
+  ): Promise<any> {
     const client = this.supabaseService.getClient();
     const { data: order } = await client
       .from('transfer_orders')
@@ -745,6 +805,12 @@ export class TransferOrdersService {
     if (!order) {
       throw new NotFoundException(`Transfer order '${transferOrderId}' not found`);
     }
+
+    assertBranchAccess(
+      callerUser,
+      [order.from_branch_id, order.to_branch_id],
+      'Bạn không có quyền hủy lệnh điều chuyển thuộc chi nhánh khác',
+    );
 
     if (!['PENDING', 'APPROVED'].includes(order.status)) {
       throw new BadRequestException(
@@ -788,11 +854,27 @@ export class TransferOrdersService {
    * TODO [TRANSFER-06] Query Transfer Orders with Filters
    * Assigned to: THUẬN
    */
-  async findAll(filters?: {
-    fromBranchId?: string;
-    toBranchId?: string;
-    status?: string;
-  }): Promise<any[]> {
+  async findAll(
+    filters?: {
+      fromBranchId?: string;
+      toBranchId?: string;
+      status?: string;
+    },
+    callerUser?: BranchScopedUser,
+  ): Promise<any[]> {
+    const scopedBranchId = getRestrictedBranchId(callerUser);
+    if (
+      scopedBranchId &&
+      ((filters?.fromBranchId &&
+        filters.fromBranchId !== scopedBranchId &&
+        filters.toBranchId !== scopedBranchId) ||
+        (filters?.toBranchId &&
+          filters.toBranchId !== scopedBranchId &&
+          filters.fromBranchId !== scopedBranchId))
+    ) {
+      throw new ForbiddenException('Bạn không có quyền xem lệnh điều chuyển của chi nhánh khác');
+    }
+
     const client = this.supabaseService.getClient();
     let req = client
       .from('transfer_orders')
@@ -814,14 +896,21 @@ export class TransferOrdersService {
     if (error) {
       throw new BadRequestException(error.message);
     }
-    return data || [];
+    let rows = data || [];
+    if (scopedBranchId) {
+      rows = rows.filter(
+        (order: any) =>
+          order.from_branch_id === scopedBranchId || order.to_branch_id === scopedBranchId,
+      );
+    }
+    return rows;
   }
 
   /**
    * TODO [TRANSFER-07] Get Single Transfer Order Detail
    * Assigned to: THUẬN
    */
-  async findOne(transferOrderId: string): Promise<any> {
+  async findOne(transferOrderId: string, callerUser?: BranchScopedUser): Promise<any> {
     const client = this.supabaseService.getClient();
     const { data, error } = await client
       .from('transfer_orders')
@@ -834,6 +923,11 @@ export class TransferOrdersService {
     if (error || !data) {
       throw new NotFoundException(`Transfer order '${transferOrderId}' not found`);
     }
+    assertBranchAccess(
+      callerUser,
+      [data.from_branch_id, data.to_branch_id],
+      'Bạn không có quyền xem lệnh điều chuyển thuộc chi nhánh khác',
+    );
     return data;
   }
 }
