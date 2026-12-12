@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { NotFoundException } from '@nestjs/common';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   VehicleGpsService,
@@ -207,5 +207,47 @@ describe('VehicleGpsService (BE1-07)', () => {
     expect(
       calls.some((c) => c[0] === 'update' && c[1].gps_status === 'SIGNAL_LOST' && c[1].speed_kmh === 0),
     ).toBe(true);
+  });
+  it('scopes GPS reads and writes to the STAFF/MANAGER branch (branch isolation)', async () => {
+    const staffA = { role: 'STAFF', branch_id: 'bA', profile: { id: 'staff-a' } };
+    const rows = [
+      { vehicle_id: 'veh-a', lat: 11.92, lng: 108.45, vehicle: { current_branch_id: 'bA' } },
+      { vehicle_id: 'veh-b', lat: 11.93, lng: 108.46, vehicle: { current_branch_id: 'bB' } },
+    ];
+
+    // List auto-scopes to own branch; asking for another branch -> 403
+    mockSupabaseService.getClient.mockReturnValue({
+      from: () => makeQueryChain({ data: rows, error: null }),
+    });
+    const list = await service.findAll({}, staffA);
+    expect(list.map((g) => g.vehicle_id)).toEqual(['veh-a']);
+    await expect(service.findAll({ branchId: 'bB' }, staffA)).rejects.toThrow(ForbiddenException);
+
+    // Single read / status update of another branch's vehicle -> 403
+    mockSupabaseService.getClient.mockReturnValue({
+      from: () => makeQueryChain({ data: rows[1], error: null }),
+    });
+    await expect(service.findOne('veh-b', staffA)).rejects.toThrow(ForbiddenException);
+    await expect(
+      service.updateStatus('veh-b', { gps_status: 'ONLINE' } as any, staffA),
+    ).rejects.toThrow(ForbiddenException);
+
+    // Ping for another branch's vehicle -> 403 before any upsert
+    const calls: any[] = [];
+    mockSupabaseService.getClient.mockReturnValue({
+      from: () =>
+        makeQueryChain({ data: { vehicle_id: 'veh-b', current_branch_id: 'bB' }, error: null }, calls),
+    });
+    await expect(
+      service.recordPing('veh-b', { lat: 11.92, lng: 108.45 } as any, staffA),
+    ).rejects.toThrow(ForbiddenException);
+    expect(calls.some((c) => c[0] === 'upsert')).toBe(false);
+
+    // ADMIN sees every branch
+    mockSupabaseService.getClient.mockReturnValue({
+      from: () => makeQueryChain({ data: rows, error: null }),
+    });
+    const all = await service.findAll({}, { role: 'ADMIN', profile: { id: 'admin-1' } });
+    expect(all).toHaveLength(2);
   });
 });

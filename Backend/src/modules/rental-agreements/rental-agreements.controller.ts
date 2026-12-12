@@ -61,9 +61,15 @@ export class RentalAgreementsController {
   }
 
   @Post('booking')
-  @ApiOperation({ summary: 'Tạo đơn đặt xe mới (Trực tuyến giữ chỗ 15p hoặc Walk-in nhận xe ngay tại quầy)' })
-  async createBooking(@Body() dto: CreateBookingDto) {
-    return this.rentalAgreementsService.createBooking(dto);
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'MANAGER', 'STAFF', 'CUSTOMER')
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary:
+      'Tạo đơn đặt xe mới (Khách: đặt trực tuyến cho chính mình, giữ chỗ 15p; Nhân viên: Walk-in nhận xe ngay tại quầy chi nhánh mình)',
+  })
+  async createBooking(@Body() dto: CreateBookingDto, @CurrentUser() user: any) {
+    return this.rentalAgreementsService.createBooking(dto, user);
   }
 
   @Post(':id/confirm-deposit')

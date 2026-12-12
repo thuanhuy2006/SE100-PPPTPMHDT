@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { IncidentsService } from './incidents.service';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { RentalAgreementsService } from '../rental-agreements/rental-agreements.service';
@@ -261,12 +261,16 @@ describe('IncidentsService (BE1-06)', () => {
     });
 
     expect(res.resolution_type).toBe('SWAP_VEHICLE');
-    expect(mockRentalService.swapVehicle).toHaveBeenCalledWith('ag-1', {
-      item_id: 'item-1',
-      new_vehicle_id: 'veh-new',
-      reason: 'Hỏng bugi',
-      mark_old_vehicle_maintenance: true,
-    });
+    expect(mockRentalService.swapVehicle).toHaveBeenCalledWith(
+      'ag-1',
+      {
+        item_id: 'item-1',
+        new_vehicle_id: 'veh-new',
+        reason: 'Hỏng bugi',
+        mark_old_vehicle_maintenance: true,
+      },
+      undefined,
+    );
   });
 
   it('resolve TERMINATE_TRIP for VEHICLE_TECHNICAL < 2h gives 100% refund, waives debt, and updates vehicle to MAINTENANCE after agreement COMPLETED', async () => {
@@ -589,5 +593,134 @@ describe('IncidentsService (BE1-06)', () => {
     const res = await service.remove('inc-1');
     expect(res.success).toBe(true);
     expect(agCalls.some((c) => c[0] === 'update' && c[1].status === 'CHECKED_OUT')).toBe(true);
+  });
+  describe('branch isolation for STAFF/MANAGER', () => {
+    const staffA = { role: 'STAFF', branch_id: 'bA', profile: { id: 'staff-a' } };
+    const foreignIncident = {
+      incident_id: 'inc-b',
+      agreement_id: 'ag-b',
+      item_id: 'item-b',
+      vehicle_id: 'veh-b',
+      status: 'OPEN',
+      agreement: { pickup_branch_id: 'bB', return_branch_id: 'bB' },
+      vehicle: { current_branch_id: 'bB' },
+    };
+
+    it('findAll auto-scopes to own branch and rejects another branchId', async () => {
+      const rows = [
+        {
+          incident_id: 'inc-a',
+          agreement: { pickup_branch_id: 'bA', return_branch_id: 'bA' },
+          vehicle: { current_branch_id: 'bA' },
+        },
+        foreignIncident,
+      ];
+      mockSupabaseService.getClient.mockReturnValue({
+        from: () => makeQueryChain({ data: rows, error: null }),
+      });
+
+      const own = await service.findAll({}, staffA);
+      expect(own.map((r) => r.incident_id)).toEqual(['inc-a']);
+      await expect(service.findAll({ branchId: 'bB' }, staffA)).rejects.toThrow(
+        ForbiddenException,
+      );
+    });
+
+    it('findOne / update / resolve / remove reject another branch incident before any write', async () => {
+      const writes: any[] = [];
+      mockSupabaseService.getClient.mockReturnValue({
+        from: () => makeQueryChain({ data: foreignIncident, error: null }, writes),
+      });
+
+      await expect(service.findOne('inc-b', staffA)).rejects.toThrow(ForbiddenException);
+      await expect(service.update('inc-b', { description: 'x' }, staffA)).rejects.toThrow(
+        ForbiddenException,
+      );
+      await expect(
+        service.resolve(
+          'inc-b',
+          { resolution_type: 'SWAP_VEHICLE', new_vehicle_id: 'veh-new' } as any,
+          staffA,
+        ),
+      ).rejects.toThrow(ForbiddenException);
+      await expect(service.remove('inc-b', staffA)).rejects.toThrow(ForbiddenException);
+
+      expect(mockRentalService.swapVehicle).not.toHaveBeenCalled();
+      expect(writes.some((c) => ['update', 'delete', 'insert'].includes(c[0]))).toBe(false);
+    });
+
+    it('create rejects reporting on another branch agreement', async () => {
+      const writes: any[] = [];
+      mockSupabaseService.getClient.mockReturnValue({
+        from: () =>
+          makeQueryChain(
+            {
+              data: {
+                agreement_id: 'ag-b',
+                status: 'CHECKED_OUT',
+                pickup_branch_id: 'bB',
+                return_branch_id: 'bB',
+                items: [{ item_id: 'item-b', vehicle_id: 'veh-b' }],
+              },
+              error: null,
+            },
+            writes,
+          ),
+      });
+
+      await expect(
+        service.create(
+          { agreement_id: 'ag-b', description: 'x', fault_party: 'CUSTOMER' } as any,
+          staffA,
+        ),
+      ).rejects.toThrow(ForbiddenException);
+      expect(writes.some((c) => c[0] === 'insert')).toBe(false);
+    });
+
+    it('resolve SWAP_VEHICLE passes the caller to swapVehicle so its branch check applies', async () => {
+      const ownIncident = {
+        ...foreignIncident,
+        incident_id: 'inc-a',
+        agreement_id: 'ag-a',
+        agreement: { pickup_branch_id: 'bA', return_branch_id: 'bA' },
+        vehicle: { current_branch_id: 'bA' },
+      };
+      let incCall = 0;
+      mockSupabaseService.getClient.mockReturnValue({
+        from: (table: string) => {
+          if (table === 'incident_reports') {
+            incCall++;
+            return makeQueryChain({
+              data:
+                incCall === 1
+                  ? ownIncident
+                  : { incident_id: 'inc-a', status: 'RESOLVED', resolution_type: 'SWAP_VEHICLE' },
+              error: null,
+            });
+          }
+          return makeQueryChain({
+            data: {
+              agreement_id: 'ag-a',
+              customer_id: 'cust-1',
+              pickup_branch_id: 'bA',
+              return_branch_id: 'bA',
+              items: [{ item_id: 'item-b', vehicle_id: 'veh-b' }],
+            },
+            error: null,
+          });
+        },
+      });
+
+      await service.resolve(
+        'inc-a',
+        { resolution_type: 'SWAP_VEHICLE', new_vehicle_id: 'veh-new' } as any,
+        staffA,
+      );
+      expect(mockRentalService.swapVehicle).toHaveBeenCalledWith(
+        'ag-a',
+        expect.objectContaining({ new_vehicle_id: 'veh-new' }),
+        staffA,
+      );
+    });
   });
 });

@@ -35,8 +35,8 @@ export class VehiclesController {
   @Roles('ADMIN', 'MANAGER', 'STAFF')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Danh sách định vị GPS đội xe (lọc theo chi nhánh, trạng thái GPS)' })
-  async findAllGps(@Query() query: QueryGpsDto) {
-    return this.vehicleGpsService.findAll(query);
+  async findAllGps(@Query() query: QueryGpsDto, @CurrentUser() user: any) {
+    return this.vehicleGpsService.findAll(query, user);
   }
 
   @Get(':id/gps')
@@ -44,8 +44,8 @@ export class VehiclesController {
   @Roles('ADMIN', 'MANAGER', 'STAFF')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Chi tiết tọa độ và trạng thái GPS của 1 xe' })
-  async findVehicleGps(@Param('id') id: string) {
-    return this.vehicleGpsService.findOne(id);
+  async findVehicleGps(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.vehicleGpsService.findOne(id, user);
   }
 
   @Post(':id/gps-ping')
@@ -55,8 +55,8 @@ export class VehiclesController {
   @ApiOperation({
     summary: 'Nhận tín hiệu ping GPS thời gian thực & tự động kiểm tra geofence (18km Đà Lạt)',
   })
-  async pingGps(@Param('id') id: string, @Body() dto: GpsPingDto) {
-    return this.vehicleGpsService.recordPing(id, dto);
+  async pingGps(@Param('id') id: string, @Body() dto: GpsPingDto, @CurrentUser() user: any) {
+    return this.vehicleGpsService.recordPing(id, dto, user);
   }
 
   @Put(':id/gps-status')
@@ -64,8 +64,12 @@ export class VehiclesController {
   @Roles('ADMIN', 'MANAGER')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Xác nhận xử lý cảnh báo hoặc mô phỏng trạng thái GPS (Admin / Quản lý)' })
-  async updateGpsStatus(@Param('id') id: string, @Body() dto: UpdateGpsStatusDto) {
-    return this.vehicleGpsService.updateStatus(id, dto);
+  async updateGpsStatus(
+    @Param('id') id: string,
+    @Body() dto: UpdateGpsStatusDto,
+    @CurrentUser() user: any,
+  ) {
+    return this.vehicleGpsService.updateStatus(id, dto, user);
   }
 
   @Get(':id')

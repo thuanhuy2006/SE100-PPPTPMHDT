@@ -36,6 +36,11 @@ import {
 } from '../../core/auth/branch-scope.helper';
 
 const DAY_MS = 86_400_000;
+const STAFF_ROLES = ['ADMIN', 'MANAGER', 'STAFF'];
+
+type BookingCaller = BranchScopedUser & {
+  profile?: BranchScopedUser['profile'] & { customer_id?: string };
+};
 
 /**
  * ============================================================================
@@ -419,10 +424,12 @@ export class RentalAgreementsService {
    * TODO [AGREEMENT-01] Create Booking & Initialize Agreement
    * Assigned to: THUẬN
    */
-  async createBooking(dto: CreateBookingDto): Promise<any> {
+  async createBooking(dto: CreateBookingDto, callerUser?: BookingCaller): Promise<any> {
     if (!dto.items || dto.items.length === 0) {
       throw new BadRequestException('At least one vehicle item is required to create a booking');
     }
+
+    this.assertCanCreateBooking(dto, callerUser);
 
     const pickupMs = new Date(dto.expected_pickup_at).getTime();
     const returnMs = new Date(dto.expected_return_at).getTime();
@@ -574,10 +581,13 @@ export class RentalAgreementsService {
       for (let i = 0; i < dto.items.length; i++) {
         const requestedVehicleId = dto.items[i].vehicle_id;
         if (requestedVehicleId && createdItems[i]) {
-          await this.assignPhysicalVehicle({
-            item_id: createdItems[i].item_id,
-            vehicle_id: requestedVehicleId,
-          });
+          await this.assignPhysicalVehicle(
+            {
+              item_id: createdItems[i].item_id,
+              vehicle_id: requestedVehicleId,
+            },
+            callerUser,
+          );
         }
       }
     }
@@ -1378,6 +1388,44 @@ export class RentalAgreementsService {
     }
 
     return { flaggedOverdue, incidentAgreements };
+  }
+
+  /**
+   * [AGREEMENT-01] Booking Creation Permission
+   * - CUSTOMER chỉ được đặt cho chính mình, kênh ONLINE (giữ chỗ 15p + cọc 30%),
+   *   không được Walk-in nhận xe ngay hay tự chọn xe vật lý.
+   * - MANAGER/STAFF chỉ được tạo đơn có trạm nhận xe thuộc chi nhánh mình; ADMIN không giới hạn.
+   * - Vai trò không xác định bị từ chối.
+   */
+  private assertCanCreateBooking(dto: CreateBookingDto, user?: BookingCaller): void {
+    if (!user) {
+      // Lời gọi nội bộ (không qua HTTP)
+      return;
+    }
+
+    if (user.role && STAFF_ROLES.includes(user.role)) {
+      assertBranchAccess(
+        user,
+        [dto.pickup_branch_id],
+        'Bạn chỉ được tạo đơn thuê xe nhận tại chi nhánh mình phụ trách',
+      );
+      return;
+    }
+
+    const ownCustomerId = user.profile?.id ?? user.profile?.customer_id;
+    if (user.role !== 'CUSTOMER' || !ownCustomerId || dto.customer_id !== ownCustomerId) {
+      throw new ForbiddenException('Bạn chỉ được phép đặt xe cho chính tài khoản của mình');
+    }
+
+    const requestsCounterFlow =
+      dto.rental_channel === 'WALK_IN' ||
+      dto.immediate_checkout === true ||
+      (dto.items || []).some((item) => Boolean(item.vehicle_id));
+    if (requestsCounterFlow) {
+      throw new ForbiddenException(
+        'Đặt xe Walk-in nhận ngay hoặc chọn xe vật lý chỉ dành cho nhân viên tại quầy',
+      );
+    }
   }
 
   /**

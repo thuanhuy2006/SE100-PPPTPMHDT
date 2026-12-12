@@ -360,6 +360,7 @@ paths:
     get:
       tags: [Vehicles]
       summary: List GPS telemetry for all fleet vehicles
+      description: MANAGER / STAFF results are auto-scoped to their own branch; requesting another branchId returns 403.
       operationId: getFleetGps
       security:
         - bearerAuth: []
@@ -943,7 +944,14 @@ paths:
       description: |
         Generates rental agreement in PENDING_DEPOSIT status with booking_expires_at = now() + 15 min.
         Computes total rent, discounts, and 30% reservation deposit amount.
+        Requires authentication:
+        - CUSTOMER may only book for their own customer_id, ONLINE channel only
+          (no WALK_IN immediate checkout, no physical vehicle_id).
+        - MANAGER / STAFF may only create bookings whose pickup_branch_id is their own branch
+          (including WALK_IN immediate checkout); ADMIN is unrestricted.
       operationId: createBooking
+      security:
+        - bearerAuth: []
       requestBody:
         required: true
         content:
@@ -959,6 +967,10 @@ paths:
                 $ref: '#/components/schemas/BookingResponse'
         '400':
           description: Invalid dates, customer restricted, or bad request
+        '401':
+          description: Missing or invalid bearer token
+        '403':
+          description: Booking for another customer, CUSTOMER requesting walk-in/physical vehicle, or STAFF/MANAGER booking at another branch
         '409':
           description: Selected model is fully booked during the chosen time frame
 
@@ -1943,6 +1955,10 @@ paths:
     get:
       tags: [Incidents]
       summary: List incident reports
+      description: |
+        MANAGER / STAFF only see and act on incidents tied to their own branch
+        (agreement pickup/return branch or vehicle current branch); other branches return 403.
+        ADMIN is unrestricted.
       operationId: getIncidents
       security:
         - bearerAuth: []
