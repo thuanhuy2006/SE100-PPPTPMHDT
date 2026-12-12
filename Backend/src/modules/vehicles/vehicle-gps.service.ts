@@ -11,6 +11,13 @@ import { SupabaseService } from '../../core/supabase/supabase.service';
 import { GpsPingDto } from './dto/gps-ping.dto';
 import { UpdateGpsStatusDto } from './dto/update-gps-status.dto';
 import { QueryGpsDto } from './dto/query-gps.dto';
+import {
+  assertBranchAccess,
+  BranchScopedUser,
+  resolveScopedBranchId,
+} from '../../core/auth/branch-scope.helper';
+
+const GPS_BRANCH_DENIED = 'Bạn không có quyền xem hoặc cập nhật định vị xe thuộc chi nhánh khác';
 
 const EARTH_RADIUS_KM = 6371;
 const DEFAULT_CENTER_LAT = 11.922;
@@ -84,7 +91,8 @@ export class VehicleGpsService {
     } as VehicleGps;
   }
 
-  async findAll(query: QueryGpsDto = {}): Promise<VehicleGps[]> {
+  async findAll(query: QueryGpsDto = {}, user?: BranchScopedUser): Promise<VehicleGps[]> {
+    const branchId = resolveScopedBranchId(user, query.branchId);
     let req = this.supabaseService
       .getClient()
       .from('vehicle_gps')
@@ -100,13 +108,13 @@ export class VehicleGpsService {
     }
 
     let rows = (data || []).map((row: any) => this.normalizeRow(row));
-    if (query.branchId) {
-      rows = rows.filter((g) => g.vehicle?.current_branch_id === query.branchId);
+    if (branchId) {
+      rows = rows.filter((g) => g.vehicle?.current_branch_id === branchId);
     }
     return rows;
   }
 
-  async findOne(vehicleId: string): Promise<VehicleGps> {
+  async findOne(vehicleId: string, user?: BranchScopedUser): Promise<VehicleGps> {
     const { data, error } = await this.supabaseService
       .getClient()
       .from('vehicle_gps')
@@ -118,21 +126,28 @@ export class VehicleGpsService {
       throw new NotFoundException(`GPS telemetry for vehicle '${vehicleId}' not found`);
     }
 
+    assertBranchAccess(user, [data.vehicle?.current_branch_id], GPS_BRANCH_DENIED);
     return this.normalizeRow(data);
   }
 
-  async recordPing(vehicleId: string, dto: GpsPingDto): Promise<VehicleGps> {
+  async recordPing(
+    vehicleId: string,
+    dto: GpsPingDto,
+    user?: BranchScopedUser,
+  ): Promise<VehicleGps> {
     const client = this.supabaseService.getClient();
 
     const { data: vehicle, error: vehErr } = await client
       .from('vehicles')
-      .select('vehicle_id')
+      .select('vehicle_id, current_branch_id')
       .eq('vehicle_id', vehicleId)
       .single();
 
     if (vehErr || !vehicle) {
       throw new NotFoundException(`Vehicle '${vehicleId}' not found`);
     }
+
+    assertBranchAccess(user, [vehicle.current_branch_id], GPS_BRANCH_DENIED);
 
     const { centerLat, centerLng, radiusKm } = this.getGeofenceConfig();
     const distanceKm = calculateHaversineDistanceKm(centerLat, centerLng, dto.lat, dto.lng);
@@ -170,8 +185,12 @@ export class VehicleGpsService {
     return this.normalizeRow(data);
   }
 
-  async updateStatus(vehicleId: string, dto: UpdateGpsStatusDto): Promise<VehicleGps> {
-    await this.findOne(vehicleId);
+  async updateStatus(
+    vehicleId: string,
+    dto: UpdateGpsStatusDto,
+    user?: BranchScopedUser,
+  ): Promise<VehicleGps> {
+    await this.findOne(vehicleId, user);
 
     const payload: Record<string, any> = {
       gps_status: dto.gps_status,

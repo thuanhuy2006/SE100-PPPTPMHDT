@@ -567,4 +567,85 @@ describe('RentalAgreementsService', () => {
     const staffDetail = await service.findOne('ag-c2', staffUser);
     assert.equal(staffDetail.agreement_id, 'ag-c2');
   });
+  it('enforces booking permissions: CUSTOMER books only for self online, STAFF only at own branch (AGREEMENT-01)', async () => {
+    const mock = createMockSupabase();
+    const service = new RentalAgreementsService(
+      mock.supabaseService as any,
+      mock.promotionsService as any,
+      mock.customersService as any,
+    );
+
+    const baseDto = {
+      customer_id: 'cust-1',
+      pickup_branch_id: 'bA',
+      return_branch_id: 'bA',
+      expected_pickup_at: '2026-11-10T08:00:00Z',
+      expected_return_at: '2026-11-11T08:00:00Z',
+      items: [{ model_id: 'm-vision' }],
+    };
+    const cust1User = { role: 'CUSTOMER', profile: { id: 'cust-1' } };
+    const cust2User = { role: 'CUSTOMER', profile: { id: 'cust-2' } };
+    const staffA = { role: 'STAFF', branch_id: 'bA', profile: { id: 'staff-a' } };
+    const staffB = { role: 'STAFF', branch_id: 'bB', profile: { id: 'staff-b' } };
+
+    // CUSTOMER booking for another customer -> 403
+    await assert.rejects(() => service.createBooking(baseDto, cust2User), ForbiddenException);
+
+    // CUSTOMER cannot use Walk-in immediate checkout (no deposit) or pick a physical vehicle
+    await assert.rejects(
+      () =>
+        service.createBooking(
+          { ...baseDto, rental_channel: 'WALK_IN', immediate_checkout: true },
+          cust1User,
+        ),
+      ForbiddenException,
+    );
+    await assert.rejects(
+      () =>
+        service.createBooking(
+          { ...baseDto, items: [{ model_id: 'm-vision', vehicle_id: 'v-vis-1' }] },
+          cust1User,
+        ),
+      ForbiddenException,
+    );
+
+    // Unknown role (no linked profile) -> 403
+    await assert.rejects(
+      () => service.createBooking(baseDto, { role: 'authenticated' } as any),
+      ForbiddenException,
+    );
+
+    // STAFF at another branch cannot create a booking picking up at bA
+    await assert.rejects(
+      () =>
+        service.createBooking(
+          {
+            ...baseDto,
+            rental_channel: 'WALK_IN',
+            immediate_checkout: true,
+            items: [{ model_id: 'm-airblade', vehicle_id: 'v-ab-1' }],
+          },
+          staffB,
+        ),
+      ForbiddenException,
+    );
+    assert.equal(mock.db.rental_agreements.length, 0);
+
+    // CUSTOMER booking for self online succeeds with 15m lock
+    const own = await service.createBooking(baseDto, cust1User);
+    assert.equal(own.status, 'PENDING_DEPOSIT');
+    assert.ok(own.booking_expires_at);
+
+    // STAFF at own branch can create a Walk-in immediate checkout for a customer
+    const walkIn = await service.createBooking(
+      {
+        ...baseDto,
+        rental_channel: 'WALK_IN',
+        immediate_checkout: true,
+        items: [{ model_id: 'm-airblade', vehicle_id: 'v-ab-1' }],
+      },
+      staffA,
+    );
+    assert.equal(walkIn.status, 'CONFIRMED');
+  });
 });

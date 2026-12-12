@@ -3,7 +3,7 @@
 -- ============================================================================
 -- Dùng cho Supabase đã chạy migrations 001 -> 003 và đang trống dữ liệu.
 -- Chạy toàn bộ file này 1 lần trong Supabase Dashboard -> SQL Editor -> RUN.
--- Bao gồm: Migrations 004, 005, 006, 007, 008 + Seed dữ liệu mẫu (Đà Lạt).
+-- Bao gồm: Migrations 004, 005, 006, 007, 008 (đã áp dụng bản vá RLS GPS của 010) + Seed dữ liệu mẫu (Đà Lạt).
 -- ============================================================================
 
 -- ----------------------------------------------------------------------------
@@ -131,10 +131,8 @@ CREATE TRIGGER trg_vehicle_gps_updated_at
 
 ALTER TABLE "vehicle_gps" ENABLE ROW LEVEL SECURITY;
 
+-- [010] Không mở quyền đọc công khai: chỉ Backend (service role) truy cập vehicle_gps
 DROP POLICY IF EXISTS "Public read vehicle gps" ON "vehicle_gps";
-CREATE POLICY "Public read vehicle gps"
-  ON "vehicle_gps" FOR SELECT
-  USING (true);
 
 -- ----------------------------------------------------------------------------
 -- [SEED] DỮ LIỆU MẪU BAN ĐẦU (VALID RFC 4122 UUIDs - ĐÀ LẠT)

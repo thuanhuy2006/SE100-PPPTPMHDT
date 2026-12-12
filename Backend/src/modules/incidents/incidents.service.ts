@@ -11,8 +11,23 @@ import { CreateIncidentDto } from './dto/create-incident.dto';
 import { UpdateIncidentDto } from './dto/update-incident.dto';
 import { ResolveIncidentDto } from './dto/resolve-incident.dto';
 import { QueryIncidentDto } from './dto/query-incident.dto';
+import {
+  assertBranchAccess,
+  BranchScopedUser,
+  resolveScopedBranchId,
+} from '../../core/auth/branch-scope.helper';
 
 const HOUR_MS = 3_600_000;
+const INCIDENT_BRANCH_DENIED = 'Bạn không có quyền xử lý biên bản sự cố thuộc chi nhánh khác';
+
+/** Chi nhánh liên quan tới biên bản: trạm nhận/trả của hợp đồng và trạm hiện tại của xe. */
+function incidentBranchIds(incident: Partial<IncidentReport>): Array<string | null | undefined> {
+  return [
+    incident.agreement?.pickup_branch_id,
+    incident.agreement?.return_branch_id,
+    incident.vehicle?.current_branch_id,
+  ];
+}
 
 @Injectable()
 export class IncidentsService {
@@ -22,7 +37,8 @@ export class IncidentsService {
     private readonly debtsService: DebtsService,
   ) {}
 
-  async findAll(query: QueryIncidentDto = {}): Promise<IncidentReport[]> {
+  async findAll(query: QueryIncidentDto = {}, user?: BranchScopedUser): Promise<IncidentReport[]> {
+    const branchId = resolveScopedBranchId(user, query.branchId);
     const client = this.supabaseService.getClient();
     let req = client
       .from('incident_reports')
@@ -43,19 +59,14 @@ export class IncidentsService {
     }
 
     let rows = (data || []) as IncidentReport[];
-    if (query.branchId) {
-      rows = rows.filter(
-        (inc) =>
-          inc.agreement?.pickup_branch_id === query.branchId ||
-          inc.agreement?.return_branch_id === query.branchId ||
-          inc.vehicle?.current_branch_id === query.branchId,
-      );
+    if (branchId) {
+      rows = rows.filter((inc) => incidentBranchIds(inc).includes(branchId));
     }
 
     return rows;
   }
 
-  async findOne(incidentId: string): Promise<IncidentReport> {
+  async findOne(incidentId: string, user?: BranchScopedUser): Promise<IncidentReport> {
     const client = this.supabaseService.getClient();
     const { data, error } = await client
       .from('incident_reports')
@@ -69,10 +80,11 @@ export class IncidentsService {
       throw new NotFoundException(`Incident report '${incidentId}' not found`);
     }
 
+    assertBranchAccess(user, incidentBranchIds(data as IncidentReport), INCIDENT_BRANCH_DENIED);
     return data as IncidentReport;
   }
 
-  async create(dto: CreateIncidentDto, user?: { profile?: { id?: string } }): Promise<IncidentReport> {
+  async create(dto: CreateIncidentDto, user?: BranchScopedUser): Promise<IncidentReport> {
     const client = this.supabaseService.getClient();
 
     const { data: agreement, error: agError } = await client
@@ -84,6 +96,12 @@ export class IncidentsService {
     if (agError || !agreement) {
       throw new NotFoundException(`Rental agreement '${dto.agreement_id}' not found`);
     }
+
+    assertBranchAccess(
+      user,
+      [agreement.pickup_branch_id, agreement.return_branch_id],
+      INCIDENT_BRANCH_DENIED,
+    );
 
     if (!['CHECKED_OUT', 'INCIDENT_PROCESSING'].includes(agreement.status)) {
       throw new BadRequestException(
@@ -146,8 +164,12 @@ export class IncidentsService {
     return created as IncidentReport;
   }
 
-  async update(incidentId: string, dto: UpdateIncidentDto): Promise<IncidentReport> {
-    const existing = await this.findOne(incidentId);
+  async update(
+    incidentId: string,
+    dto: UpdateIncidentDto,
+    user?: BranchScopedUser,
+  ): Promise<IncidentReport> {
+    const existing = await this.findOne(incidentId, user);
 
     if (['RESOLVED', 'CANCELLED'].includes(existing.status)) {
       throw new BadRequestException(`Cannot update incident in status '${existing.status}'`);
@@ -180,9 +202,9 @@ export class IncidentsService {
   async resolve(
     incidentId: string,
     dto: ResolveIncidentDto,
-    user?: { profile?: { id?: string } },
+    user?: BranchScopedUser,
   ): Promise<IncidentReport> {
-    const existing = await this.findOne(incidentId);
+    const existing = await this.findOne(incidentId, user);
     if (['RESOLVED', 'CANCELLED'].includes(existing.status)) {
       throw new BadRequestException(`Incident '${incidentId}' is already '${existing.status}'`);
     }
@@ -237,12 +259,17 @@ export class IncidentsService {
         );
       }
 
-      await this.rentalAgreementsService.swapVehicle(agreement.agreement_id, {
-        item_id: targetItemId,
-        new_vehicle_id: dto.new_vehicle_id,
-        reason: dto.resolution_note || existing.description,
-        mark_old_vehicle_maintenance: dto.mark_old_vehicle_maintenance ?? true,
-      });
+      // Truyền user để swapVehicle áp dụng cùng kiểm tra chi nhánh như API đổi xe trực tiếp
+      await this.rentalAgreementsService.swapVehicle(
+        agreement.agreement_id,
+        {
+          item_id: targetItemId,
+          new_vehicle_id: dto.new_vehicle_id,
+          reason: dto.resolution_note || existing.description,
+          mark_old_vehicle_maintenance: dto.mark_old_vehicle_maintenance ?? true,
+        },
+        user,
+      );
 
       refundAmount = 0;
       if (compensationAmount > 0) {
@@ -418,8 +445,11 @@ export class IncidentsService {
     return updated as IncidentReport;
   }
 
-  async remove(incidentId: string): Promise<{ success: boolean; message: string }> {
-    const existing = await this.findOne(incidentId);
+  async remove(
+    incidentId: string,
+    user?: BranchScopedUser,
+  ): Promise<{ success: boolean; message: string }> {
+    const existing = await this.findOne(incidentId, user);
     if (existing.status === 'RESOLVED') {
       throw new BadRequestException('Cannot delete a resolved incident report');
     }

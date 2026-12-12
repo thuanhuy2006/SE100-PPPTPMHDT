@@ -30,15 +30,15 @@ export class IncidentsController {
   @Get()
   @Roles('ADMIN', 'MANAGER', 'STAFF')
   @ApiOperation({ summary: 'Danh sách biên bản sự cố (lọc theo hợp đồng, chi nhánh, trạng thái)' })
-  async findAll(@Query() query: QueryIncidentDto) {
-    return this.incidentsService.findAll(query);
+  async findAll(@Query() query: QueryIncidentDto, @CurrentUser() user: any) {
+    return this.incidentsService.findAll(query, user);
   }
 
   @Get(':id')
   @Roles('ADMIN', 'MANAGER', 'STAFF')
   @ApiOperation({ summary: 'Chi tiết một biên bản sự cố' })
-  async findOne(@Param('id') id: string) {
-    return this.incidentsService.findOne(id);
+  async findOne(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.incidentsService.findOne(id, user);
   }
 
   @Post()
@@ -51,8 +51,12 @@ export class IncidentsController {
   @Put(':id')
   @Roles('ADMIN', 'MANAGER', 'STAFF')
   @ApiOperation({ summary: 'Cập nhật thông tin minh chứng hoặc báo giá gara cho sự cố đang xử lý' })
-  async update(@Param('id') id: string, @Body() dto: UpdateIncidentDto) {
-    return this.incidentsService.update(id, dto);
+  async update(
+    @Param('id') id: string,
+    @Body() dto: UpdateIncidentDto,
+    @CurrentUser() user: any,
+  ) {
+    return this.incidentsService.update(id, dto, user);
   }
 
   @Put(':id/resolve')
@@ -72,7 +76,7 @@ export class IncidentsController {
   @Delete(':id')
   @Roles('ADMIN', 'MANAGER')
   @ApiOperation({ summary: 'Xóa biên bản nhập nhầm chưa quyết toán (Admin / Quản lý)' })
-  async remove(@Param('id') id: string) {
-    return this.incidentsService.remove(id);
+  async remove(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.incidentsService.remove(id, user);
   }
 }
