@@ -16,6 +16,11 @@ import { QueryPaymentDto } from './dto/query-payment.dto';
 import { PaymentTransaction } from '@shared/types';
 import { RentalAgreementsService } from '../rental-agreements/rental-agreements.service';
 import { DebtsService } from '../debts/debts.service';
+import {
+  assertBranchAccess,
+  getRestrictedBranchId,
+  resolveScopedBranchId,
+} from '../../core/auth/branch-scope.helper';
 
 /**
  * ============================================================================
@@ -53,6 +58,9 @@ export class PaymentsService {
           'Chỉ nhân viên trạm hoặc quản trị viên mới được xác nhận thanh toán trực tiếp (Tiền mặt / Chuyển khoản)',
         );
       }
+
+      // Nhân viên / quản lý chỉ ghi nhận tiền mặt cho hợp đồng thuộc chi nhánh mình, và giao dịch luôn ghi đúng chi nhánh của họ
+      dto = { ...dto, branch_id: await this.resolveDirectPaymentBranch(dto, callerUser) };
 
       // 1. Insert direct successful payment transaction
       const { data: transaction, error } = await this.supabaseService
@@ -152,10 +160,12 @@ export class PaymentsService {
    * [BE2-07] List Payment Transactions with Filters
    * Phục vụ trang Frontend/admin/src/app/finance/transactions.
    */
-  async findAll(query: QueryPaymentDto = {}): Promise<PaymentTransaction[]> {
+  async findAll(query: QueryPaymentDto = {}, callerUser?: any): Promise<PaymentTransaction[]> {
     let q = this.supabaseService.getClient().from('payment_transactions').select('*');
 
-    if (query.branchId) q = q.eq('branch_id', query.branchId);
+    // MANAGER / STAFF chỉ thấy giao dịch của chi nhánh mình (xin chi nhánh khác -> 403)
+    const branchId = resolveScopedBranchId(callerUser, query.branchId);
+    if (branchId) q = q.eq('branch_id', branchId);
     if (query.paymentMethod) q = q.eq('payment_method', query.paymentMethod);
     if (query.transactionType) q = q.eq('transaction_type', query.transactionType);
     if (query.status) q = q.eq('status', query.status);
@@ -179,7 +189,7 @@ export class PaymentsService {
   /**
    * [BE2-07] Get Payment Transaction Detail
    */
-  async findOne(transactionId: string): Promise<PaymentTransaction> {
+  async findOne(transactionId: string, callerUser?: any): Promise<PaymentTransaction> {
     const { data, error } = await this.supabaseService
       .getClient()
       .from('payment_transactions')
@@ -191,6 +201,7 @@ export class PaymentsService {
       throw new NotFoundException(`Payment transaction ${transactionId} not found`);
     }
 
+    await this.assertTransactionBranchAccess(data as PaymentTransaction, callerUser);
     return data as PaymentTransaction;
   }
 
@@ -203,12 +214,13 @@ export class PaymentsService {
     transactionId: string,
     reason: string,
     staffId?: string | null,
+    callerUser?: any,
   ): Promise<PaymentTransaction> {
     if (!reason || !reason.trim()) {
       throw new BadRequestException('Bắt buộc nhập lý do đảo giao dịch');
     }
 
-    const original = await this.findOne(transactionId);
+    const original = await this.findOne(transactionId, callerUser);
 
     if (original.transaction_type === 'REVERSAL') {
       throw new BadRequestException('Không thể đảo một giao dịch đảo');
@@ -295,6 +307,77 @@ export class PaymentsService {
         .update({ is_restricted: true, updated_at: new Date().toISOString() })
         .eq('customer_id', debt.customer_id);
     }
+  }
+
+  /**
+   * Chi nhánh được phép xem / đảo một giao dịch: chi nhánh ghi trên giao dịch,
+   * hoặc (giao dịch cũ không ghi chi nhánh) trạm nhận / trạm trả của hợp đồng.
+   */
+  private async assertTransactionBranchAccess(
+    transaction: PaymentTransaction,
+    callerUser?: any,
+  ): Promise<void> {
+    const ownBranchId = getRestrictedBranchId(callerUser);
+    if (!ownBranchId || transaction.branch_id === ownBranchId) return;
+
+    const branches: Array<string | null | undefined> = [transaction.branch_id];
+    if (!transaction.branch_id && transaction.agreement_id) {
+      const { data: agreement } = await this.supabaseService
+        .getClient()
+        .from('rental_agreements')
+        .select('pickup_branch_id, return_branch_id')
+        .eq('agreement_id', transaction.agreement_id)
+        .single();
+      branches.push(agreement?.pickup_branch_id, agreement?.return_branch_id);
+    }
+
+    assertBranchAccess(callerUser, branches, 'Bạn không có quyền truy cập giao dịch của chi nhánh khác');
+  }
+
+  /**
+   * Chi nhánh ghi cho giao dịch tiền mặt / chuyển khoản:
+   * - ADMIN: giữ nguyên chi nhánh gửi lên.
+   * - MANAGER / STAFF: luôn là chi nhánh của mình; hợp đồng phải có trạm nhận hoặc trạm trả là chi nhánh đó.
+   */
+  private async resolveDirectPaymentBranch(
+    dto: CreatePaymentDto,
+    callerUser?: any,
+  ): Promise<string | null> {
+    const ownBranchId = getRestrictedBranchId(callerUser);
+    if (!ownBranchId) return dto.branch_id || null;
+
+    if (dto.branch_id && dto.branch_id !== ownBranchId) {
+      throw new ForbiddenException('Bạn chỉ được ghi nhận thanh toán cho chi nhánh mình phụ trách');
+    }
+
+    let agreementId = dto.agreement_id;
+    if (!agreementId && dto.debt_id) {
+      const { data: debt } = await this.supabaseService
+        .getClient()
+        .from('receivable_debts')
+        .select('debt_id, agreement_id')
+        .eq('debt_id', dto.debt_id)
+        .single();
+      if (!debt) throw new NotFoundException(`Debt ${dto.debt_id} not found`);
+      agreementId = debt.agreement_id || undefined;
+    }
+
+    if (agreementId) {
+      const { data: agreement } = await this.supabaseService
+        .getClient()
+        .from('rental_agreements')
+        .select('pickup_branch_id, return_branch_id')
+        .eq('agreement_id', agreementId)
+        .single();
+      if (!agreement) throw new NotFoundException(`Rental agreement ${agreementId} not found`);
+      assertBranchAccess(
+        callerUser,
+        [agreement.pickup_branch_id, agreement.return_branch_id],
+        'Bạn không có quyền ghi nhận thanh toán cho hợp đồng của chi nhánh khác',
+      );
+    }
+
+    return ownBranchId;
   }
 
   /**

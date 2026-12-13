@@ -297,6 +297,37 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow)', () => {
       ).rejects.toThrow(BadRequestException);
     });
 
+    it('Nhân viên chi nhánh khác không được ghi nhận tiền mặt cho hợp đồng', async () => {
+      await expect(
+        service.createPayment(
+          { agreement_id: 'agr-1', amount: 150000, payment_method: 'CASH', transaction_type: 'DEPOSIT' },
+          { role: 'STAFF', branch_id: 'b-9' },
+        ),
+      ).rejects.toThrow(ForbiddenException);
+      expect(insertedRows).toHaveLength(0);
+    });
+
+    it('Tiền mặt do nhân viên ghi nhận luôn mang chi nhánh của nhân viên', async () => {
+      await service.createPayment(
+        { agreement_id: 'agr-1', amount: 150000, payment_method: 'CASH', transaction_type: 'DEPOSIT' },
+        { role: 'STAFF', branch_id: 'b-1' },
+      );
+      expect(insertedRows[0]).toMatchObject({ table: 'payment_transactions', branch_id: 'b-1' });
+
+      await expect(
+        service.createPayment(
+          {
+            agreement_id: 'agr-1',
+            branch_id: 'b-2',
+            amount: 150000,
+            payment_method: 'CASH',
+            transaction_type: 'DEPOSIT',
+          },
+          { role: 'STAFF', branch_id: 'b-1' },
+        ),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
     it('CUSTOMER không được tự tạo giao dịch REFUND', async () => {
       await expect(
         service.createPayment(
@@ -429,6 +460,35 @@ describe('PaymentsService – BE2-07 (list, detail & REVERSAL)', () => {
   it('Không đảo giao dịch chưa SUCCESS', async () => {
     const { service } = makeService({ original: { ...successRental, status: 'PENDING' } });
     await expect(service.reversePayment('txn-1', 'x')).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  const staffB1 = { role: 'STAFF', branch_id: 'b-1' };
+  const managerB2 = { role: 'MANAGER', branch_id: 'b-2' };
+
+  it('Danh sách giao dịch của nhân viên luôn lọc theo chi nhánh của họ', async () => {
+    const { service, filters } = makeService({ original: successRental });
+    await service.findAll({}, staffB1);
+    expect(filters).toEqual(expect.arrayContaining([['eq', 'branch_id', 'b-1']]));
+
+    await expect(service.findAll({ branchId: 'b-2' }, staffB1)).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('Không xem / đảo được giao dịch của chi nhánh khác', async () => {
+    const { service, inserts } = makeService({ original: { ...successRental, branch_id: 'b-1' } });
+    await expect(service.findOne('txn-1', managerB2)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.reversePayment('txn-1', 'sai', 'staff-2', managerB2)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    expect(inserts).toHaveLength(0);
+  });
+
+  it('Giao dịch cũ không ghi chi nhánh: dùng trạm nhận / trạm trả của hợp đồng', async () => {
+    const { service } = makeService({
+      original: { ...successRental, branch_id: null },
+      agreement: { pickup_branch_id: 'b-1', return_branch_id: 'b-3' },
+    });
+    await expect(service.findOne('txn-1', staffB1)).resolves.toMatchObject({ transaction_id: 'txn-1' });
+    await expect(service.findOne('txn-1', managerB2)).rejects.toBeInstanceOf(ForbiddenException);
   });
 
   it('Đảo DEBT_PAYMENT mở lại công nợ và khóa lại tài khoản khách', async () => {
