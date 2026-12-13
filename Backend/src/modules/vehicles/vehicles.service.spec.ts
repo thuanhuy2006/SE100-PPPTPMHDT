@@ -116,5 +116,80 @@ describe('VehiclesService (Physical Fleet Management)', () => {
       expect(updated.odometer).toBe(15000);
       expect(updated.status).toBe('MAINTENANCE');
     });
+
+    it('Chuyển sang DECOMMISSIONED thay vì xóa cứng khi xe từng có phiếu bảo dưỡng hoặc lệnh điều chuyển (chưa có lịch sử thuê)', async () => {
+      const makeChain = (res: any, calls: any[] = []) => {
+        const c: any = {};
+        ['select', 'update', 'delete', 'eq', 'limit'].forEach((m) => {
+          c[m] = jest.fn((...args: any[]) => {
+            calls.push([m, ...args]);
+            return c;
+          });
+        });
+        c.single = jest.fn(() => Promise.resolve(res));
+        c.then = (ok: any, fail: any) => Promise.resolve(res).then(ok, fail);
+        return c;
+      };
+
+      // Case 1: Only maintenance_records history exists
+      const mntVehCalls: any[] = [];
+      mockSupabaseService.getClient.mockReturnValue({
+        from: (table: string) => {
+          if (table === 'vehicles') {
+            return makeChain(
+              { data: { vehicle_id: 'v-mnt', current_branch_id: 'b-1', status: 'AVAILABLE' }, error: null },
+              mntVehCalls,
+            );
+          }
+          if (table === 'maintenance_records') {
+            return makeChain({ data: [{ record_id: 'mnt-1' }], error: null });
+          }
+          return makeChain({ data: [], error: null });
+        },
+      });
+      const mntRes = await service.remove('v-mnt');
+      expect(mntRes.softDeleted).toBe(true);
+      expect(mntRes.status).toBe('DECOMMISSIONED');
+      expect(mntVehCalls.some((c) => c[0] === 'update' && c[1].status === 'DECOMMISSIONED')).toBe(true);
+      expect(mntVehCalls.some((c) => c[0] === 'delete')).toBe(false);
+
+      // Case 2: Only transfer_order_items history exists
+      const trVehCalls: any[] = [];
+      mockSupabaseService.getClient.mockReturnValue({
+        from: (table: string) => {
+          if (table === 'vehicles') {
+            return makeChain(
+              { data: { vehicle_id: 'v-tr', current_branch_id: 'b-1', status: 'AVAILABLE' }, error: null },
+              trVehCalls,
+            );
+          }
+          if (table === 'transfer_order_items') {
+            return makeChain({ data: [{ transfer_item_id: 'ti-1' }], error: null });
+          }
+          return makeChain({ data: [], error: null });
+        },
+      });
+      const trRes = await service.remove('v-tr');
+      expect(trRes.softDeleted).toBe(true);
+      expect(trRes.status).toBe('DECOMMISSIONED');
+      expect(trVehCalls.some((c) => c[0] === 'delete')).toBe(false);
+
+      // Case 3: No history anywhere -> hard delete succeeds
+      const cleanVehCalls: any[] = [];
+      mockSupabaseService.getClient.mockReturnValue({
+        from: (table: string) => {
+          if (table === 'vehicles') {
+            return makeChain(
+              { data: { vehicle_id: 'v-clean', current_branch_id: 'b-1', status: 'AVAILABLE' }, error: null },
+              cleanVehCalls,
+            );
+          }
+          return makeChain({ data: [], error: null });
+        },
+      });
+      const hardRes = await service.remove('v-clean');
+      expect(hardRes.softDeleted).toBe(false);
+      expect(cleanVehCalls.some((c) => c[0] === 'delete')).toBe(true);
+    });
   });
 });

@@ -429,5 +429,87 @@ describe('ReportsService (Dashboard Metrics & Revenue - TC-36)', () => {
         repService.getFinanceReport({ branchId: 'branch-B' }, manager),
       ).rejects.toThrow(ForbiddenException);
     });
+
+    it('getFinanceReport resolves REVERSAL original transaction outside date range (REFUND adds back, SURCHARGE deducts surcharge_revenue)', async () => {
+      let txQueryCount = 0;
+      const txCalls: any[] = [];
+      const mockSupa = {
+        getClient: () => ({
+          from: (table: string) => {
+            if (table === 'payment_transactions') {
+              txQueryCount++;
+              if (txQueryCount === 1) {
+                // Only transactions within [2026-12-10, 2026-12-15]: both originals occurred in November
+                return makeChain(
+                  {
+                    data: [
+                      {
+                        transaction_id: 'tx-rev-refund',
+                        branch_id: 'b-1',
+                        transaction_type: 'REVERSAL',
+                        payment_method: 'BANK_TRANSFER',
+                        amount: 120000,
+                        related_transaction_id: 'tx-orig-refund-nov',
+                        status: 'SUCCESS',
+                      },
+                      {
+                        transaction_id: 'tx-surcharge-dec',
+                        branch_id: 'b-1',
+                        transaction_type: 'SURCHARGE',
+                        payment_method: 'CASH',
+                        amount: 200000,
+                        status: 'SUCCESS',
+                      },
+                      {
+                        transaction_id: 'tx-rev-surcharge',
+                        branch_id: 'b-1',
+                        transaction_type: 'REVERSAL',
+                        payment_method: 'CASH',
+                        amount: 50000,
+                        related_transaction_id: 'tx-orig-surcharge-nov',
+                        status: 'SUCCESS',
+                      },
+                    ],
+                    error: null,
+                  },
+                  txCalls,
+                );
+              }
+              // Second lookup for out-of-range related_transaction_ids
+              return makeChain(
+                {
+                  data: [
+                    { transaction_id: 'tx-orig-refund-nov', transaction_type: 'REFUND' },
+                    { transaction_id: 'tx-orig-surcharge-nov', transaction_type: 'SURCHARGE' },
+                  ],
+                  error: null,
+                },
+                txCalls,
+              );
+            }
+            return makeChain({ data: [], error: null });
+          },
+        }),
+      };
+
+      const repService = new ReportsService(mockSupa as any);
+      const finance = await repService.getFinanceReport(
+        { startDate: '2026-12-10', endDate: '2026-12-15' },
+        { role: 'ADMIN' },
+      );
+
+      // Reversal of out-of-range REFUND (+120k), SURCHARGE (+200k), reversal of out-of-range SURCHARGE (-50k) => +270k net
+      expect(finance.cashflow.net_collected).toBe(270000);
+      expect(finance.revenue.surcharge_revenue).toBe(150000); // 200k - 50k
+      const bank = finance.cashflow.by_method.find((m) => m.payment_method === 'BANK_TRANSFER');
+      expect(bank?.net_amount).toBe(120000); // Reversing a REFUND adds money back
+      const cash = finance.cashflow.by_method.find((m) => m.payment_method === 'CASH');
+      expect(cash?.net_amount).toBe(150000); // 200k - 50k
+      expect(txCalls).toContainEqual([
+        'in',
+        'transaction_id',
+        ['tx-orig-refund-nov', 'tx-orig-surcharge-nov'],
+      ]);
+    });
   });
 });

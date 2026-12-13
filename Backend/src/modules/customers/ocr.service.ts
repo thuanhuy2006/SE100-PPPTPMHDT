@@ -203,8 +203,178 @@ export function parseRawOcrText(documentType: OcrDocumentType, rawText: string):
   };
 }
 
+function cleanProviderField(val: unknown): string | null {
+  if (val === null || val === undefined) return null;
+  const s = String(val).trim();
+  if (!s || /^n\/?a$/i.test(s) || s === '-') return null;
+  return s;
+}
+
+function parseProviderScore(raw: unknown, fallback = 0.9): number {
+  if (raw === null || raw === undefined) return fallback;
+  const cleaned = String(raw).replace('%', '').trim();
+  const num = Number(cleaned);
+  if (Number.isNaN(num)) return fallback;
+  return num > 1 ? Math.min(1, Math.max(0, num / 100)) : Math.max(0, Math.min(1, num));
+}
+
+function isSafeHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function decodeImageBase64(imageBase64: string): { buffer: Buffer; mimetype: string } {
+  const mimeMatch = imageBase64.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
+  const mimetype = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+  const stripped = imageBase64.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '').trim();
+  return { buffer: stripped ? Buffer.from(stripped, 'base64') : Buffer.alloc(0), mimetype };
+}
+
+const FPT_AI_ENDPOINTS: Record<OcrDocumentType, string> = {
+  CCCD: 'idr/vnm',
+  DRIVER_LICENSE: 'dlr/vnm',
+  PASSPORT: 'passport/vnm',
+};
+
 /**
- * Adapter calling external OCR HTTP API (configured via OCR_API_URL & OCR_API_KEY).
+ * FPT.AI Vision eKYC adapter for Vietnamese CCCD (/idr/vnm), Driver License (/dlr/vnm),
+ * and Passport (/passport/vnm). Configured via FPT_AI_API_KEY (and optional FPT_AI_BASE_URL).
+ */
+export class FptAiOcrProvider implements OcrProvider {
+  readonly name = 'fpt-ai';
+  private readonly baseUrl: string;
+
+  constructor(
+    private readonly apiKey: string,
+    baseUrl = 'https://api.fpt.ai/vision',
+  ) {
+    // Strip specific document suffix if caller passed a full endpoint URL
+    this.baseUrl = baseUrl
+      .replace(/\/+$/, '')
+      .replace(/\/(idr|dlr|passport)\/vnm$/i, '');
+  }
+
+  getEndpointUrl(documentType: OcrDocumentType): string {
+    return `${this.baseUrl}/${FPT_AI_ENDPOINTS[documentType]}`;
+  }
+
+  async extract(input: OcrProviderInput): Promise<OcrRawResult> {
+    const form = new FormData();
+
+    if (input.file?.buffer) {
+      if (input.file.buffer.length < MIN_VALID_IMAGE_BYTES) {
+        return {
+          provider: this.name,
+          confidence: 0,
+          warning: 'Ảnh tải lên quá nhỏ hoặc bị mờ không thể nhận dạng. Vui lòng chụp lại hoặc nhập tay.',
+        };
+      }
+      form.append(
+        'image',
+        new Blob([new Uint8Array(input.file.buffer)], {
+          type: input.file.mimetype || 'image/jpeg',
+        }),
+        input.file.originalname || 'document.jpg',
+      );
+    } else if (input.image_base64) {
+      const { buffer, mimetype } = decodeImageBase64(input.image_base64);
+      if (buffer.length < MIN_VALID_IMAGE_BYTES) {
+        return {
+          provider: this.name,
+          confidence: 0,
+          warning: 'Dữ liệu ảnh base64 không hợp lệ hoặc độ phân giải quá thấp. Vui lòng nhập tay.',
+        };
+      }
+      form.append('image', new Blob([new Uint8Array(buffer)], { type: mimetype }), 'document.jpg');
+    } else if (input.image_url) {
+      if (!isSafeHttpUrl(input.image_url)) {
+        return {
+          provider: this.name,
+          confidence: 0,
+          warning: 'URL ảnh không hợp lệ (chỉ hỗ trợ http/https). Vui lòng kiểm tra lại hoặc nhập tay.',
+        };
+      }
+      form.append('image_url', input.image_url);
+    } else {
+      return {
+        provider: this.name,
+        confidence: 0,
+        warning: 'Thiếu ảnh giấy tờ đầu vào (file, image_base64 hoặc image_url). Vui lòng tải ảnh hoặc nhập tay.',
+      };
+    }
+
+    const endpoint = this.getEndpointUrl(input.document_type);
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'api-key': this.apiKey },
+      body: form,
+    });
+    if (!res.ok) {
+      throw new Error(`FPT.AI Vision API responded ${res.status}`);
+    }
+
+    const payload: any = await res.json();
+    if (payload?.errorCode !== undefined && Number(payload.errorCode) !== 0) {
+      return {
+        provider: this.name,
+        confidence: 0,
+        warning: `FPT.AI không thể nhận dạng giấy tờ (${payload.errorMessage || `errorCode=${payload.errorCode}`}). Vui lòng chụp rõ nét hơn hoặc nhập tay.`,
+      };
+    }
+
+    const record = Array.isArray(payload?.data) ? payload.data[0] || {} : payload?.data || {};
+    const confidence = parseProviderScore(record.overall_score ?? record.confidence, 0.9);
+
+    if (input.document_type === 'DRIVER_LICENSE') {
+      return {
+        provider: this.name,
+        full_name: cleanProviderField(record.name),
+        date_of_birth: cleanProviderField(record.dob),
+        nationality: cleanProviderField(record.nation ?? record.nationality),
+        address: cleanProviderField(record.address),
+        license_number: cleanProviderField(record.id ?? record.license_number),
+        license_class: cleanProviderField(record.class ?? record.license_class),
+        issue_date: cleanProviderField(record.date ?? record.issue_date ?? record.doi),
+        expiry_date: cleanProviderField(record.doe ?? record.expiry_date),
+        confidence,
+      };
+    }
+
+    if (input.document_type === 'PASSPORT') {
+      return {
+        provider: this.name,
+        full_name: cleanProviderField(record.name),
+        id_number: cleanProviderField(record.passport_number ?? record.id),
+        date_of_birth: cleanProviderField(record.dob),
+        nationality: cleanProviderField(record.nationality),
+        issue_date: cleanProviderField(record.doi ?? record.issue_date),
+        expiry_date: cleanProviderField(record.doe ?? record.expiry_date),
+        confidence,
+      };
+    }
+
+    // CCCD / CMND
+    const idNumber = cleanProviderField(record.id);
+    return {
+      provider: this.name,
+      full_name: cleanProviderField(record.name),
+      id_number: idNumber,
+      date_of_birth: cleanProviderField(record.dob),
+      nationality: cleanProviderField(record.nationality) || (idNumber ? 'Việt Nam' : null),
+      address: cleanProviderField(record.address ?? record.home),
+      issue_date: cleanProviderField(record.issue_date ?? record.doi),
+      expiry_date: cleanProviderField(record.doe ?? record.expiry_date),
+      confidence,
+    };
+  }
+}
+
+/**
+ * Adapter calling a custom external OCR HTTP API (configured via OCR_API_URL & OCR_API_KEY).
  */
 export class HttpOcrProvider implements OcrProvider {
   readonly name = 'http-ocr';
@@ -256,9 +426,7 @@ export class HttpOcrProvider implements OcrProvider {
 
     const rawText = record.raw_text || record.text || null;
     const parsedFromText = rawText ? parseRawOcrText(input.document_type, String(rawText)) : {};
-
-    const rawScore = Number(record.confidence ?? record.overall_score ?? 0.9);
-    const confidence = rawScore > 1 ? Math.min(1, rawScore / 100) : Math.max(0, Math.min(1, rawScore));
+    const confidence = parseProviderScore(record.confidence ?? record.overall_score, 0.9);
 
     return {
       provider: this.name,
@@ -282,41 +450,79 @@ export class HttpOcrProvider implements OcrProvider {
   }
 }
 
+export type TesseractRecognizeFn = (
+  image: Buffer | string,
+  langs: string,
+) => Promise<{ text: string; confidence: number }>;
+
+async function defaultTesseractRecognize(
+  image: Buffer | string,
+  langs: string,
+): Promise<{ text: string; confidence: number }> {
+  const mod: any = await import('tesseract.js');
+  const recognize = mod.recognize ?? mod.default?.recognize;
+  const result = await recognize(image, langs);
+  return {
+    text: result?.data?.text || '',
+    confidence: Math.max(0, Math.min(1, Number(result?.data?.confidence ?? 0) / 100)),
+  };
+}
+
 /**
- * Local fallback OCR adapter when OCR_API_URL is not configured.
- * Parses raw_text if supplied, validates image payload quality, and returns clear warning for manual entry when blurry/unreadable.
+ * Built-in local OCR provider powered by Tesseract.js (vie+eng).
+ * Reads real image files, base64 payloads, and HTTP(S) image URLs locally without requiring
+ * an external OCR API key; falls back to a clear manual-entry warning when blurry/unreadable.
  */
-export class LocalFallbackOcrProvider implements OcrProvider {
-  readonly name = 'local-fallback';
+export class TesseractOcrProvider implements OcrProvider {
+  readonly name = 'tesseract-local';
 
-  async extract(input: OcrProviderInput): Promise<OcrRawResult> {
-    if (input.raw_text && input.raw_text.trim().length > 0) {
-      const parsed = parseRawOcrText(input.document_type, input.raw_text);
-      const extractedCount = [
-        parsed.full_name,
-        parsed.id_number || parsed.license_number,
-        parsed.date_of_birth,
-        parsed.license_class,
-      ].filter(Boolean).length;
+  constructor(
+    private readonly langs = 'vie+eng',
+    private readonly recognizeFn: TesseractRecognizeFn = defaultTesseractRecognize,
+  ) {}
 
-      if (extractedCount === 0) {
-        return {
-          provider: this.name,
-          confidence: 0.15,
-          raw_text: input.raw_text,
-          warning: 'Ảnh mờ hoặc không đọc được thông tin giấy tờ. Vui lòng chụp lại rõ nét hơn hoặc nhập tay.',
-        };
-      }
+  private buildParsedResult(
+    documentType: OcrDocumentType,
+    rawText: string,
+    ocrConfidence?: number,
+  ): OcrRawResult {
+    const parsed = parseRawOcrText(documentType, rawText);
+    const extractedCount = [
+      parsed.full_name,
+      parsed.id_number || parsed.license_number,
+      parsed.date_of_birth,
+      parsed.license_class,
+    ].filter(Boolean).length;
 
+    if (extractedCount === 0) {
       return {
         provider: this.name,
-        ...parsed,
-        confidence: Math.min(0.95, 0.55 + extractedCount * 0.1),
-        raw_text: input.raw_text,
+        confidence: 0.15,
+        raw_text: rawText || null,
+        warning: 'Ảnh mờ hoặc không đọc được thông tin giấy tờ. Vui lòng chụp lại rõ nét hơn hoặc nhập tay.',
       };
     }
 
-    // Validate uploaded file or base64 payload quality
+    const fieldScore = Math.min(0.95, 0.55 + extractedCount * 0.1);
+    const confidence =
+      ocrConfidence !== undefined
+        ? Math.min(0.95, Math.max(0, ocrConfidence * 0.6 + fieldScore * 0.4))
+        : fieldScore;
+
+    return {
+      provider: this.name,
+      ...parsed,
+      confidence,
+      raw_text: rawText,
+    };
+  }
+
+  async extract(input: OcrProviderInput): Promise<OcrRawResult> {
+    if (input.raw_text && input.raw_text.trim().length > 0) {
+      return this.buildParsedResult(input.document_type, input.raw_text);
+    }
+
+    let imageInput: Buffer | string;
     if (input.file) {
       if (!input.file.buffer || input.file.buffer.length < MIN_VALID_IMAGE_BYTES) {
         return {
@@ -325,26 +531,26 @@ export class LocalFallbackOcrProvider implements OcrProvider {
           warning: 'Ảnh tải lên quá nhỏ hoặc bị mờ không thể nhận dạng. Vui lòng chụp lại hoặc nhập tay.',
         };
       }
+      imageInput = input.file.buffer;
     } else if (input.image_base64) {
-      const stripped = input.image_base64.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '').trim();
-      const buf = Buffer.from(stripped, 'base64');
-      if (!stripped || buf.length < MIN_VALID_IMAGE_BYTES) {
+      const { buffer } = decodeImageBase64(input.image_base64);
+      if (buffer.length < MIN_VALID_IMAGE_BYTES) {
         return {
           provider: this.name,
           confidence: 0,
           warning: 'Dữ liệu ảnh base64 không hợp lệ hoặc độ phân giải quá thấp. Vui lòng nhập tay.',
         };
       }
+      imageInput = buffer;
     } else if (input.image_url) {
-      try {
-        new URL(input.image_url);
-      } catch {
+      if (!isSafeHttpUrl(input.image_url)) {
         return {
           provider: this.name,
           confidence: 0,
-          warning: 'URL ảnh không hợp lệ. Vui lòng kiểm tra lại hoặc nhập thông tin thủ công.',
+          warning: 'URL ảnh không hợp lệ (chỉ hỗ trợ http/https). Vui lòng kiểm tra lại hoặc nhập thông tin thủ công.',
         };
       }
+      imageInput = input.image_url;
     } else {
       return {
         provider: this.name,
@@ -353,15 +559,21 @@ export class LocalFallbackOcrProvider implements OcrProvider {
       };
     }
 
-    // Valid image received, but no external OCR_API_URL configured yet -> graceful manual fallback (no 500)
-    return {
-      provider: this.name,
-      confidence: 0,
-      warning:
-        'Chưa cấu hình dịch vụ OCR bên ngoài (OCR_API_URL). Hệ thống không thể tự đọc ảnh trực tiếp — vui lòng nhập thông tin giấy tờ thủ công.',
-    };
+    const { text, confidence } = await this.recognizeFn(imageInput, this.langs);
+    if (!text || !text.trim()) {
+      return {
+        provider: this.name,
+        confidence: 0.1,
+        raw_text: null,
+        warning: 'Ảnh mờ hoặc không đọc được thông tin giấy tờ. Vui lòng chụp lại rõ nét hơn hoặc nhập tay.',
+      };
+    }
+
+    return this.buildParsedResult(input.document_type, text, confidence);
   }
 }
+
+export { TesseractOcrProvider as LocalFallbackOcrProvider };
 
 @Injectable()
 export class OcrService {
@@ -369,12 +581,28 @@ export class OcrService {
   private provider: OcrProvider;
 
   constructor(private readonly configService: ConfigService) {
+    const providerPref = this.configService.get<string>('OCR_PROVIDER')?.trim().toLowerCase();
+    const fptApiKey = this.configService.get<string>('FPT_AI_API_KEY')?.trim();
+    const fptBaseUrl = this.configService.get<string>('FPT_AI_BASE_URL')?.trim();
     const apiUrl = this.configService.get<string>('OCR_API_URL')?.trim();
     const apiKey = this.configService.get<string>('OCR_API_KEY')?.trim();
+    const localLangs = this.configService.get<string>('OCR_LOCAL_LANGS')?.trim() || 'vie+eng';
 
-    this.provider = apiUrl
-      ? new HttpOcrProvider(apiUrl, apiKey)
-      : new LocalFallbackOcrProvider();
+    if (
+      providerPref === 'fpt' ||
+      providerPref === 'fpt-ai' ||
+      Boolean(fptApiKey) ||
+      Boolean(apiUrl && /api\.fpt\.ai/i.test(apiUrl))
+    ) {
+      this.provider = new FptAiOcrProvider(
+        fptApiKey || apiKey || '',
+        fptBaseUrl || (apiUrl && /api\.fpt\.ai/i.test(apiUrl) ? apiUrl : undefined),
+      );
+    } else if (apiUrl) {
+      this.provider = new HttpOcrProvider(apiUrl, apiKey);
+    } else {
+      this.provider = new TesseractOcrProvider(localLangs);
+    }
   }
 
   setProvider(provider: OcrProvider): void {

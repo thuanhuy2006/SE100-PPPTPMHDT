@@ -459,6 +459,29 @@ export class ReportsService {
       if (tx.transaction_id) txById.set(tx.transaction_id, tx);
     }
 
+    // Resolve original transactions referenced by REVERSALs even if they occurred outside the date filter
+    const missingOriginalIds = Array.from(
+      new Set(
+        transactions
+          .filter(
+            (tx) =>
+              tx.transaction_type === 'REVERSAL' &&
+              tx.related_transaction_id &&
+              !txById.has(tx.related_transaction_id),
+          )
+          .map((tx) => tx.related_transaction_id as string),
+      ),
+    );
+    if (missingOriginalIds.length > 0) {
+      const { data: relatedTxs } = await client
+        .from('payment_transactions')
+        .select('transaction_id, transaction_type')
+        .in('transaction_id', missingOriginalIds);
+      for (const rel of relatedTxs || []) {
+        if (rel.transaction_id) txById.set(rel.transaction_id, rel);
+      }
+    }
+
     const methodMap = new Map<string, CashflowByMethodItem>();
     for (const item of emptyByMethod()) {
       methodMap.set(item.payment_method, item);

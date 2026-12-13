@@ -1,10 +1,12 @@
 import { ConfigService } from '@nestjs/config';
 import {
+  FptAiOcrProvider,
   HttpOcrProvider,
   normalizeLicenseClass,
   normalizeOcrDate,
   OcrProvider,
   OcrService,
+  TesseractOcrProvider,
 } from './ocr.service';
 
 function makeConfigService(values: Record<string, string | undefined> = {}): ConfigService {
@@ -218,6 +220,130 @@ describe('OcrService (BE3-06)', () => {
             headers: expect.objectContaining({ 'x-api-key': 'secret-key' }),
           }),
         );
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
+
+    it('TesseractOcrProvider reads real image buffer locally without OCR_API_URL and parses CCCD fields', async () => {
+      const mockRecognize = jest.fn().mockResolvedValue({
+        text: [
+          'Số / No.: 079201009999',
+          'Họ và tên: LE MINH TUAN',
+          'Ngày sinh: 22/07/1997',
+          'Quốc tịch: Việt Nam',
+          'Có giá trị đến: 22/07/2037',
+        ].join('\n'),
+        confidence: 0.89,
+      });
+
+      const provider = new TesseractOcrProvider('vie+eng', mockRecognize);
+      const service = new OcrService(makeConfigService());
+      service.setProvider(provider);
+
+      const imageBuffer = Buffer.alloc(512, 0xff);
+      const res = await service.extractDocument({
+        document_type: 'CCCD',
+        file: {
+          buffer: imageBuffer,
+          originalname: 'cccd.jpg',
+          mimetype: 'image/jpeg',
+          size: imageBuffer.length,
+        },
+      });
+
+      expect(mockRecognize).toHaveBeenCalledWith(imageBuffer, 'vie+eng');
+      expect(res.success).toBe(true);
+      expect(res.provider).toBe('tesseract-local');
+      expect(res.id_number).toBe('079201009999');
+      expect(res.full_name).toBe('LE MINH TUAN');
+      expect(res.date_of_birth).toBe('1997-07-22');
+      expect(res.expiry_date).toBe('2037-07-22');
+      expect(res.warning).toBeNull();
+    });
+
+    it('TesseractOcrProvider rejects non-http(s) image URLs safely with warning', async () => {
+      const mockRecognize = jest.fn();
+      const service = new OcrService(makeConfigService());
+      service.setProvider(new TesseractOcrProvider('vie+eng', mockRecognize));
+
+      const res = await service.extractDocument({
+        document_type: 'CCCD',
+        image_url: 'file:///etc/passwd',
+      });
+
+      expect(mockRecognize).not.toHaveBeenCalled();
+      expect(res.success).toBe(false);
+      expect(res.warning).toContain('http/https');
+    });
+
+    it('FptAiOcrProvider routes CCCD/DRIVER_LICENSE/PASSPORT endpoints, sends api-key header, strips N/A, and handles errorCode', async () => {
+      const originalFetch = global.fetch;
+      global.fetch = jest
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            errorCode: 0,
+            errorMessage: '',
+            data: [
+              {
+                id: '790198008888',
+                name: 'NGUYEN THU HA',
+                dob: '10/03/2000',
+                nation: 'VIỆT NAM',
+                address: 'Đà Lạt, Lâm Đồng',
+                class: 'A1',
+                date: '15/05/2023',
+                doe: 'Không thời hạn',
+                overall_score: '95.4',
+              },
+            ],
+          }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            errorCode: 3,
+            errorMessage: 'Unable to find ID card in the image',
+            data: [],
+          }),
+        }) as any;
+
+      try {
+        const service = new OcrService(makeConfigService({ FPT_AI_API_KEY: 'fpt-live-key' }));
+
+        const gplxRes = await service.extractDocument({
+          document_type: 'DRIVER_LICENSE',
+          image_url: 'https://example.com/gplx.jpg',
+        });
+
+        expect(gplxRes.success).toBe(true);
+        expect(gplxRes.provider).toBe('fpt-ai');
+        expect(gplxRes.license_number).toBe('790198008888');
+        expect(gplxRes.license_class).toBe('A1');
+        expect(gplxRes.issue_date).toBe('2023-05-15');
+        expect(gplxRes.expiry_date).toBeNull();
+        expect(gplxRes.confidence).toBe(0.95);
+        expect(global.fetch).toHaveBeenNthCalledWith(
+          1,
+          'https://api.fpt.ai/vision/dlr/vnm',
+          expect.objectContaining({
+            method: 'POST',
+            headers: { 'api-key': 'fpt-live-key' },
+          }),
+        );
+
+        const provider = new FptAiOcrProvider('fpt-live-key');
+        expect(provider.getEndpointUrl('CCCD')).toBe('https://api.fpt.ai/vision/idr/vnm');
+        expect(provider.getEndpointUrl('PASSPORT')).toBe('https://api.fpt.ai/vision/passport/vnm');
+
+        const errRes = await service.extractDocument({
+          document_type: 'CCCD',
+          image_url: 'https://example.com/blurry.jpg',
+        });
+        expect(errRes.success).toBe(false);
+        expect(errRes.warning).toContain('Unable to find ID card');
       } finally {
         global.fetch = originalFetch;
       }
