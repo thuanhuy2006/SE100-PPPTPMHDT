@@ -1,6 +1,7 @@
 import {
   CanActivate,
   ExecutionContext,
+  ForbiddenException,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -48,24 +49,32 @@ export class JwtAuthGuard implements CanActivate {
         throw new UnauthorizedException('Phiên đăng nhập không hợp lệ hoặc đã hết hạn');
       }
 
-      // Nạp thông tin vai trò (Role & Profile) từ CSDL
+      // Nạp thông tin vai trò (Role & Profile) từ CSDL.
+      // Tài khoản Supabase chưa liên kết hồ sơ khách/nhân viên, hoặc nhân viên đã INACTIVE,
+      // bị chặn tại đây (không còn fallback "cho qua" với role 'authenticated').
+      let profileRes: any;
       try {
-        const profileRes = await this.authService.getCurrentUserProfile(user.id);
-        request.user = {
-          ...user,
-          role: profileRes.role,
-          type: profileRes.type,
-          branch_id: profileRes.branch_id,
-          profile: profileRes.profile,
-        };
+        profileRes = await this.authService.getCurrentUserProfile(user.id);
       } catch {
-        // Fallback tối thiểu nếu chưa liên kết bảng
-        request.user = user;
+        profileRes = null;
       }
+      if (!profileRes?.role || !profileRes?.profile) {
+        throw new ForbiddenException(
+          'Tài khoản chưa được liên kết hồ sơ khách hàng/nhân viên hoặc đã bị vô hiệu hóa',
+        );
+      }
+
+      request.user = {
+        ...user,
+        role: profileRes.role,
+        type: profileRes.type,
+        branch_id: profileRes.branch_id,
+        profile: profileRes.profile,
+      };
 
       return true;
     } catch (err: any) {
-      if (err instanceof UnauthorizedException) throw err;
+      if (err instanceof UnauthorizedException || err instanceof ForbiddenException) throw err;
       throw new UnauthorizedException('Phiên đăng nhập không hợp lệ hoặc đã hết hạn');
     }
   }

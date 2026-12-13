@@ -1,4 +1,4 @@
-import { ExecutionContext, Injectable } from '@nestjs/common';
+import { ExecutionContext, ForbiddenException, Injectable } from '@nestjs/common';
 import { JwtAuthGuard } from './jwt-auth.guard';
 
 /**
@@ -13,6 +13,15 @@ export class OptionalJwtAuthGuard extends JwtAuthGuard {
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
       return true;
     }
-    return super.canActivate(context);
+    try {
+      return await super.canActivate(context);
+    } catch (err) {
+      // Token hợp lệ nhưng chưa liên kết hồ sơ -> xem như khách vãng lai (chỉ đọc dữ liệu công khai)
+      if (err instanceof ForbiddenException) {
+        request.user = undefined;
+        return true;
+      }
+      throw err;
+    }
   }
 }

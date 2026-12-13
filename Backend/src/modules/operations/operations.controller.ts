@@ -42,6 +42,6 @@ export class OperationsController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Thực hiện thủ tục Check-in tiếp nhận trả xe và kiểm tra hư hại' })
   async checkin(@Body() dto: CheckinAgreementDto, @CurrentUser() user: any) {
-    return this.operationsService.checkinAgreement(dto, user.id);
+    return this.operationsService.checkinAgreement(dto, user.id, user);
   }
 }

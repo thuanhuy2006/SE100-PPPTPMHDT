@@ -12,6 +12,7 @@ import {
   AlternativeSuggestion,
 } from '@shared/types';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+import { applyWritePlan, WritePlanOp } from '../../core/supabase/write-plan';
 import { CreateBookingDto } from './dto/create-booking.dto';
 import { AssignVehicleDto } from './dto/assign-vehicle.dto';
 import { QueryAgreementDto } from './dto/query-agreement.dto';
@@ -1247,63 +1248,138 @@ export class RentalAgreementsService {
     const effectiveCancelReason: CancelReason =
       callerUser?.role === 'CUSTOMER' ? 'CUSTOMER_CANCELLED' : cancelReasonType;
 
-    if (['COMPLETED', 'CANCELLED'].includes(agreement.status)) {
+    // Chỉ huỷ được khi khách CHƯA nhận xe. Hợp đồng CHECKED_OUT / INCIDENT_PROCESSING phải
+    // đi qua check-in hoặc xử lý sự cố (TERMINATE_TRIP), tránh xe đang ở ngoài bị đặt về AVAILABLE
+    // và khách vẫn được hoàn cọc.
+    if (!['PENDING_DEPOSIT', 'CONFIRMED'].includes(agreement.status)) {
       throw new BadRequestException(`Cannot cancel an agreement in '${agreement.status}' status`);
     }
-
-    // Release any assigned physical vehicles back to AVAILABLE
-    for (const item of agreement.items || []) {
-      if (item.vehicle_id) {
-        await client
-          .from('vehicles')
-          .update({ status: 'AVAILABLE' })
-          .eq('vehicle_id', item.vehicle_id);
-      }
-      await client
-        .from('rental_agreement_items')
-        .update({ status: 'CANCELLED' })
-        .eq('item_id', item.item_id);
+    if ((agreement.items || []).some((item: any) => item.status === 'CHECKED_OUT' || item.actual_pickup_at)) {
+      throw new BadRequestException(
+        'Cannot cancel an agreement whose vehicle has already been handed over to the customer',
+      );
     }
 
-    // Determine deposit refund vs forfeiture policy (Section 6.6 & Scenarios 1, 2, 3)
+    // Hoàn tiền: tính theo số tiền khách THỰC SỰ đã trả (cọc + tiền thuê, trừ phần đã đảo / đã hoàn).
+    // - Lý do được hoàn (khách tự huỷ đúng hạn, lỗi công ty): hoàn toàn bộ.
+    // - Lý do mất cọc (NO_SHOW, CUSTOMER_FAULT, PAYMENT_FAILED): giữ lại tiền cọc, vẫn hoàn phần tiền thuê đã trả thêm.
     const refundableReasons: CancelReason[] = ['CUSTOMER_CANCELLED', 'COMPANY_FAULT'];
-    const hasPaidDeposit = ['DEPOSITED', 'FULLY_PAID'].includes(agreement.payment_status);
-    const refundAmount =
-      hasPaidDeposit && refundableReasons.includes(effectiveCancelReason)
-        ? Number(agreement.deposit_amount || 0)
-        : 0;
+    const netPaid = await this.computeNetPaidAmount(agreement);
+    const depositAmount = Number(agreement.deposit_amount || 0);
+    const refundAmount = refundableReasons.includes(effectiveCancelReason)
+      ? netPaid
+      : Math.max(0, netPaid - depositAmount);
+    const forfeitedAmount = Math.max(0, netPaid - refundAmount);
 
-    await client
-      .from('rental_agreements')
-      .update({
-        status: 'CANCELLED',
-        cancel_reason: effectiveCancelReason,
-        booking_expires_at: null,
-        note: reason ? `${agreement.note ? agreement.note + ' | ' : ''}Cancelled: ${reason}` : agreement.note,
-      })
-      .eq('agreement_id', agreementId);
+    // Toàn bộ thay đổi ghi trong MỘT transaction: hợp đồng (có điều kiện trạng thái), item, xe, phiếu hoàn tiền
+    const ops: WritePlanOp[] = [
+      {
+        op: 'update',
+        table: 'rental_agreements',
+        label: 'cancel agreement',
+        match: { agreement_id: agreementId, status: { in: ['PENDING_DEPOSIT', 'CONFIRMED'] } },
+        min_rows: 1,
+        values: {
+          status: 'CANCELLED',
+          cancel_reason: effectiveCancelReason,
+          booking_expires_at: null,
+          note: reason ? `${agreement.note ? agreement.note + ' | ' : ''}Cancelled: ${reason}` : agreement.note,
+        },
+      },
+    ];
+
+    for (const item of agreement.items || []) {
+      ops.push({
+        op: 'update',
+        table: 'rental_agreement_items',
+        match: { item_id: item.item_id },
+        values: { status: 'CANCELLED' },
+      });
+      // Release assigned physical vehicles back to AVAILABLE (chỉ khi xe đang giữ chỗ, không đụng xe đang thuê / bảo dưỡng)
+      if (item.vehicle_id) {
+        ops.push({
+          op: 'update',
+          table: 'vehicles',
+          match: { vehicle_id: item.vehicle_id, status: { in: ['RESERVED', 'AVAILABLE'] } },
+          values: { status: 'AVAILABLE' },
+        });
+      }
+    }
 
     if (refundAmount > 0) {
-      await client.from('payment_transactions').insert({
-        agreement_id: agreementId,
-        branch_id: agreement.pickup_branch_id,
-        transaction_type: 'REFUND',
-        payment_method: 'BANK_TRANSFER',
-        amount: refundAmount,
-        status: 'SUCCESS',
+      ops.push({
+        op: 'insert',
+        table: 'payment_transactions',
+        values: {
+          agreement_id: agreementId,
+          branch_id: agreement.pickup_branch_id,
+          transaction_type: 'REFUND',
+          payment_method: 'BANK_TRANSFER',
+          amount: refundAmount,
+          status: 'SUCCESS',
+          reason: `Refund on cancellation (${effectiveCancelReason})`,
+        },
       });
     }
+
+    await applyWritePlan(client, ops);
 
     return {
       success: true,
       message:
-        refundAmount > 0
-          ? `Agreement cancelled (${effectiveCancelReason}). 100% deposit (${refundAmount} VND) refunded.`
-          : `Agreement cancelled (${effectiveCancelReason}). Deposit forfeited.`,
+        forfeitedAmount > 0
+          ? `Agreement cancelled (${effectiveCancelReason}). Deposit (${forfeitedAmount} VND) forfeited, ${refundAmount} VND refunded.`
+          : `Agreement cancelled (${effectiveCancelReason}). ${refundAmount} VND refunded.`,
       agreement_id: agreementId,
       cancel_reason: effectiveCancelReason,
       refund_amount: refundAmount,
+      forfeited_amount: forfeitedAmount,
     };
+  }
+
+  /**
+   * Số tiền khách đã trả thực tế cho hợp đồng (DEPOSIT + RENTAL_PAYMENT thành công),
+   * trừ các giao dịch đã bị đảo (REVERSAL) và các khoản đã hoàn (REFUND).
+   * Dữ liệu cũ không có giao dịch: suy ra từ payment_status / remaining_amount.
+   */
+  private async computeNetPaidAmount(agreement: any): Promise<number> {
+    const { data: txs } = await this.supabaseService
+      .getClient()
+      .from('payment_transactions')
+      .select('transaction_id, transaction_type, amount, status, related_transaction_id')
+      .eq('agreement_id', agreement.agreement_id)
+      .eq('status', 'SUCCESS');
+
+    const list: any[] = Array.isArray(txs) ? txs : [];
+    const typeById = new Map<string, string>(list.map((t) => [t.transaction_id, t.transaction_type]));
+    let net = 0;
+    let hasPayment = false;
+
+    for (const tx of list) {
+      const amount = Number(tx.amount || 0);
+      if (tx.transaction_type === 'DEPOSIT' || tx.transaction_type === 'RENTAL_PAYMENT') {
+        net += amount;
+        hasPayment = true;
+      } else if (tx.transaction_type === 'REFUND') {
+        net -= amount;
+      } else if (tx.transaction_type === 'REVERSAL') {
+        const originalType = typeById.get(tx.related_transaction_id);
+        if (originalType === 'DEPOSIT' || originalType === 'RENTAL_PAYMENT') net -= amount;
+        if (originalType === 'REFUND') net += amount;
+      }
+    }
+
+    if (!hasPayment) {
+      if (!['DEPOSITED', 'FULLY_PAID'].includes(agreement.payment_status)) return 0;
+      const payable = Number(agreement.total_rental_amount || 0) - Number(agreement.discount_amount || 0);
+      const deposit = Number(agreement.deposit_amount || 0);
+      net =
+        agreement.payment_status === 'FULLY_PAID'
+          ? Math.max(deposit, payable)
+          : Math.max(deposit, payable - Number(agreement.remaining_amount || 0));
+    }
+
+    return Math.max(0, Math.round(net));
   }
 
   /**
