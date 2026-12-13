@@ -11,6 +11,8 @@ export interface BranchScopedUser {
   };
 }
 
+const KNOWN_ROLES = ['ADMIN', 'MANAGER', 'STAFF', 'CUSTOMER'];
+
 /**
  * Returns the enforced branch_id for MANAGER/STAFF callers, or null for ADMIN / CUSTOMER / unscoped internal calls.
  * Throws 403 Forbidden if a MANAGER/STAFF account has no branch assigned.
@@ -18,6 +20,11 @@ export interface BranchScopedUser {
 export function getRestrictedBranchId(user?: BranchScopedUser | null): string | null {
   if (!user || !user.role || user.role === 'ADMIN' || user.role === 'CUSTOMER') {
     return null;
+  }
+
+  if (!KNOWN_ROLES.includes(user.role)) {
+    // Fail-closed: vai trò lạ (vd. 'authenticated' của Supabase) không được coi là ADMIN
+    throw new ForbiddenException('Vai trò tài khoản không hợp lệ');
   }
 
   if (user.role === 'MANAGER' || user.role === 'STAFF') {

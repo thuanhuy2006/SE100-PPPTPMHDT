@@ -39,6 +39,7 @@ describe('BE3-07: Branch Isolation & Master Data CRUD', () => {
     it('returns null for ADMIN and enforces own branch for STAFF/MANAGER', () => {
       expect(getRestrictedBranchId(adminUser)).toBeNull();
       expect(getRestrictedBranchId(staffBranchA)).toBe('branch-A');
+      expect(() => getRestrictedBranchId({ id: 'u', role: 'authenticated' })).toThrow();
       expect(resolveScopedBranchId(staffBranchA, undefined)).toBe('branch-A');
       expect(resolveScopedBranchId(adminUser, 'branch-B')).toBe('branch-B');
     });
