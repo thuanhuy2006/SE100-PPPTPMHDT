@@ -1,7 +1,13 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import * as crypto from 'crypto';
-import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { PaymentsService } from './payments.service';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { RentalAgreementsService } from '../rental-agreements/rental-agreements.service';
@@ -13,45 +19,89 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow)', () => {
   let mockRentalService: any;
   let mockDebtsService: any;
   let mockConfigService: any;
+  let txnRow: any;
+  let agreementRow: any;
+  let debtRow: any;
+  let insertedRows: any[];
+  let updateCalls: any[];
+  let pendingUpdateAffects: number;
+
+  const signedCallback = (params: Record<string, string>, secret = 'TEST_SECRET') => {
+    const signData = Object.keys(params)
+      .sort()
+      .map((k) => `${k}=${encodeURIComponent(params[k]).replace(/%20/g, '+')}`)
+      .join('&');
+    const hash = crypto.createHmac('sha512', secret).update(Buffer.from(signData, 'utf-8')).digest('hex');
+    return { ...params, vnp_SecureHash: hash } as any;
+  };
 
   beforeEach(async () => {
+    txnRow = {
+      transaction_id: 'txn-123',
+      agreement_id: 'agr-1',
+      transaction_type: 'DEPOSIT',
+      payment_method: 'VNPAY',
+      amount: 150000,
+      status: 'PENDING',
+    };
+    agreementRow = {
+      agreement_id: 'agr-1',
+      customer_id: 'c-1',
+      pickup_branch_id: 'b-1',
+      status: 'PENDING_DEPOSIT',
+      deposit_amount: 150000,
+      remaining_amount: 350000,
+    };
+    debtRow = { debt_id: 'debt-1', customer_id: 'c-1', amount: 200000, status: 'UNPAID' };
+    insertedRows = [];
+    updateCalls = [];
+    pendingUpdateAffects = 1;
+
+    const rowFor = (table: string) =>
+      table === 'rental_agreements' ? agreementRow : table === 'receivable_debts' ? debtRow : txnRow;
+
     mockSupabaseService = {
       getClient: jest.fn().mockReturnValue({
-        from: jest.fn().mockImplementation((table: string) => {
-          return {
-            insert: jest.fn().mockImplementation((insertData: any) => ({
+        from: jest.fn().mockImplementation((table: string) => ({
+          insert: jest.fn().mockImplementation((insertData: any) => {
+            insertedRows.push({ table, ...insertData });
+            return {
               select: jest.fn().mockReturnValue({
-                single: jest.fn().mockImplementation(() =>
-                  Promise.resolve({
-                    data: {
-                      transaction_id: 'txn-123',
-                      status: insertData.status || 'SUCCESS',
-                      amount: insertData.amount || 300000,
-                    },
-                    error: null,
-                  }),
-                ),
-              }),
-            })),
-            update: jest.fn().mockReturnValue({
-              eq: jest.fn().mockResolvedValue({ error: null }),
-            }),
-            select: jest.fn().mockReturnValue({
-              eq: jest.fn().mockReturnValue({
                 single: jest.fn().mockResolvedValue({
                   data: {
                     transaction_id: 'txn-123',
-                    agreement_id: 'agr-1',
-                    transaction_type: 'DEPOSIT',
-                    amount: 150000,
-                    status: 'PENDING',
+                    status: insertData.status || 'SUCCESS',
+                    amount: insertData.amount || 300000,
                   },
                   error: null,
                 }),
               }),
+            };
+          }),
+          update: jest.fn().mockImplementation((payload: any) => {
+            const call: any = { table, payload, filters: [] as any[] };
+            updateCalls.push(call);
+            const chain: any = {
+              eq: jest.fn().mockImplementation((col: string, val: any) => {
+                call.filters.push([col, val]);
+                return chain;
+              }),
+              select: jest.fn().mockImplementation(() =>
+                Promise.resolve({
+                  data: pendingUpdateAffects ? [{ transaction_id: 'txn-123' }] : [],
+                  error: null,
+                }),
+              ),
+              then: (resolve: any, reject: any) => Promise.resolve({ error: null }).then(resolve, reject),
+            };
+            return chain;
+          }),
+          select: jest.fn().mockReturnValue({
+            eq: jest.fn().mockReturnValue({
+              single: jest.fn().mockImplementation(() => Promise.resolve({ data: rowFor(table), error: null })),
             }),
-          };
-        }),
+          }),
+        })),
       }),
     };
 
@@ -63,6 +113,7 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow)', () => {
     mockDebtsService = {
       create: jest.fn(),
       findAll: jest.fn(),
+      update: jest.fn(),
     };
 
     mockConfigService = {
@@ -159,6 +210,100 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow)', () => {
 
       expect(callback.success).toBe(false);
       expect(callback.message).toContain('failed');
+    });
+
+    it('Không còn khóa VNPAY mặc định: thiếu VNP_HASH_SECRET thì callback bị từ chối', async () => {
+      mockConfigService.get.mockImplementation(() => null);
+      const forged = signedCallback(
+        { vnp_Amount: '15000000', vnp_ResponseCode: '00', vnp_TxnRef: 'txn-123' },
+        'DEMOHASHSECRET',
+      );
+      await expect(service.handleVnPayCallback(forged)).rejects.toThrow(ServiceUnavailableException);
+      expect(updateCalls).toHaveLength(0);
+    });
+
+    it('Callback lặp lại (tải lại trang) không ghi nhận tiền lần 2', async () => {
+      txnRow.status = 'SUCCESS';
+      txnRow.transaction_type = 'RENTAL_PAYMENT';
+      const res = await service.handleVnPayCallback(
+        signedCallback({ vnp_Amount: '15000000', vnp_ResponseCode: '00', vnp_TxnRef: 'txn-123' }),
+      );
+      expect(res.message).toContain('already processed');
+      expect(mockRentalService.confirmRentalPayment).not.toHaveBeenCalled();
+      expect(updateCalls).toHaveLength(0);
+    });
+
+    it('Hai callback song song: chỉ bản cập nhật được PENDING -> SUCCESS mới cộng tiền', async () => {
+      txnRow.transaction_type = 'RENTAL_PAYMENT';
+      pendingUpdateAffects = 0;
+      const res = await service.handleVnPayCallback(
+        signedCallback({ vnp_Amount: '15000000', vnp_ResponseCode: '00', vnp_TxnRef: 'txn-123' }),
+      );
+      expect(res.message).toContain('already processed');
+      expect(mockRentalService.confirmRentalPayment).not.toHaveBeenCalled();
+    });
+
+    it('Callback có số tiền lệch với giao dịch thì đánh FAILED, không xác nhận cọc', async () => {
+      const res = await service.handleVnPayCallback(
+        signedCallback({ vnp_Amount: '100000', vnp_ResponseCode: '00', vnp_TxnRef: 'txn-123' }),
+      );
+      expect(res.success).toBe(false);
+      expect(mockRentalService.confirmDeposit).not.toHaveBeenCalled();
+      expect(updateCalls[0].payload.status).toBe('FAILED');
+    });
+
+    it('CUSTOMER đặt cọc VNPAY: số tiền lấy theo deposit_amount, bỏ qua số client gửi', async () => {
+      await service.createPayment(
+        { agreement_id: 'agr-1', amount: 1000, payment_method: 'VNPAY', transaction_type: 'DEPOSIT' },
+        { role: 'CUSTOMER', profile: { id: 'c-1' } },
+      );
+      expect(insertedRows[0].amount).toBe(150000);
+      expect(insertedRows[0].branch_id).toBe('b-1');
+    });
+
+    it('CUSTOMER không được thanh toán hợp đồng của người khác', async () => {
+      await expect(
+        service.createPayment(
+          { agreement_id: 'agr-1', amount: 150000, payment_method: 'VNPAY', transaction_type: 'DEPOSIT' },
+          { role: 'CUSTOMER', profile: { id: 'c-other' } },
+        ),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('CUSTOMER không được trả công nợ của người khác', async () => {
+      await expect(
+        service.createPayment(
+          { debt_id: 'debt-1', amount: 1000, payment_method: 'VNPAY', transaction_type: 'DEBT_PAYMENT' },
+          { role: 'CUSTOMER', profile: { id: 'c-other' } },
+        ),
+      ).rejects.toThrow(ForbiddenException);
+      expect(insertedRows).toHaveLength(0);
+    });
+
+    it('CUSTOMER trả công nợ của mình: số tiền đúng bằng khoản nợ', async () => {
+      await service.createPayment(
+        { debt_id: 'debt-1', amount: 1000, payment_method: 'VNPAY', transaction_type: 'DEBT_PAYMENT' },
+        { role: 'CUSTOMER', profile: { id: 'c-1' } },
+      );
+      expect(insertedRows[0].amount).toBe(200000);
+    });
+
+    it('Thanh toán tiền thuê vượt số còn lại bị từ chối', async () => {
+      await expect(
+        service.createPayment(
+          { agreement_id: 'agr-1', amount: 999999, payment_method: 'VNPAY', transaction_type: 'RENTAL_PAYMENT' },
+          { role: 'CUSTOMER', profile: { id: 'c-1' } },
+        ),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('CUSTOMER không được tự tạo giao dịch REFUND', async () => {
+      await expect(
+        service.createPayment(
+          { agreement_id: 'agr-1', amount: 150000, payment_method: 'VNPAY', transaction_type: 'REFUND' },
+          { role: 'CUSTOMER', profile: { id: 'c-1' } },
+        ),
+      ).rejects.toThrow(ForbiddenException);
     });
   });
 });

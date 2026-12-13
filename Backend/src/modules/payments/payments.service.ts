@@ -5,6 +5,7 @@ import {
   ForbiddenException,
   ConflictException,
   NotImplementedException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as crypto from 'crypto';
@@ -107,19 +108,12 @@ export class PaymentsService {
     }
 
     if (dto.payment_method === 'VNPAY') {
-      if (callerUser?.role === 'CUSTOMER' && dto.agreement_id) {
-        const { data: ag } = await this.supabaseService
-          .getClient()
-          .from('rental_agreements')
-          .select('customer_id')
-          .eq('agreement_id', dto.agreement_id)
-          .single();
+      // Kiểm tra cấu hình VNPAY trước khi ghi giao dịch
+      this.getVnPayConfig();
 
-        const ownCustomerId = callerUser.profile?.id ?? callerUser.profile?.customer_id;
-        if (!ag || !ownCustomerId || ag.customer_id !== ownCustomerId) {
-          throw new ForbiddenException('Bạn chỉ được khởi tạo thanh toán cho hợp đồng của chính mình');
-        }
-      }
+      // Số tiền & chi nhánh do server quyết định theo hợp đồng / công nợ, không tin số client gửi lên
+      const resolved = await this.resolveOnlinePayment(dto, callerUser);
+      dto = { ...dto, amount: resolved.amount, branch_id: resolved.branch_id ?? dto.branch_id };
 
       // 1. Insert pending transaction
       const { data: transaction, error } = await this.supabaseService
@@ -304,6 +298,115 @@ export class PaymentsService {
   }
 
   /**
+   * Đọc cấu hình VNPAY. Bắt buộc có VNP_TMN_CODE và VNP_HASH_SECRET:
+   * không còn khóa mặc định 'DEMOHASHSECRET' (ai biết khóa này cũng giả được callback).
+   */
+  private getVnPayConfig(): { tmnCode: string; secretKey: string; vnpUrl: string; returnUrl: string } {
+    const tmnCode = this.configService.get<string>('VNP_TMN_CODE');
+    const secretKey = this.configService.get<string>('VNP_HASH_SECRET');
+    if (!tmnCode || !secretKey) {
+      throw new ServiceUnavailableException(
+        'Cổng VNPAY chưa được cấu hình (thiếu VNP_TMN_CODE / VNP_HASH_SECRET trong .env)',
+      );
+    }
+    return {
+      tmnCode,
+      secretKey,
+      vnpUrl:
+        this.configService.get<string>('VNP_URL') || 'https://sandbox.vnpayment.vn/paymentv2/vpcpay.html',
+      returnUrl:
+        this.configService.get<string>('VNP_RETURN_URL') || 'http://localhost:5000/api/v1/payments/vnpay-callback',
+    };
+  }
+
+  /**
+   * Xác định số tiền hợp lệ cho thanh toán online (VNPAY):
+   * - DEPOSIT: đúng bằng deposit_amount của hợp đồng đang PENDING_DEPOSIT.
+   * - RENTAL_PAYMENT: không vượt quá remaining_amount của hợp đồng.
+   * - DEBT_PAYMENT: đúng bằng số tiền khoản nợ UNPAID.
+   * CUSTOMER chỉ được thanh toán hợp đồng / công nợ của chính mình và không được tạo REFUND.
+   */
+  private async resolveOnlinePayment(
+    dto: CreatePaymentDto,
+    callerUser?: any,
+  ): Promise<{ amount: number; branch_id?: string | null }> {
+    const client = this.supabaseService.getClient();
+    const isCustomer = callerUser?.role === 'CUSTOMER';
+    const ownCustomerId = isCustomer
+      ? callerUser.profile?.id ?? callerUser.profile?.customer_id
+      : undefined;
+
+    if (isCustomer && !ownCustomerId) {
+      throw new ForbiddenException('Không xác định được hồ sơ khách hàng của tài khoản');
+    }
+    if (isCustomer && !['DEPOSIT', 'RENTAL_PAYMENT', 'DEBT_PAYMENT'].includes(dto.transaction_type)) {
+      throw new ForbiddenException('Khách hàng chỉ được thanh toán cọc, tiền thuê hoặc công nợ');
+    }
+
+    if (dto.transaction_type === 'DEBT_PAYMENT') {
+      if (!dto.debt_id) {
+        throw new BadRequestException('Thiếu debt_id cho thanh toán công nợ');
+      }
+      const { data: debt } = await client
+        .from('receivable_debts')
+        .select('debt_id, customer_id, amount, status')
+        .eq('debt_id', dto.debt_id)
+        .single();
+      if (!debt) {
+        throw new NotFoundException(`Không tìm thấy khoản nợ '${dto.debt_id}'`);
+      }
+      if (isCustomer && debt.customer_id !== ownCustomerId) {
+        throw new ForbiddenException('Bạn chỉ được thanh toán công nợ của chính mình');
+      }
+      if (debt.status !== 'UNPAID') {
+        throw new BadRequestException(`Khoản nợ đang ở trạng thái '${debt.status}', không thể thanh toán`);
+      }
+      return { amount: Number(debt.amount) };
+    }
+
+    if (!dto.agreement_id) {
+      if (isCustomer) {
+        throw new BadRequestException('Thiếu agreement_id cho thanh toán hợp đồng');
+      }
+      return { amount: dto.amount };
+    }
+
+    const { data: ag } = await client
+      .from('rental_agreements')
+      .select('agreement_id, customer_id, pickup_branch_id, status, deposit_amount, remaining_amount')
+      .eq('agreement_id', dto.agreement_id)
+      .single();
+    if (!ag) {
+      throw new NotFoundException(`Không tìm thấy hợp đồng '${dto.agreement_id}'`);
+    }
+    if (isCustomer && ag.customer_id !== ownCustomerId) {
+      throw new ForbiddenException('Bạn chỉ được khởi tạo thanh toán cho hợp đồng của chính mình');
+    }
+
+    if (dto.transaction_type === 'DEPOSIT') {
+      if (ag.status !== 'PENDING_DEPOSIT') {
+        throw new BadRequestException(`Hợp đồng đang ở trạng thái '${ag.status}', không cần đặt cọc`);
+      }
+      return { amount: Number(ag.deposit_amount), branch_id: ag.pickup_branch_id };
+    }
+
+    if (dto.transaction_type === 'RENTAL_PAYMENT') {
+      const remaining = Number(ag.remaining_amount) || 0;
+      if (remaining <= 0) {
+        throw new BadRequestException('Hợp đồng đã thanh toán đủ');
+      }
+      if (dto.amount > remaining) {
+        throw new BadRequestException(
+          `Số tiền thanh toán (${dto.amount}) vượt quá số còn lại của hợp đồng (${remaining})`,
+        );
+      }
+      return { amount: dto.amount, branch_id: ag.pickup_branch_id };
+    }
+
+    return { amount: dto.amount, branch_id: ag.pickup_branch_id };
+  }
+
+  /**
    * TODO [PAYMENT-02] Build VNPAY Payment Gateway URL
    * Assigned to: TRẠNG
    *
@@ -314,11 +417,7 @@ export class PaymentsService {
    * Input: `transactionId: string`, `amount: number`, `orderInfo: string`
    */
   async generateVnPayUrl(transactionId: string, amount: number, orderInfo: string): Promise<string> {
-    const tmnCode = this.configService.get<string>('VNP_TMN_CODE') || 'DEMOTMNCODE';
-    const secretKey = this.configService.get<string>('VNP_HASH_SECRET') || 'DEMOHASHSECRET';
-    const vnpUrl = this.configService.get<string>('VNP_URL') || 'https://sandbox.vnpayment.vn/paymentv2/vpcpay.html';
-    const returnUrl =
-      this.configService.get<string>('VNP_RETURN_URL') || 'http://localhost:5000/api/v1/payments/vnpay-callback';
+    const { tmnCode, secretKey, vnpUrl, returnUrl } = this.getVnPayConfig();
 
     const now = new Date();
     const pad = (n: number) => n.toString().padStart(2, '0');
@@ -367,7 +466,7 @@ export class PaymentsService {
    * Input: `query: VnPayCallbackDto`
    */
   async handleVnPayCallback(query: VnPayCallbackDto): Promise<{ success: boolean; message: string }> {
-    const secretKey = this.configService.get<string>('VNP_HASH_SECRET') || 'DEMOHASHSECRET';
+    const { secretKey } = this.getVnPayConfig();
     const receivedHash = query.vnp_SecureHash;
 
     if (!receivedHash) {
@@ -391,7 +490,9 @@ export class PaymentsService {
     const hmac = crypto.createHmac('sha512', secretKey);
     const calculatedHash = hmac.update(Buffer.from(signData, 'utf-8')).digest('hex');
 
-    if (calculatedHash.toLowerCase() !== receivedHash.toLowerCase()) {
+    const calcBuf = Buffer.from(calculatedHash.toLowerCase(), 'utf-8');
+    const recvBuf = Buffer.from(String(receivedHash).toLowerCase(), 'utf-8');
+    if (calcBuf.length !== recvBuf.length || !crypto.timingSafeEqual(calcBuf, recvBuf)) {
       throw new BadRequestException('Invalid VNPAY checksum signature');
     }
 
@@ -412,9 +513,33 @@ export class PaymentsService {
       throw new NotFoundException(`Transaction ${transactionId} not found`);
     }
 
+    // Idempotent: chỉ xử lý giao dịch VNPAY còn PENDING. Tải lại trang return / IPN gửi lại
+    // sẽ không ghi nhận tiền lần nữa.
+    if (transaction.payment_method !== 'VNPAY') {
+      throw new BadRequestException('Giao dịch không phải thanh toán VNPAY');
+    }
+    if (transaction.status !== 'PENDING') {
+      return {
+        success: transaction.status === 'SUCCESS',
+        message: `Transaction already processed with status ${transaction.status}`,
+      };
+    }
+
     if (query.vnp_ResponseCode === '00') {
-      // 1. Mark transaction as SUCCESS
-      await this.supabaseService
+      // Số tiền VNPAY báo về (x100) phải khớp số tiền đã khởi tạo
+      const expectedAmount = Math.round(Number(transaction.amount)) * 100;
+      if (!query.vnp_Amount || Number(query.vnp_Amount) !== expectedAmount) {
+        await this.supabaseService
+          .getClient()
+          .from('payment_transactions')
+          .update({ status: 'FAILED', updated_at: new Date().toISOString() })
+          .eq('transaction_id', transactionId)
+          .eq('status', 'PENDING');
+        return { success: false, message: 'VNPAY amount does not match the initiated transaction' };
+      }
+
+      // 1. Mark transaction as SUCCESS (chỉ khi vẫn còn PENDING – chống xử lý song song)
+      const { data: updatedRows, error: updateError } = await this.supabaseService
         .getClient()
         .from('payment_transactions')
         .update({
@@ -422,7 +547,16 @@ export class PaymentsService {
           provider_transaction_id: query.vnp_TransactionNo || null,
           updated_at: new Date().toISOString(),
         })
-        .eq('transaction_id', transactionId);
+        .eq('transaction_id', transactionId)
+        .eq('status', 'PENDING')
+        .select('transaction_id');
+
+      if (updateError) {
+        throw new BadRequestException(`Failed to update transaction: ${updateError.message}`);
+      }
+      if (!updatedRows || updatedRows.length === 0) {
+        return { success: true, message: 'Transaction already processed' };
+      }
 
       // 2. Cascade state updates
       if (transaction.transaction_type === 'DEPOSIT' && transaction.agreement_id) {
@@ -464,7 +598,8 @@ export class PaymentsService {
         status: 'FAILED',
         updated_at: new Date().toISOString(),
       })
-      .eq('transaction_id', transactionId);
+      .eq('transaction_id', transactionId)
+      .eq('status', 'PENDING');
 
     return { success: false, message: `Payment failed with VNPAY response code: ${query.vnp_ResponseCode}` };
   }
