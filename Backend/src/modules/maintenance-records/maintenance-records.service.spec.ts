@@ -384,4 +384,92 @@ describe('MaintenanceRecordsService (BE3-05)', () => {
 
     await expect(service.cancel('mnt-1')).rejects.toThrow(BadRequestException);
   });
+
+  it('complete rolls back maintenance record to IN_PROGRESS when vehicle status update fails', async () => {
+    const mntCalls: any[] = [];
+    let mntCall = 0;
+    let vehCall = 0;
+
+    mockSupabaseService.getClient.mockReturnValue({
+      from: (table: string) => {
+        if (table === 'maintenance_records') {
+          mntCall++;
+          if (mntCall === 1) {
+            return makeQueryChain(
+              {
+                data: {
+                  record_id: 'mnt-1',
+                  vehicle_id: 'veh-1',
+                  work_summary: 'Thay nhớt',
+                  cost: 200000,
+                  odo_at_maintenance: 12000,
+                  next_maintenance_odo: 14000,
+                  status: 'IN_PROGRESS',
+                },
+                error: null,
+              },
+              mntCalls,
+            );
+          }
+          if (mntCall === 2) {
+            return makeQueryChain(
+              { data: { record_id: 'mnt-1', status: 'COMPLETED' }, error: null },
+              mntCalls,
+            );
+          }
+          // 3rd call: rollback update
+          return makeQueryChain({ data: null, error: null }, mntCalls);
+        }
+        vehCall++;
+        if (vehCall === 1) {
+          return makeQueryChain({
+            data: { vehicle_id: 'veh-1', odometer: 12000, maintenance_interval_km: 2000, status: 'MAINTENANCE' },
+            error: null,
+          });
+        }
+        return makeQueryChain({ data: null, error: { message: 'vehicle lock timeout' } });
+      },
+    });
+
+    await expect(service.complete('mnt-1', { cost: 350000 })).rejects.toThrow(BadRequestException);
+    expect(
+      mntCalls.some(
+        (c) =>
+          c[0] === 'update' &&
+          c[1].status === 'IN_PROGRESS' &&
+          c[1].cost === 200000 &&
+          c[1].completed_at === null,
+      ),
+    ).toBe(true);
+  });
+
+  it('cancel checks vehicle update error and rolls back maintenance record to IN_PROGRESS', async () => {
+    const mntCalls: any[] = [];
+    let mntCall = 0;
+
+    mockSupabaseService.getClient.mockReturnValue({
+      from: (table: string) => {
+        if (table === 'maintenance_records') {
+          mntCall++;
+          if (mntCall === 1) {
+            return makeQueryChain(
+              { data: { record_id: 'mnt-1', vehicle_id: 'veh-1', status: 'IN_PROGRESS' }, error: null },
+              mntCalls,
+            );
+          }
+          if (mntCall === 2) {
+            return makeQueryChain(
+              { data: { record_id: 'mnt-1', vehicle_id: 'veh-1', status: 'CANCELLED' }, error: null },
+              mntCalls,
+            );
+          }
+          return makeQueryChain({ data: null, error: null }, mntCalls);
+        }
+        return makeQueryChain({ data: null, error: { message: 'vehicle update failed' } });
+      },
+    });
+
+    await expect(service.cancel('mnt-1')).rejects.toThrow(BadRequestException);
+    expect(mntCalls.some((c) => c[0] === 'update' && c[1].status === 'IN_PROGRESS')).toBe(true);
+  });
 });

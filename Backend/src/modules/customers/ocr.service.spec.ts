@@ -1,10 +1,14 @@
 import { ConfigService } from '@nestjs/config';
 import {
+  downloadOcrImage,
+  FptAiOcrProvider,
   HttpOcrProvider,
+  isPublicIpAddress,
   normalizeLicenseClass,
   normalizeOcrDate,
   OcrProvider,
   OcrService,
+  TesseractOcrProvider,
 } from './ocr.service';
 
 function makeConfigService(values: Record<string, string | undefined> = {}): ConfigService {
@@ -222,5 +226,234 @@ describe('OcrService (BE3-06)', () => {
         global.fetch = originalFetch;
       }
     });
+
+    it('TesseractOcrProvider reads real image buffer locally without OCR_API_URL and parses CCCD fields', async () => {
+      const mockRecognize = jest.fn().mockResolvedValue({
+        text: [
+          'Số / No.: 079201009999',
+          'Họ và tên: LE MINH TUAN',
+          'Ngày sinh: 22/07/1997',
+          'Quốc tịch: Việt Nam',
+          'Có giá trị đến: 22/07/2037',
+        ].join('\n'),
+        confidence: 0.89,
+      });
+
+      const provider = new TesseractOcrProvider('vie+eng', mockRecognize);
+      const service = new OcrService(makeConfigService());
+      service.setProvider(provider);
+
+      const imageBuffer = Buffer.alloc(512, 0xff);
+      const res = await service.extractDocument({
+        document_type: 'CCCD',
+        file: {
+          buffer: imageBuffer,
+          originalname: 'cccd.jpg',
+          mimetype: 'image/jpeg',
+          size: imageBuffer.length,
+        },
+      });
+
+      expect(mockRecognize).toHaveBeenCalledWith(imageBuffer, 'vie+eng');
+      expect(res.success).toBe(true);
+      expect(res.provider).toBe('tesseract-local');
+      expect(res.id_number).toBe('079201009999');
+      expect(res.full_name).toBe('LE MINH TUAN');
+      expect(res.date_of_birth).toBe('1997-07-22');
+      expect(res.expiry_date).toBe('2037-07-22');
+      expect(res.warning).toBeNull();
+    });
+
+    it('TesseractOcrProvider rejects non-http(s) image URLs safely with warning', async () => {
+      const mockRecognize = jest.fn();
+      const service = new OcrService(makeConfigService());
+      service.setProvider(new TesseractOcrProvider('vie+eng', mockRecognize));
+
+      const res = await service.extractDocument({
+        document_type: 'CCCD',
+        image_url: 'file:///etc/passwd',
+      });
+
+      expect(mockRecognize).not.toHaveBeenCalled();
+      expect(res.success).toBe(false);
+      expect(res.warning).toContain('http/https');
+    });
+
+    it('TesseractOcrProvider downloads image_url via the safe downloader and only passes a Buffer to Tesseract', async () => {
+      const imageBuffer = Buffer.alloc(512, 0xaa);
+      const mockDownload = jest.fn().mockResolvedValue(imageBuffer);
+      const mockRecognize = jest.fn().mockResolvedValue({
+        text: ['Số / No.: 079201009999', 'Họ và tên: LE MINH TUAN', 'Ngày sinh: 22/07/1997'].join('\n'),
+        confidence: 0.9,
+      });
+      const service = new OcrService(makeConfigService());
+      service.setProvider(new TesseractOcrProvider('vie+eng', mockRecognize, mockDownload));
+
+      const res = await service.extractDocument({
+        document_type: 'CCCD',
+        image_url: 'https://cdn.example.com/cccd.jpg',
+      });
+
+      expect(mockDownload).toHaveBeenCalledWith('https://cdn.example.com/cccd.jpg');
+      expect(mockRecognize).toHaveBeenCalledWith(imageBuffer, 'vie+eng');
+      expect(typeof mockRecognize.mock.calls[0][0]).not.toBe('string');
+      expect(res.id_number).toBe('079201009999');
+    });
+
+    it('TesseractOcrProvider returns a manual-entry warning when image_url download is refused', async () => {
+      const mockDownload = jest.fn().mockRejectedValue(new Error('URL ảnh trỏ tới địa chỉ nội bộ'));
+      const mockRecognize = jest.fn();
+      const service = new OcrService(makeConfigService());
+      service.setProvider(new TesseractOcrProvider('vie+eng', mockRecognize, mockDownload));
+
+      const res = await service.extractDocument({
+        document_type: 'CCCD',
+        image_url: 'http://169.254.169.254/latest/meta-data/',
+      });
+
+      expect(mockRecognize).not.toHaveBeenCalled();
+      expect(res.success).toBe(false);
+      expect(res.warning).toContain('Không tải được ảnh từ URL');
+    });
+
+    it('TesseractOcrProvider with the default downloader never calls Tesseract for internal URLs', async () => {
+      const mockRecognize = jest.fn();
+      const service = new OcrService(makeConfigService());
+      service.setProvider(new TesseractOcrProvider('vie+eng', mockRecognize));
+
+      for (const url of [
+        'http://127.0.0.1/admin',
+        'http://localhost:3000/api',
+        'http://169.254.169.254/latest/meta-data/',
+        'http://[::1]/',
+      ]) {
+        const res = await service.extractDocument({ document_type: 'CCCD', image_url: url });
+        expect(res.success).toBe(false);
+      }
+      expect(mockRecognize).not.toHaveBeenCalled();
+    });
+
+    it('FptAiOcrProvider routes CCCD/DRIVER_LICENSE/PASSPORT endpoints, sends api-key header, strips N/A, and handles errorCode', async () => {
+      const originalFetch = global.fetch;
+      global.fetch = jest
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            errorCode: 0,
+            errorMessage: '',
+            data: [
+              {
+                id: '790198008888',
+                name: 'NGUYEN THU HA',
+                dob: '10/03/2000',
+                nation: 'VIỆT NAM',
+                address: 'Đà Lạt, Lâm Đồng',
+                class: 'A1',
+                date: '15/05/2023',
+                doe: 'Không thời hạn',
+                overall_score: '95.4',
+              },
+            ],
+          }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            errorCode: 3,
+            errorMessage: 'Unable to find ID card in the image',
+            data: [],
+          }),
+        }) as any;
+
+      try {
+        const service = new OcrService(makeConfigService({ FPT_AI_API_KEY: 'fpt-live-key' }));
+
+        const gplxRes = await service.extractDocument({
+          document_type: 'DRIVER_LICENSE',
+          image_url: 'https://example.com/gplx.jpg',
+        });
+
+        expect(gplxRes.success).toBe(true);
+        expect(gplxRes.provider).toBe('fpt-ai');
+        expect(gplxRes.license_number).toBe('790198008888');
+        expect(gplxRes.license_class).toBe('A1');
+        expect(gplxRes.issue_date).toBe('2023-05-15');
+        expect(gplxRes.expiry_date).toBeNull();
+        expect(gplxRes.confidence).toBe(0.95);
+        expect(global.fetch).toHaveBeenNthCalledWith(
+          1,
+          'https://api.fpt.ai/vision/dlr/vnm',
+          expect.objectContaining({
+            method: 'POST',
+            headers: { 'api-key': 'fpt-live-key' },
+          }),
+        );
+
+        const provider = new FptAiOcrProvider('fpt-live-key');
+        expect(provider.getEndpointUrl('CCCD')).toBe('https://api.fpt.ai/vision/idr/vnm');
+        expect(provider.getEndpointUrl('PASSPORT')).toBe('https://api.fpt.ai/vision/passport/vnm');
+
+        const errRes = await service.extractDocument({
+          document_type: 'CCCD',
+          image_url: 'https://example.com/blurry.jpg',
+        });
+        expect(errRes.success).toBe(false);
+        expect(errRes.warning).toContain('Unable to find ID card');
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
+  });
+});
+
+describe('OCR image_url SSRF protection', () => {
+  it('isPublicIpAddress blocks loopback, private, link-local, CGNAT, multicast and mapped addresses', () => {
+    for (const ip of [
+      '127.0.0.1',
+      '10.1.2.3',
+      '172.16.0.1',
+      '192.168.1.10',
+      '169.254.169.254',
+      '100.64.0.1',
+      '0.0.0.0',
+      '224.0.0.1',
+      '255.255.255.255',
+      '::1',
+      '::',
+      'fe80::1',
+      'fd00::1',
+      '::ffff:127.0.0.1',
+      '::ffff:7f00:1',
+      '[::1]',
+      'not-an-ip',
+    ]) {
+      expect(isPublicIpAddress(ip)).toBe(false);
+    }
+    for (const ip of ['8.8.8.8', '1.1.1.1', '2606:4700:4700::1111', '::ffff:8.8.8.8']) {
+      expect(isPublicIpAddress(ip)).toBe(true);
+    }
+  });
+
+  it('downloadOcrImage rejects internal hosts, odd ports, credentials and non-http schemes before any request', async () => {
+    for (const url of [
+      'http://127.0.0.1/x.jpg',
+      'http://169.254.169.254/latest/meta-data/',
+      'http://[::1]/x.jpg',
+      'http://[::ffff:127.0.0.1]/x.jpg',
+      'http://10.0.0.5/x.jpg',
+      'https://example.com:8443/x.jpg',
+      'https://user:pass@example.com/x.jpg',
+      'file:///etc/passwd',
+      'ftp://example.com/x.jpg',
+      'not a url',
+    ]) {
+      await expect(downloadOcrImage(url)).rejects.toThrow();
+    }
+  });
+
+  it('downloadOcrImage rejects hostnames that resolve to loopback (checked at connect time)', async () => {
+    await expect(downloadOcrImage('http://localhost/x.jpg')).rejects.toThrow(/nội bộ|ECONNREFUSED/);
+    await expect(downloadOcrImage('http://localhost/x.jpg')).rejects.not.toThrow(/ECONNREFUSED/);
   });
 });
