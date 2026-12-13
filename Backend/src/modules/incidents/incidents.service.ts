@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { IncidentReport } from '@shared/types';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+import { applyWritePlan, WritePlanOp } from '../../core/supabase/write-plan';
 import { RentalAgreementsService } from '../rental-agreements/rental-agreements.service';
 import { DebtsService } from '../debts/debts.service';
 import { CreateIncidentDto } from './dto/create-incident.dto';
@@ -235,22 +236,64 @@ export class IncidentsService {
     let compensationAmount = Number(dto.compensation_amount ?? 0);
     let refundAmount = Number(dto.refund_amount ?? 0);
 
+    // Mọi thay đổi của việc xử lý sự cố được gom vào MỘT transaction (fn_apply_write_plan).
+    const ops: WritePlanOp[] = [];
+    const debtOp = (amount: number, itemId: string | null | undefined, description: string): WritePlanOp => ({
+      op: 'insert',
+      table: 'receivable_debts',
+      values: {
+        customer_id: agreement.customer_id,
+        agreement_id: agreement.agreement_id,
+        item_id: itemId || null,
+        debt_type: 'DAMAGE_COMPENSATION',
+        amount,
+        description,
+        status: 'UNPAID',
+      },
+    });
+    const refundOp = (amount: number): WritePlanOp => ({
+      op: 'insert',
+      table: 'payment_transactions',
+      values: {
+        agreement_id: agreement.agreement_id,
+        branch_id: agreement.pickup_branch_id,
+        transaction_type: 'REFUND',
+        payment_method: 'BANK_TRANSFER',
+        amount,
+        status: 'SUCCESS',
+      },
+    });
+    const completeAgreementOp = (values: Record<string, any>): WritePlanOp => ({
+      op: 'update',
+      table: 'rental_agreements',
+      label: 'complete agreement',
+      match: { agreement_id: agreement.agreement_id, status: { neq: 'COMPLETED' } },
+      min_rows: 1,
+      values: { status: 'COMPLETED', ...values },
+    });
+    const checkInItemsOp: WritePlanOp = {
+      op: 'update',
+      table: 'rental_agreement_items',
+      match: { agreement_id: agreement.agreement_id, status: { neq: 'CANCELLED' } },
+      values: { status: 'CHECKED_IN', actual_return_at: resolvedAtIso },
+    };
+    const vehiclesOps = (status: string): WritePlanOp[] =>
+      targetVehicleIds.map((vehicleId: string) => ({
+        op: 'update' as const,
+        table: 'vehicles' as const,
+        match: { vehicle_id: vehicleId },
+        values: { status },
+      }));
+
     if (dto.resolution_type === 'CONTINUE') {
       refundAmount = 0;
       if (compensationAmount > 0) {
-        await this.debtsService.create({
-          customer_id: agreement.customer_id,
-          agreement_id: agreement.agreement_id,
-          item_id: existing.item_id || undefined,
-          debt_type: 'DAMAGE_COMPENSATION',
-          amount: compensationAmount,
-          description: dto.resolution_note || `Incident compensation (${incidentId})`,
-        });
+        ops.push(
+          debtOp(compensationAmount, existing.item_id, dto.resolution_note || `Incident compensation (${incidentId})`),
+        );
       }
-      await this.revertAgreementToCheckedOutIfNoOtherOpenIncidents(
-        agreement.agreement_id,
-        incidentId,
-      );
+      const revertOp = await this.buildRevertToCheckedOutOp(agreement.agreement_id, incidentId);
+      if (revertOp) ops.push(revertOp);
     } else if (dto.resolution_type === 'SWAP_VEHICLE') {
       const targetItemId = existing.item_id || matchedItem?.item_id;
       if (!dto.new_vehicle_id || !targetItemId) {
@@ -259,7 +302,8 @@ export class IncidentsService {
         );
       }
 
-      // Truyền user để swapVehicle áp dụng cùng kiểm tra chi nhánh như API đổi xe trực tiếp
+      // Đổi xe dùng lại API đổi xe (có kiểm tra chi nhánh, trạng thái xe mới) nên chạy riêng trước;
+      // phần công nợ + đóng sự cố ghi trong một transaction ngay sau đó.
       await this.rentalAgreementsService.swapVehicle(
         agreement.agreement_id,
         {
@@ -273,14 +317,13 @@ export class IncidentsService {
 
       refundAmount = 0;
       if (compensationAmount > 0) {
-        await this.debtsService.create({
-          customer_id: agreement.customer_id,
-          agreement_id: agreement.agreement_id,
-          item_id: targetItemId,
-          debt_type: 'DAMAGE_COMPENSATION',
-          amount: compensationAmount,
-          description: dto.resolution_note || `Incident compensation on swap (${incidentId})`,
-        });
+        ops.push(
+          debtOp(
+            compensationAmount,
+            targetItemId,
+            dto.resolution_note || `Incident compensation on swap (${incidentId})`,
+          ),
+        );
       }
     } else if (dto.resolution_type === 'TERMINATE_TRIP') {
       const activeItems = items.filter((it) => it.status !== 'CANCELLED');
@@ -311,77 +354,39 @@ export class IncidentsService {
             ? Number(dto.refund_amount)
             : Math.max(0, Math.round(paidAmount - usedAmount));
 
-        if (refundAmount > 0) {
-          await client.from('payment_transactions').insert({
-            agreement_id: agreement.agreement_id,
-            branch_id: agreement.pickup_branch_id,
-            transaction_type: 'REFUND',
-            payment_method: 'BANK_TRANSFER',
-            amount: refundAmount,
-            status: 'SUCCESS',
-          });
-        }
+        if (refundAmount > 0) ops.push(refundOp(refundAmount));
 
-        await client
-          .from('rental_agreements')
-          .update({
-            status: 'COMPLETED',
+        // Agreement -> COMPLETED trước, rồi mới đặt xe MAINTENANCE để ghi đè trigger (CLEANING)
+        ops.push(
+          completeAgreementOp({
             total_rental_amount: usedAmount,
             remaining_amount: 0,
             payment_status: 'FULLY_PAID',
-          })
-          .eq('agreement_id', agreement.agreement_id);
-
-        await this.markAgreementItemsCheckedIn(agreement.agreement_id, resolvedAtIso);
-
-        // Update vehicles AFTER agreement -> COMPLETED so it overrides trg_auto_update_vehicle_location (CLEANING)
-        if (targetVehicleIds.length > 0) {
-          await client
-            .from('vehicles')
-            .update({ status: 'MAINTENANCE' })
-            .in('vehicle_id', targetVehicleIds);
-        }
+          }),
+        );
+        ops.push(checkInItemsOp);
+        ops.push(...vehiclesOps('MAINTENANCE'));
       } else {
         compensationAmount = Number(dto.compensation_amount ?? existing.garage_quote_amount ?? 0);
         refundAmount = Number(dto.refund_amount ?? 0);
 
-        if (refundAmount > 0) {
-          await client.from('payment_transactions').insert({
-            agreement_id: agreement.agreement_id,
-            branch_id: agreement.pickup_branch_id,
-            transaction_type: 'REFUND',
-            payment_method: 'BANK_TRANSFER',
-            amount: refundAmount,
-            status: 'SUCCESS',
-          });
-        }
+        if (refundAmount > 0) ops.push(refundOp(refundAmount));
 
         if (compensationAmount > 0) {
-          await this.debtsService.create({
-            customer_id: agreement.customer_id,
-            agreement_id: agreement.agreement_id,
-            item_id: existing.item_id || undefined,
-            debt_type: 'DAMAGE_COMPENSATION',
-            amount: compensationAmount,
-            description:
+          ops.push(
+            debtOp(
+              compensationAmount,
+              existing.item_id,
               dto.resolution_note || `Early trip termination incident compensation (${incidentId})`,
-          });
+            ),
+          );
         }
 
-        await client
-          .from('rental_agreements')
-          .update({ status: 'COMPLETED' })
-          .eq('agreement_id', agreement.agreement_id);
-
-        await this.markAgreementItemsCheckedIn(agreement.agreement_id, resolvedAtIso);
+        ops.push(completeAgreementOp({}));
+        ops.push(checkInItemsOp);
 
         const markMaintenance = dto.mark_old_vehicle_maintenance ?? faultParty === 'CUSTOMER';
-        if (markMaintenance && targetVehicleIds.length > 0) {
-          await client
-            .from('vehicles')
-            .update({ status: 'MAINTENANCE' })
-            .in('vehicle_id', targetVehicleIds);
-        }
+        if (markMaintenance) ops.push(...vehiclesOps('MAINTENANCE'));
       }
     } else if (dto.resolution_type === 'VEHICLE_LOST') {
       compensationAmount = Number(dto.compensation_amount ?? existing.garage_quote_amount ?? 0);
@@ -392,39 +397,29 @@ export class IncidentsService {
       }
       refundAmount = 0;
 
-      // Update agreement -> COMPLETED first, then set vehicles -> LOST to override trigger CLEANING
-      await client
-        .from('rental_agreements')
-        .update({ status: 'COMPLETED' })
-        .eq('agreement_id', agreement.agreement_id);
-
-      await this.markAgreementItemsCheckedIn(agreement.agreement_id, resolvedAtIso);
-
-      if (targetVehicleIds.length > 0) {
-        await client
-          .from('vehicles')
-          .update({ status: 'LOST' })
-          .in('vehicle_id', targetVehicleIds);
-      }
-
-      await client
-        .from('customers')
-        .update({ is_restricted: true })
-        .eq('customer_id', agreement.customer_id);
-
-      await this.debtsService.create({
-        customer_id: agreement.customer_id,
-        agreement_id: agreement.agreement_id,
-        item_id: existing.item_id || undefined,
-        debt_type: 'DAMAGE_COMPENSATION',
-        amount: compensationAmount,
-        description: dto.resolution_note || `Vehicle lost compensation (${incidentId})`,
+      // Agreement -> COMPLETED first, then vehicles -> LOST to override trigger CLEANING
+      ops.push(completeAgreementOp({}));
+      ops.push(checkInItemsOp);
+      ops.push(...vehiclesOps('LOST'));
+      ops.push({
+        op: 'update',
+        table: 'customers',
+        match: { customer_id: agreement.customer_id },
+        values: { is_restricted: true },
       });
+      ops.push(
+        debtOp(compensationAmount, existing.item_id, dto.resolution_note || `Vehicle lost compensation (${incidentId})`),
+      );
     }
 
-    const { data: updated, error: updateErr } = await client
-      .from('incident_reports')
-      .update({
+    // Đóng sự cố là bước "chặn" đặt đầu kế hoạch: xử lý trùng (hai lần bấm) -> 409, không sinh công nợ / hoàn tiền lặp
+    const resolveIncidentOp: WritePlanOp = {
+      op: 'update',
+      table: 'incident_reports',
+      label: 'resolve incident',
+      match: { incident_id: incidentId, status: { in: ['OPEN', 'IN_PROGRESS'] } },
+      min_rows: 1,
+      values: {
         resolution_type: dto.resolution_type,
         fault_party: faultParty,
         compensation_amount: compensationAmount,
@@ -433,9 +428,15 @@ export class IncidentsService {
         status: 'RESOLVED',
         resolved_at: resolvedAtIso,
         resolved_by: user?.profile?.id || null,
-      })
-      .eq('incident_id', incidentId)
+      },
+    };
+
+    await applyWritePlan(client, [resolveIncidentOp, ...ops]);
+
+    const { data: updated, error: updateErr } = await client
+      .from('incident_reports')
       .select('*')
+      .eq('incident_id', incidentId)
       .single();
 
     if (updateErr || !updated) {
@@ -495,16 +496,25 @@ export class IncidentsService {
     return Math.max(0, totalRentalAmount - remainingAmount);
   }
 
-  private async markAgreementItemsCheckedIn(agreementId: string, actualReturnIso: string) {
-    await this.supabaseService
+  private async buildRevertToCheckedOutOp(
+    agreementId: string,
+    excludingIncidentId: string,
+  ): Promise<WritePlanOp | null> {
+    const { data: openIncidents } = await this.supabaseService
       .getClient()
-      .from('rental_agreement_items')
-      .update({
-        status: 'CHECKED_IN',
-        actual_return_at: actualReturnIso,
-      })
+      .from('incident_reports')
+      .select('incident_id')
       .eq('agreement_id', agreementId)
-      .neq('status', 'CANCELLED');
+      .in('status', ['OPEN', 'IN_PROGRESS'])
+      .neq('incident_id', excludingIncidentId);
+
+    if (openIncidents && openIncidents.length > 0) return null;
+    return {
+      op: 'update',
+      table: 'rental_agreements',
+      match: { agreement_id: agreementId, status: 'INCIDENT_PROCESSING' },
+      values: { status: 'CHECKED_OUT' },
+    };
   }
 
   private async revertAgreementToCheckedOutIfNoOtherOpenIncidents(

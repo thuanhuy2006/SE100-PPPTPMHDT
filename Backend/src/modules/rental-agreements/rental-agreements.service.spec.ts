@@ -446,6 +446,77 @@ describe('RentalAgreementsService', () => {
     assert.equal(cancel2.refund_amount, 0);
   });
 
+  it('refunds what the customer actually paid when cancelling a FULLY_PAID agreement', async () => {
+    const makeState = (extraTx: any[] = []) => ({
+      rental_agreements: [
+        {
+          agreement_id: 'ag-fp',
+          customer_id: 'cust-1',
+          pickup_branch_id: 'bA',
+          return_branch_id: 'bA',
+          expected_pickup_at: '2026-12-20T08:00:00Z',
+          expected_return_at: '2026-12-22T08:00:00Z',
+          status: 'CONFIRMED',
+          payment_status: 'FULLY_PAID',
+          total_rental_amount: 300000,
+          deposit_amount: 100000,
+          remaining_amount: 0,
+        },
+      ],
+      rental_agreement_items: [
+        { item_id: 'it-fp', agreement_id: 'ag-fp', model_id: 'm-vision', vehicle_id: 'v-vis-1', status: 'RESERVED' },
+      ],
+      payment_transactions: [
+        { transaction_id: 't-dep', agreement_id: 'ag-fp', transaction_type: 'DEPOSIT', amount: 100000, status: 'SUCCESS' },
+        { transaction_id: 't-rent', agreement_id: 'ag-fp', transaction_type: 'RENTAL_PAYMENT', amount: 200000, status: 'SUCCESS' },
+        ...extraTx,
+      ],
+    });
+    const build = (extraTx: any[] = []) => {
+      const mock = createMockSupabase(makeState(extraTx));
+      mock.db.vehicles[0].status = 'RESERVED';
+      const service = new RentalAgreementsService(
+        mock.supabaseService as any,
+        mock.promotionsService as any,
+        mock.customersService as any,
+      );
+      return { mock, service };
+    };
+    const refunds = (mock: any) =>
+      mock.db.payment_transactions.filter((t: any) => t.transaction_type === 'REFUND');
+
+    // Khách tự huỷ / lỗi công ty: hoàn đủ cọc + tiền thuê đã trả
+    const a = build();
+    const r1 = await a.service.cancelBooking('ag-fp', 'Đổi lịch', 'CUSTOMER_CANCELLED');
+    assert.equal(r1.refund_amount, 300000);
+    assert.equal(refunds(a.mock)[0].amount, 300000);
+    assert.equal(a.mock.db.vehicles[0].status, 'AVAILABLE');
+    assert.equal(a.mock.db.rental_agreements[0].status, 'CANCELLED');
+    // Huỷ lần hai không hoàn tiền thêm
+    await assert.rejects(() => a.service.cancelBooking('ag-fp', 'lại', 'CUSTOMER_CANCELLED'), BadRequestException);
+    assert.equal(refunds(a.mock).length, 1);
+
+    // Không đến nhận xe: mất cọc nhưng vẫn được hoàn phần tiền thuê đã trả
+    const b = build();
+    const r2 = await b.service.cancelBooking('ag-fp', 'Khách không đến', 'NO_SHOW');
+    assert.equal(r2.refund_amount, 200000);
+    assert.equal(r2.forfeited_amount, 100000);
+
+    // Tiền thuê đã bị đảo (REVERSAL) thì không hoàn lần nữa
+    const c = build([
+      {
+        transaction_id: 't-rev',
+        agreement_id: 'ag-fp',
+        transaction_type: 'REVERSAL',
+        related_transaction_id: 't-rent',
+        amount: 200000,
+        status: 'SUCCESS',
+      },
+    ]);
+    const r3 = await c.service.cancelBooking('ag-fp', 'Đổi lịch', 'CUSTOMER_CANCELLED');
+    assert.equal(r3.refund_amount, 100000);
+  });
+
   it('blocks cancelling an agreement after the vehicle was handed over (CHECKED_OUT / INCIDENT_PROCESSING)', async () => {
     for (const status of ['CHECKED_OUT', 'INCIDENT_PROCESSING']) {
       const mock = createMockSupabase({
