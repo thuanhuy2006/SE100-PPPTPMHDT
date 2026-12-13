@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { NotFoundException } from '@nestjs/common';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { StaffsService } from './staffs.service';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 
@@ -100,6 +100,53 @@ describe('StaffsService (Station Staff & Role Hierarchy)', () => {
 
       expect(created.full_name).toBe('Nguyễn Văn Nhân Viên Mới');
       expect(created.role).toBe('STAFF');
+    });
+  });
+  describe('Update permissions (chống MANAGER tự nâng quyền)', () => {
+    const manager = {
+      id: 'auth-manager',
+      role: 'MANAGER',
+      branch_id: 'b0000000-0000-0000-0000-000000000001',
+      profile: { id: 's0000000-0000-0000-0000-000000000001' },
+    };
+
+    it('MANAGER không được đổi role thành ADMIN (kể cả chính mình)', async () => {
+      await expect(
+        service.update('s0000000-0000-0000-0000-000000000001', { role: 'ADMIN' } as any, manager),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('MANAGER không được đổi user_id của nhân viên', async () => {
+      await expect(
+        service.update('s0000000-0000-0000-0000-000000000001', { user_id: 'u-other' } as any, manager),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('MANAGER không được sửa hồ sơ MANAGER khác cùng chi nhánh', async () => {
+      await expect(
+        service.update('s0000000-0000-0000-0000-000000000001', { full_name: 'X' } as any, {
+          ...manager,
+          profile: { id: 's-another-manager' },
+        }),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('MANAGER vẫn sửa được thông tin thường của chính mình', async () => {
+      const result = await service.update(
+        's0000000-0000-0000-0000-000000000001',
+        { phone: '0909999999' } as any,
+        manager,
+      );
+      expect(result.staff_id).toBe('s0000000-0000-0000-0000-000000000001');
+    });
+
+    it('ADMIN vẫn đổi được role', async () => {
+      const result = await service.update(
+        's0000000-0000-0000-0000-000000000001',
+        { role: 'STAFF' } as any,
+        { id: 'auth-admin', role: 'ADMIN' },
+      );
+      expect(result).toBeDefined();
     });
   });
 });
