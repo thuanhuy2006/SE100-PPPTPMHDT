@@ -446,6 +446,55 @@ describe('RentalAgreementsService', () => {
     assert.equal(cancel2.refund_amount, 0);
   });
 
+  it('blocks cancelling an agreement after the vehicle was handed over (CHECKED_OUT / INCIDENT_PROCESSING)', async () => {
+    for (const status of ['CHECKED_OUT', 'INCIDENT_PROCESSING']) {
+      const mock = createMockSupabase({
+        rental_agreements: [
+          {
+            agreement_id: 'ag-out',
+            customer_id: 'cust-1',
+            pickup_branch_id: 'bA',
+            return_branch_id: 'bA',
+            expected_pickup_at: '2026-11-01T08:00:00Z',
+            expected_return_at: '2026-11-03T08:00:00Z',
+            status,
+            payment_status: 'FULLY_PAID',
+            deposit_amount: 100000,
+          },
+        ],
+        rental_agreement_items: [
+          {
+            item_id: 'it-out',
+            agreement_id: 'ag-out',
+            model_id: 'm-vision',
+            vehicle_id: 'v-vis-1',
+            status: 'CHECKED_OUT',
+            actual_pickup_at: '2026-11-01T08:05:00Z',
+          },
+        ],
+      });
+      mock.db.vehicles[0].status = 'RENTED';
+      const service = new RentalAgreementsService(
+        mock.supabaseService as any,
+        mock.promotionsService as any,
+        mock.customersService as any,
+      );
+
+      await assert.rejects(
+        () =>
+          service.cancelBooking('ag-out', 'huỷ', 'CUSTOMER_CANCELLED', {
+            role: 'CUSTOMER',
+            profile: { id: 'cust-1' },
+          }),
+        BadRequestException,
+      );
+      await assert.rejects(() => service.cancelBooking('ag-out', 'huỷ', 'COMPANY_FAULT'), BadRequestException);
+      assert.equal(mock.db.vehicles[0].status, 'RENTED');
+      assert.equal(mock.db.rental_agreements[0].status, status);
+      assert.equal(mock.db.payment_transactions.length, 0);
+    }
+  });
+
   it('swaps vehicle to higher-tier model without increasing customer daily_price and evaluates >24h overdue as LOST incident', async () => {
     const mock = createMockSupabase({
       rental_agreements: [

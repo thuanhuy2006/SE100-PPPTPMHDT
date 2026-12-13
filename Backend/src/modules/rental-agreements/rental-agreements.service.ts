@@ -1247,8 +1247,16 @@ export class RentalAgreementsService {
     const effectiveCancelReason: CancelReason =
       callerUser?.role === 'CUSTOMER' ? 'CUSTOMER_CANCELLED' : cancelReasonType;
 
-    if (['COMPLETED', 'CANCELLED'].includes(agreement.status)) {
+    // Chỉ huỷ được khi khách CHƯA nhận xe. Hợp đồng CHECKED_OUT / INCIDENT_PROCESSING phải
+    // đi qua check-in hoặc xử lý sự cố (TERMINATE_TRIP), tránh xe đang ở ngoài bị đặt về AVAILABLE
+    // và khách vẫn được hoàn cọc.
+    if (!['PENDING_DEPOSIT', 'CONFIRMED'].includes(agreement.status)) {
       throw new BadRequestException(`Cannot cancel an agreement in '${agreement.status}' status`);
+    }
+    if ((agreement.items || []).some((item: any) => item.status === 'CHECKED_OUT' || item.actual_pickup_at)) {
+      throw new BadRequestException(
+        'Cannot cancel an agreement whose vehicle has already been handed over to the customer',
+      );
     }
 
     // Release any assigned physical vehicles back to AVAILABLE
