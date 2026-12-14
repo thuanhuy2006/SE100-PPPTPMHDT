@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsEmail, IsNotEmpty, IsOptional, IsString, MinLength } from 'class-validator';
+import { Transform } from 'class-transformer';
+import { IsEmail, IsNotEmpty, IsOptional, IsString, Matches, MinLength } from 'class-validator';
 
 export class RegisterCustomerDto {
   @ApiProperty({
@@ -14,8 +15,10 @@ export class RegisterCustomerDto {
     description: 'Số điện thoại',
     example: '0987654321',
   })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
   @IsNotEmpty({ message: 'Số điện thoại không được để trống' })
+  @Matches(/^\+?\d{9,15}$/, { message: 'Số điện thoại chỉ gồm 9-15 chữ số (có thể bắt đầu bằng +)' })
   phone: string;
 
   @ApiProperty({
