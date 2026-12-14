@@ -2,14 +2,16 @@ import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module';
+import { resolveCorsOrigins } from './core/http/cors-origins';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
 
   app.setGlobalPrefix('api/v1');
 
+  // Chỉ web khách / admin đã cấu hình được gọi API kèm credentials (không mở cho mọi nguồn)
   app.enableCors({
-    origin: true,
+    origin: resolveCorsOrigins(),
     credentials: true,
   });
 
