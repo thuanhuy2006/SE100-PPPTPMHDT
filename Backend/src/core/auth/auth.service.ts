@@ -95,7 +95,9 @@ export class AuthService {
     });
 
     if (authError || !authData.user || !authData.session) {
-      throw new UnauthorizedException(authError?.message || 'Tài khoản hoặc mật khẩu không chính xác');
+      // Không trả nguyên văn lỗi Supabase (vd. "Email not confirmed") để không lộ tài khoản nào tồn tại
+      if (authError?.message) console.warn('[AuthService.login] Supabase auth error:', authError.message);
+      throw new UnauthorizedException('Tài khoản hoặc mật khẩu không chính xác');
     }
 
     const authUser = authData.user;
