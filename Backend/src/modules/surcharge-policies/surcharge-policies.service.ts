@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+import { pgrstQuote } from '../../core/supabase/postgrest-filter';
 import { CreateSurchargePolicyDto } from './dto/create-surcharge-policy.dto';
 import { UpdateSurchargePolicyDto } from './dto/update-surcharge-policy.dto';
 import { SurchargePolicy } from '@shared/types';
@@ -29,7 +30,7 @@ export class SurchargePoliciesService {
     }
 
     if (branchId) {
-      query = query.or(`branch_id.is.null,branch_id.eq.${branchId}`);
+      query = query.or(`branch_id.is.null,branch_id.eq.${pgrstQuote(branchId)}`);
     }
 
     const { data, error } = await query.order('policy_code', { ascending: true });

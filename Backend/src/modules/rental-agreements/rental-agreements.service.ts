@@ -911,6 +911,21 @@ export class RentalAgreementsService {
     dto: SwapVehicleDto,
     callerUser?: BranchScopedUser,
   ): Promise<any> {
+    const { ops, result } = await this.prepareSwapVehicle(agreementId, dto, callerUser);
+    await applyWritePlan(this.supabaseService.getClient(), ops);
+    return result;
+  }
+
+  /**
+   * Kiểm tra điều kiện đổi xe và trả về các bước ghi (chưa ghi gì).
+   * swapVehicle() chạy chúng ngay; xử lý sự cố (SWAP_VEHICLE) gộp chúng vào cùng
+   * một transaction với việc đóng sự cố và ghi công nợ.
+   */
+  async prepareSwapVehicle(
+    agreementId: string,
+    dto: SwapVehicleDto,
+    callerUser?: BranchScopedUser,
+  ): Promise<{ ops: WritePlanOp[]; result: any }> {
     const client = this.supabaseService.getClient();
 
     const { data: agreement } = await client
@@ -966,43 +981,60 @@ export class RentalAgreementsService {
 
     const oldVehicleId = item.vehicle_id;
     const markMaintenance = dto.mark_old_vehicle_maintenance ?? true;
+    const targetNewStatus = agreement.status === 'CONFIRMED' ? 'RESERVED' : 'RENTED';
+
+    // Bước chặn đặt đầu: xe thay thế phải vẫn AVAILABLE lúc ghi (không bị đơn khác giành mất)
+    const ops: WritePlanOp[] = [
+      {
+        op: 'update',
+        table: 'vehicles',
+        label: 'reserve replacement vehicle',
+        match: { vehicle_id: dto.new_vehicle_id, status: 'AVAILABLE' },
+        min_rows: 1,
+        values: { status: targetNewStatus },
+      },
+      // Keep item.daily_price unchanged (no extra charge to customer)
+      {
+        op: 'update',
+        table: 'rental_agreement_items',
+        label: 'swap item vehicle',
+        match: { item_id: dto.item_id, agreement_id: agreementId },
+        min_rows: 1,
+        values: { vehicle_id: dto.new_vehicle_id, model_id: newVehicle.model_id },
+      },
+    ];
+
     if (oldVehicleId) {
-      await client
-        .from('vehicles')
-        .update({ status: markMaintenance ? 'MAINTENANCE' : 'AVAILABLE' })
-        .eq('vehicle_id', oldVehicleId);
+      ops.push({
+        op: 'update',
+        table: 'vehicles',
+        match: { vehicle_id: oldVehicleId },
+        values: { status: markMaintenance ? 'MAINTENANCE' : 'AVAILABLE' },
+      });
     }
 
-    const targetNewStatus = agreement.status === 'CONFIRMED' ? 'RESERVED' : 'RENTED';
-    await client
-      .from('vehicles')
-      .update({ status: targetNewStatus })
-      .eq('vehicle_id', dto.new_vehicle_id);
-
-    // Keep item.daily_price unchanged (no extra charge to customer)
-    await client
-      .from('rental_agreement_items')
-      .update({
-        vehicle_id: dto.new_vehicle_id,
-        model_id: newVehicle.model_id,
-      })
-      .eq('item_id', dto.item_id);
-
     if (agreement.status === 'INCIDENT_PROCESSING') {
-      await client
-        .from('rental_agreements')
-        .update({ status: 'CHECKED_OUT' })
-        .eq('agreement_id', agreementId);
+      ops.push({
+        op: 'update',
+        table: 'rental_agreements',
+        label: 'resume agreement after swap',
+        match: { agreement_id: agreementId, status: 'INCIDENT_PROCESSING' },
+        min_rows: 1,
+        values: { status: 'CHECKED_OUT' },
+      });
     }
 
     return {
-      success: true,
-      message: 'Vehicle swapped successfully without increasing rental price',
-      agreement_id: agreementId,
-      item_id: dto.item_id,
-      old_vehicle_id: oldVehicleId,
-      new_vehicle_id: dto.new_vehicle_id,
-      daily_price: Number(item.daily_price),
+      ops,
+      result: {
+        success: true,
+        message: 'Vehicle swapped successfully without increasing rental price',
+        agreement_id: agreementId,
+        item_id: dto.item_id,
+        old_vehicle_id: oldVehicleId,
+        new_vehicle_id: dto.new_vehicle_id,
+        daily_price: Number(item.daily_price),
+      },
     };
   }
 

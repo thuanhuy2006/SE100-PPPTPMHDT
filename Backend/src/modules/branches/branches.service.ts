@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+import { pgrstQuote } from '../../core/supabase/postgrest-filter';
 import { CreateBranchDto } from './dto/create-branch.dto';
 import { UpdateBranchDto } from './dto/update-branch.dto';
 
@@ -121,7 +122,7 @@ export class BranchesService {
     const { data: openAgreements } = await client
       .from('rental_agreements')
       .select('agreement_id')
-      .or(`pickup_branch_id.eq.${branchId},return_branch_id.eq.${branchId}`)
+      .or(`pickup_branch_id.eq.${pgrstQuote(branchId)},return_branch_id.eq.${pgrstQuote(branchId)}`)
       .in('status', ['PENDING_DEPOSIT', 'CONFIRMED', 'CHECKED_OUT', 'INCIDENT_PROCESSING'])
       .limit(1);
 

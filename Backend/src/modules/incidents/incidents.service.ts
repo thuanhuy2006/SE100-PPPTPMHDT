@@ -302,9 +302,9 @@ export class IncidentsService {
         );
       }
 
-      // Đổi xe dùng lại API đổi xe (có kiểm tra chi nhánh, trạng thái xe mới) nên chạy riêng trước;
-      // phần công nợ + đóng sự cố ghi trong một transaction ngay sau đó.
-      await this.rentalAgreementsService.swapVehicle(
+      // Đổi xe dùng lại kiểm tra của API đổi xe (chi nhánh, trạng thái xe mới), còn các bước ghi
+      // được gộp vào cùng transaction với công nợ + đóng sự cố bên dưới.
+      const swap = await this.rentalAgreementsService.prepareSwapVehicle(
         agreement.agreement_id,
         {
           item_id: targetItemId,
@@ -314,6 +314,7 @@ export class IncidentsService {
         },
         user,
       );
+      ops.push(...swap.ops);
 
       refundAmount = 0;
       if (compensationAmount > 0) {
