@@ -11,6 +11,10 @@ import {
   Trash2,
   Navigation,
   SlidersHorizontal,
+  Sparkles,
+  Wrench,
+  CheckCircle2,
+  History,
 } from 'lucide-react';
 import {
   fetchVehicles,
@@ -18,9 +22,15 @@ import {
   createVehicle,
   updateVehicle,
   deleteVehicle,
-  logThirdPartyMaintenance,
+  completeVehicleCleaning,
+  fetchMaintenanceLogs,
+  createMaintenanceRecord,
+  completeMaintenanceRecord,
+  cancelMaintenanceRecord,
+  getMaintenanceProgress,
 } from '@/services/fleet.service';
 import { fetchBranches } from '@/services/branch.service';
+import { getAdminUser } from '@/services/api-client';
 import {
   VEHICLE_STATUS_META,
   VEHICLE_TYPE_LABELS,
@@ -35,7 +45,18 @@ import type {
   VehicleStatus,
   Branch,
   VehicleModel,
+  MaintenanceRecord,
+  UserRole,
 } from '@shared/types';
+
+const MAINTENANCE_STATUS_META: Record<MaintenanceRecord['status'], { label: string; className: string }> = {
+  IN_PROGRESS: { label: 'Đang ở gara', className: 'bg-rose-50 text-rose-700 border-rose-200' },
+  COMPLETED: { label: 'Đã nghiệm thu', className: 'bg-success-bg text-success border-success-border' },
+  CANCELLED: { label: 'Đã hủy', className: 'bg-slate-100 text-slate-600 border-slate-300' },
+};
+
+const formatVnd = (n: number) => `${Number(n || 0).toLocaleString('vi-VN')} đ`;
+const todayIso = () => new Date().toISOString().slice(0, 10);
 
 const STATUS_FILTERS: { label: string; value?: VehicleStatus }[] = [
   { label: 'Tất cả trạng thái' },
@@ -76,10 +97,32 @@ export default function FleetVehiclesPage() {
   const [statusModalOpen, setStatusModalOpen] = useState(false);
   const [targetVehicle, setTargetVehicle] = useState<Vehicle | null>(null);
   const [newStatus, setNewStatus] = useState<VehicleStatus>('AVAILABLE');
-  const [garageName, setGarageName] = useState('Gara Honda Phát Tiến Đà Lạt (Bên thứ 3)');
-  const [workSummary, setWorkSummary] = useState('Bảo dưỡng định kỳ / thay nhớt, kiểm tra phanh');
-  const [maintCost, setMaintCost] = useState<number>(350000);
   const [updating, setUpdating] = useState(false);
+
+  // Role hien tai (an nut theo quyen)
+  const [role, setRole] = useState<UserRole>('STAFF');
+  const isManagerUp = role === 'ADMIN' || role === 'MANAGER';
+
+  // [FE-ADMIN-07] Gui gara ngoai / Nghiem thu nhan xe
+  const [garageMode, setGarageMode] = useState<'SEND' | 'COMPLETE' | null>(null);
+  const [garageVehicle, setGarageVehicle] = useState<Vehicle | null>(null);
+  const [garageRecord, setGarageRecord] = useState<MaintenanceRecord | null>(null);
+  const [garageName, setGarageName] = useState('');
+  const [workSummary, setWorkSummary] = useState('');
+  const [maintCost, setMaintCost] = useState<number>(0);
+  const [completeOdo, setCompleteOdo] = useState<number>(0);
+  const [completeDate, setCompleteDate] = useState(todayIso());
+  const [garageSaving, setGarageSaving] = useState(false);
+
+  // Lich su bao duong
+  const [historyVehicle, setHistoryVehicle] = useState<Vehicle | null>(null);
+  const [historyRecords, setHistoryRecords] = useState<MaintenanceRecord[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [cancelRecordTarget, setCancelRecordTarget] = useState<MaintenanceRecord | null>(null);
+
+  useEffect(() => {
+    setRole((getAdminUser()?.role as UserRole) || 'STAFF');
+  }, []);
 
   const loadData = async () => {
     setLoading(true);
@@ -174,14 +217,124 @@ export default function FleetVehiclesPage() {
 
   const handleOpenStatusModal = (vehicle: Vehicle) => {
     setTargetVehicle(vehicle);
-    setNewStatus(
-      vehicle.status === 'CLEANING'
-        ? 'AVAILABLE'
-        : vehicle.status === 'AVAILABLE'
-          ? 'MAINTENANCE'
-          : 'AVAILABLE',
-    );
+    setNewStatus(vehicle.status === 'AVAILABLE' ? 'CLEANING' : 'AVAILABLE');
     setStatusModalOpen(true);
+  };
+
+  // [FE-ADMIN-01] Xac nhan hoan tat ve sinh (CLEANING -> AVAILABLE)
+  const handleCompleteCleaning = async (vehicle: Vehicle) => {
+    try {
+      await completeVehicleCleaning(vehicle.vehicle_id);
+      toast.success('Đã hoàn tất vệ sinh, xe sẵn sàng cho thuê', vehicle.license_plate);
+      loadData();
+    } catch (err: any) {
+      toast.error('Không thể xác nhận hoàn tất vệ sinh', err.message);
+    }
+  };
+
+  const openSendGarage = (vehicle: Vehicle) => {
+    setGarageVehicle(vehicle);
+    setGarageRecord(null);
+    setGarageName('');
+    setWorkSummary(
+      getMaintenanceProgress(vehicle).level === 'OK'
+        ? ''
+        : 'Bảo dưỡng định kỳ 2.000 km: thay nhớt, kiểm tra phanh',
+    );
+    setMaintCost(0);
+    setGarageMode('SEND');
+  };
+
+  const openCompleteGarage = async (vehicle: Vehicle) => {
+    try {
+      const records = await fetchMaintenanceLogs({
+        vehicleId: vehicle.vehicle_id,
+        status: 'IN_PROGRESS',
+      });
+      const record = records[0];
+      if (!record) {
+        toast.warning(
+          'Không tìm thấy phiếu gửi gara đang mở',
+          'Xe đang bảo dưỡng nhưng chưa có phiếu gara ngoài. Hãy dùng Đổi trạng thái nếu xe bảo dưỡng nội bộ.',
+        );
+        return;
+      }
+      setGarageVehicle(vehicle);
+      setGarageRecord(record);
+      setGarageName(record.garage_name);
+      setWorkSummary(record.work_summary);
+      setMaintCost(Number(record.cost) || 0);
+      setCompleteOdo(vehicle.odometer);
+      setCompleteDate(todayIso());
+      setGarageMode('COMPLETE');
+    } catch (err: any) {
+      toast.error('Không tải được phiếu bảo dưỡng', err.message);
+    }
+  };
+
+  const handleSubmitGarage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!garageVehicle || !garageMode) return;
+    setGarageSaving(true);
+    try {
+      if (garageMode === 'SEND') {
+        await createMaintenanceRecord({
+          vehicle_id: garageVehicle.vehicle_id,
+          branch_id: garageVehicle.current_branch_id,
+          garage_name: garageName.trim(),
+          work_summary: workSummary.trim(),
+          cost: Math.max(0, Number(maintCost) || 0),
+          odo_at_maintenance: garageVehicle.odometer,
+        });
+        toast.success('Đã lập phiếu gửi gara ngoài', `${garageVehicle.license_plate} → Bảo dưỡng`);
+      } else if (garageRecord) {
+        if (Number(completeOdo) < garageVehicle.odometer) {
+          throw new Error(
+            `ODO nghiệm thu (${completeOdo} km) không được nhỏ hơn ODO hiện tại (${garageVehicle.odometer} km)`,
+          );
+        }
+        await completeMaintenanceRecord(garageRecord.record_id, {
+          cost: Math.max(0, Number(maintCost) || 0),
+          work_summary: workSummary.trim() || undefined,
+          odo_at_maintenance: Number(completeOdo),
+          completed_at: completeDate ? new Date(completeDate).toISOString() : undefined,
+        });
+        toast.success('Đã nghiệm thu xe từ gara', `${garageVehicle.license_plate} → Sẵn sàng`);
+      }
+      setGarageMode(null);
+      loadData();
+    } catch (err: any) {
+      toast.error('Không thể lưu phiếu bảo dưỡng', err.message);
+    } finally {
+      setGarageSaving(false);
+    }
+  };
+
+  const openHistory = async (vehicle: Vehicle) => {
+    setHistoryVehicle(vehicle);
+    setHistoryLoading(true);
+    try {
+      setHistoryRecords(await fetchMaintenanceLogs({ vehicleId: vehicle.vehicle_id }));
+    } catch (err: any) {
+      toast.error('Không tải được lịch sử bảo dưỡng', err.message);
+      setHistoryRecords([]);
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  const handleConfirmCancelRecord = async () => {
+    if (!cancelRecordTarget) return;
+    try {
+      await cancelMaintenanceRecord(cancelRecordTarget.record_id);
+      toast.success('Đã hủy phiếu gửi gara, xe trở về Sẵn sàng');
+      setCancelRecordTarget(null);
+      if (historyVehicle) openHistory(historyVehicle);
+      loadData();
+    } catch (err: any) {
+      toast.error('Không thể hủy phiếu', err.message);
+      setCancelRecordTarget(null);
+    }
   };
 
   const handleConfirmStatusChange = async () => {
@@ -189,23 +342,9 @@ export default function FleetVehiclesPage() {
 
     setUpdating(true);
     try {
-      const isMaintenanceFlow =
-        newStatus === 'MAINTENANCE' || targetVehicle.status === 'MAINTENANCE';
-      if (isMaintenanceFlow && (newStatus === 'MAINTENANCE' || newStatus === 'AVAILABLE')) {
-        await logThirdPartyMaintenance({
-          vehicle_id: targetVehicle.vehicle_id,
-          target_status: newStatus,
-          garage_name: garageName.trim() || 'Gara đối tác bên thứ 3',
-          work_summary: workSummary.trim() || 'Bảo dưỡng / sửa chữa xe',
-          cost: Number(maintCost) || 0,
-          next_maintenance_odo:
-            targetVehicle.odometer + (targetVehicle.maintenance_interval_km || 2000),
-        });
-      } else {
-        await updateVehicle(targetVehicle.vehicle_id, {
-          status: newStatus,
-        });
-      }
+      await updateVehicle(targetVehicle.vehicle_id, {
+        status: newStatus,
+      });
 
       setStatusModalOpen(false);
       toast.success(
@@ -247,13 +386,15 @@ export default function FleetVehiclesPage() {
             <RefreshCw className={`w-4 h-4 text-muted ${loading ? 'animate-spin' : ''}`} />
             <span>Làm mới</span>
           </button>
-          <button
-            onClick={openCreateModal}
-            className="h-10 px-4 rounded-md bg-primary hover:bg-primary-active text-on-primary text-sm font-medium inline-flex items-center gap-1.5 shadow-sm"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Thêm xe mới</span>
-          </button>
+          {isManagerUp && (
+            <button
+              onClick={openCreateModal}
+              className="h-10 px-4 rounded-md bg-primary hover:bg-primary-active text-on-primary text-sm font-medium inline-flex items-center gap-1.5 shadow-sm"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Thêm xe mới</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -310,7 +451,7 @@ export default function FleetVehiclesPage() {
                 <th className="px-3 py-3 text-left whitespace-nowrap">Biển số</th>
                 <th className="px-3 py-3 text-left whitespace-nowrap">Dòng xe &amp; Phân khúc</th>
                 <th className="px-3 py-3 text-left whitespace-nowrap">Chi nhánh</th>
-                <th className="px-3 py-3 text-right whitespace-nowrap">ODO</th>
+                <th className="px-3 py-3 text-right whitespace-nowrap">ODO &amp; Bảo dưỡng</th>
                 <th className="px-3 py-3 text-left whitespace-nowrap">Bảo hiểm TNDS</th>
                 <th className="px-3 py-3 text-center whitespace-nowrap">Trạng thái</th>
                 <th className="px-3 py-3 text-right whitespace-nowrap">Thao tác</th>
@@ -334,9 +475,7 @@ export default function FleetVehiclesPage() {
                 </tr>
               ) : (
                 filteredVehicles.map((v) => {
-                  const needsMaint =
-                    v.odometer - (v.last_maintenance_odo || 0) >=
-                    (v.maintenance_interval_km || 2000) - 200;
+                  const maint = getMaintenanceProgress(v);
                   const insuranceDate = v.insurance_expiry_date
                     ? new Date(v.insurance_expiry_date)
                     : null;
@@ -373,11 +512,33 @@ export default function FleetVehiclesPage() {
                         <div className="font-medium text-ink">
                           {Number(v.odometer).toLocaleString('vi-VN')}&nbsp;km
                         </div>
-                        {needsMaint && (
+                        <div
+                          className="mt-1 ml-auto w-24 h-1.5 rounded-full bg-surface-soft border border-hairline overflow-hidden"
+                          title={`Đã chạy ${maint.usedKm.toLocaleString('vi-VN')} / ${maint.intervalKm.toLocaleString('vi-VN')} km kể từ lần bảo dưỡng gần nhất`}
+                        >
+                          <div
+                            className={`h-full ${
+                              maint.level === 'OVERDUE'
+                                ? 'bg-rose-500'
+                                : maint.level === 'WARNING'
+                                  ? 'bg-amber-500'
+                                  : 'bg-emerald-500'
+                            }`}
+                            style={{ width: `${maint.percent}%` }}
+                          />
+                        </div>
+                        <div className="text-[10px] text-subtle mt-0.5">
+                          {maint.usedKm.toLocaleString('vi-VN')}/{maint.intervalKm.toLocaleString('vi-VN')} km
+                        </div>
+                        {maint.level === 'OVERDUE' ? (
+                          <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded-xs text-[10px] font-sans font-medium bg-danger-bg text-danger border border-danger-border">
+                            Quá hạn bảo dưỡng
+                          </span>
+                        ) : maint.level === 'WARNING' ? (
                           <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded-xs text-[10px] font-sans font-medium bg-warning-bg text-warning border border-warning-border">
                             Sắp bảo dưỡng
                           </span>
-                        )}
+                        ) : null}
                       </td>
 
                       <td className="px-3 py-3 text-left text-xs whitespace-nowrap">
@@ -419,28 +580,72 @@ export default function FleetVehiclesPage() {
                               icon: <Pencil className="w-3.5 h-3.5 shrink-0" />,
                               onClick: () => openEditModal(v),
                             },
+                            ...(v.status === 'CLEANING'
+                              ? [
+                                  {
+                                    key: 'cleaning',
+                                    label: 'Xác nhận hoàn tất vệ sinh',
+                                    icon: <Sparkles className="w-3.5 h-3.5 shrink-0" />,
+                                    variant: 'primary' as const,
+                                    onClick: () => handleCompleteCleaning(v),
+                                  },
+                                ]
+                              : []),
+                            ...(v.status === 'MAINTENANCE'
+                              ? [
+                                  {
+                                    key: 'garage-complete',
+                                    label: 'Nghiệm thu nhận xe từ gara',
+                                    icon: <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />,
+                                    variant: 'primary' as const,
+                                    onClick: () => openCompleteGarage(v),
+                                  },
+                                ]
+                              : ['AVAILABLE', 'CLEANING'].includes(v.status)
+                                ? [
+                                    {
+                                      key: 'garage-send',
+                                      label: 'Gửi gara ngoài',
+                                      icon: <Wrench className="w-3.5 h-3.5 shrink-0" />,
+                                      onClick: () => openSendGarage(v),
+                                    },
+                                  ]
+                                : []),
                             {
-                              key: 'status',
-                              label: 'Đổi trạng thái',
-                              icon: <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />,
-                              variant: 'primary',
-                              disabled: v.status === 'RENTED' || v.status === 'IN_TRANSIT',
-                              onClick: () => handleOpenStatusModal(v),
+                              key: 'history',
+                              label: 'Lịch sử bảo dưỡng',
+                              icon: <History className="w-3.5 h-3.5 shrink-0" />,
+                              onClick: () => openHistory(v),
                             },
+                            ...(isManagerUp
+                              ? [
+                                  {
+                                    key: 'status',
+                                    label: 'Đổi trạng thái',
+                                    icon: <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />,
+                                    disabled: ['RENTED', 'IN_TRANSIT', 'RESERVED', 'MAINTENANCE'].includes(v.status),
+                                    onClick: () => handleOpenStatusModal(v),
+                                  },
+                                ]
+                              : []),
                             {
                               key: 'gps',
                               label: 'Xem định vị GPS',
                               icon: <Navigation className="w-3.5 h-3.5 shrink-0" />,
                               href: '/fleet/gps',
                             },
-                            {
-                              key: 'delete',
-                              label: 'Xóa xe',
-                              icon: <Trash2 className="w-3.5 h-3.5 shrink-0" />,
-                              variant: 'danger',
-                              dividerBefore: true,
-                              onClick: () => setDeleteTarget(v),
-                            },
+                            ...(isManagerUp
+                              ? [
+                                  {
+                                    key: 'delete',
+                                    label: 'Xóa xe',
+                                    icon: <Trash2 className="w-3.5 h-3.5 shrink-0" />,
+                                    variant: 'danger' as const,
+                                    dividerBefore: true,
+                                    onClick: () => setDeleteTarget(v),
+                                  },
+                                ]
+                              : []),
                           ]}
                         />
                       </td>
@@ -597,44 +802,13 @@ export default function FleetVehiclesPage() {
               >
                 <option value="AVAILABLE">Sẵn sàng cho thuê</option>
                 <option value="CLEANING">Chờ rửa &amp; vệ sinh</option>
-                <option value="MAINTENANCE">Gửi bảo dưỡng / Gara bên thứ 3</option>
                 <option value="DECOMMISSIONED">Ngừng khai thác (Thanh lý)</option>
               </select>
+              <p className="text-[11px] text-subtle">
+                Gửi xe đi gara ngoài và nghiệm thu nhận lại xe được thực hiện qua phiếu bảo dưỡng
+                (menu thao tác của từng xe) để lưu lịch sử chi phí.
+              </p>
 
-              {(newStatus === 'MAINTENANCE' || targetVehicle.status === 'MAINTENANCE') &&
-                (newStatus === 'MAINTENANCE' || newStatus === 'AVAILABLE') && (
-                  <div className="p-3 bg-surface-soft border border-hairline rounded-sm space-y-2.5 text-xs">
-                    <div className="font-medium text-ink">
-                      Thông tin Gara bên thứ 3
-                    </div>
-                    <div>
-                      <label className="block text-muted mb-1">Tên Gara / Đơn vị sửa chữa</label>
-                      <input
-                        value={garageName}
-                        onChange={(e) => setGarageName(e.target.value)}
-                        className="w-full h-8 px-2 border border-hairline rounded-xs bg-canvas text-ink"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-muted mb-1">Hạng mục sửa chữa / bảo dưỡng</label>
-                      <input
-                        value={workSummary}
-                        onChange={(e) => setWorkSummary(e.target.value)}
-                        className="w-full h-8 px-2 border border-hairline rounded-xs bg-canvas text-ink"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-muted mb-1">Chi phí dự kiến / quyết toán (VNĐ)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={maintCost}
-                        onChange={(e) => setMaintCost(Number(e.target.value))}
-                        className="w-full h-8 px-2 border border-hairline rounded-xs bg-canvas text-ink font-mono"
-                      />
-                    </div>
-                  </div>
-                )}
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-3 border-t border-hairline">

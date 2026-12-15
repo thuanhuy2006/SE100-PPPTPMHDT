@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import {
   Navigation,
   RefreshCw,
@@ -15,12 +16,21 @@ import {
   Globe,
   MapPin,
   Gauge,
+  User,
+  Phone,
+  FileText,
+  Send,
 } from 'lucide-react';
+import type { GpsStatus, RentalAgreement, UserRole } from '@shared/types';
 import {
   fetchFleetGps,
-  toggleGpsAlertDemo,
+  sendGpsPing,
+  updateGpsStatus,
   type HydratedVehicleGps,
 } from '@/services/fleet.service';
+import { fetchRentalAgreements } from '@/services/rental.service';
+import { getAdminUser } from '@/services/api-client';
+import { useToast } from '@/components/ToastProvider';
 import { GPS_STATUS_META, VEHICLE_STATUS_META, StatusBadge } from '@/lib/labels';
 
 // Web Mercator projection helpers (standard 256px slippy map tiles)
@@ -106,6 +116,18 @@ export default function FleetGpsPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'RENTED' | 'ALERT'>('ALL');
   const [loading, setLoading] = useState(true);
+  const toast = useToast();
+
+  // [FE-ADMIN-06] Tu dong cap nhat toa do + hop dong dang thue
+  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [refreshSeconds, setRefreshSeconds] = useState<15 | 20 | 30>(20);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [rentalByVehicle, setRentalByVehicle] = useState<Record<string, RentalAgreement>>({});
+  const [role, setRole] = useState<UserRole>('STAFF');
+  const [actionBusy, setActionBusy] = useState(false);
+  const isManagerUp = role === 'ADMIN' || role === 'MANAGER';
+  const selectedIdRef = useRef<string | null>(null);
 
   // Interactive map viewport state
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
@@ -159,23 +181,48 @@ export default function FleetGpsPage() {
     };
   }, []);
 
-  const loadData = async () => {
-    setLoading(true);
+  useEffect(() => {
+    selectedIdRef.current = selectedId;
+  }, [selectedId]);
+
+  const loadData = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
-      const list = await fetchFleetGps();
+      const [list, rentals] = await Promise.all([
+        fetchFleetGps(),
+        fetchRentalAgreements({ status: 'CHECKED_OUT' }).catch(() => [] as RentalAgreement[]),
+      ]);
       setItems(list);
-      if (!selectedId && list.length > 0) {
+      const map: Record<string, RentalAgreement> = {};
+      rentals.forEach((ag) => {
+        (ag.items || []).forEach((it) => {
+          if (it.vehicle_id) map[it.vehicle_id] = ag;
+        });
+      });
+      setRentalByVehicle(map);
+      setLastUpdatedAt(new Date());
+      setLoadError(null);
+      if (!selectedIdRef.current && list.length > 0) {
         const rented = list.find((g) => g.vehicle?.status === 'RENTED') || list[0];
         setSelectedId(rented.vehicle_id);
       }
+    } catch (err: any) {
+      setLoadError(err?.message || 'Không tải được dữ liệu GPS');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
+    setRole((getAdminUser()?.role as UserRole) || 'STAFF');
     loadData();
-  }, []);
+  }, [loadData]);
+
+  useEffect(() => {
+    if (!autoRefresh) return;
+    const timer = setInterval(() => loadData(true), refreshSeconds * 1000);
+    return () => clearInterval(timer);
+  }, [autoRefresh, refreshSeconds, loadData]);
 
   const filtered = items.filter((g) => {
     if (statusFilter === 'RENTED') return g.vehicle?.status === 'RENTED';
@@ -239,12 +286,38 @@ export default function FleetGpsPage() {
     dragStartRef.current = null;
   };
 
-  const handleSimulate = async (
-    vehicleId: string,
-    nextStatus: 'ONLINE' | 'SIGNAL_LOST' | 'OUT_OF_ZONE',
-  ) => {
-    await toggleGpsAlertDemo(vehicleId, nextStatus);
-    loadData();
+  // [FE-ADMIN-06] Cap nhat trang thai thiet bi GPS (ADMIN/MANAGER)
+  const handleSetGpsStatus = async (vehicleId: string, nextStatus: GpsStatus) => {
+    setActionBusy(true);
+    try {
+      await updateGpsStatus(vehicleId, nextStatus);
+      toast.success('Đã cập nhật trạng thái GPS', GPS_STATUS_META[nextStatus]?.label || nextStatus);
+      loadData(true);
+    } catch (err: any) {
+      toast.error('Không thể cập nhật trạng thái GPS', err.message);
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  // [FE-ADMIN-06] Gui ban tin ping thu nghiem tai vi tri hien tai cua thiet bi
+  const handleTestPing = async (g: HydratedVehicleGps) => {
+    setActionBusy(true);
+    try {
+      await sendGpsPing(g.vehicle_id, {
+        lat: g.lat,
+        lng: g.lng,
+        speed_kmh: g.speed_kmh,
+        battery_pct: g.battery_percent,
+        location_label: g.location_label,
+      });
+      toast.success('Đã gửi bản tin ping thử nghiệm', g.vehicle?.license_plate);
+      loadData(true);
+    } catch (err: any) {
+      toast.error('Gửi ping thất bại', err.message);
+    } finally {
+      setActionBusy(false);
+    }
   };
 
   const alertCount = items.filter((i) => i.gps_status !== 'ONLINE').length;
@@ -293,15 +366,52 @@ export default function FleetGpsPage() {
           </h1>
         </div>
 
-        <button
-          onClick={loadData}
-          disabled={loading}
-          className="h-10 px-3 rounded-md bg-canvas border border-hairline hover:bg-surface-soft text-ink text-sm font-medium inline-flex items-center gap-1.5"
-        >
-          <RefreshCw className={`w-4 h-4 text-muted ${loading ? 'animate-spin' : ''}`} />
-          <span>Cập nhật tọa độ</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="h-10 px-3 rounded-md bg-canvas border border-hairline text-xs text-ink inline-flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={autoRefresh}
+              onChange={(e) => setAutoRefresh(e.target.checked)}
+              className="accent-ink"
+            />
+            <span>Tự động cập nhật</span>
+            <select
+              value={refreshSeconds}
+              onChange={(e) => setRefreshSeconds(Number(e.target.value) as 15 | 20 | 30)}
+              disabled={!autoRefresh}
+              className="bg-transparent border border-hairline rounded-xs px-1 py-0.5 text-xs disabled:opacity-50"
+            >
+              <option value={15}>15 giây</option>
+              <option value={20}>20 giây</option>
+              <option value={30}>30 giây</option>
+            </select>
+          </label>
+          <button
+            onClick={() => loadData()}
+            disabled={loading}
+            className="h-10 px-3 rounded-md bg-canvas border border-hairline hover:bg-surface-soft text-ink text-sm font-medium inline-flex items-center gap-1.5"
+          >
+            <RefreshCw className={`w-4 h-4 text-muted ${loading ? 'animate-spin' : ''}`} />
+            <span>Cập nhật tọa độ</span>
+          </button>
+        </div>
       </div>
+
+      {(lastUpdatedAt || loadError) && (
+        <div className="flex flex-wrap items-center gap-3 text-xs -mt-3">
+          {lastUpdatedAt && (
+            <span className="text-subtle">
+              Cập nhật lúc {lastUpdatedAt.toLocaleTimeString('vi-VN')}
+              {autoRefresh ? ` · tự làm mới mỗi ${refreshSeconds} giây` : ' · đã tắt tự làm mới'}
+            </span>
+          )}
+          {loadError && (
+            <span className="px-2 py-0.5 rounded-xs bg-danger-bg text-danger border border-danger-border">
+              {loadError}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Filter Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -590,6 +700,45 @@ export default function FleetGpsPage() {
                   <MapPin className="w-3.5 h-3.5 text-info shrink-0" />
                   <span>{selected.location_label}</span>
                 </div>
+                {(() => {
+                  const ag = rentalByVehicle[selected.vehicle_id];
+                  if (!ag) return null;
+                  return (
+                    <div
+                      className={`mt-1 p-2 rounded-xs border flex flex-wrap items-center gap-x-3 gap-y-1 ${
+                        selected.gps_status !== 'ONLINE'
+                          ? 'bg-danger-bg/40 border-danger-border'
+                          : 'bg-canvas border-hairline'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-1 text-ink font-medium">
+                        <User className="w-3.5 h-3.5 text-muted" />
+                        {ag.customer?.full_name || 'Khách thuê'}
+                      </span>
+                      {ag.customer?.phone && (
+                        <a
+                          href={`tel:${ag.customer.phone}`}
+                          className="inline-flex items-center gap-1 text-link hover:underline"
+                        >
+                          <Phone className="w-3.5 h-3.5" />
+                          {ag.customer.phone}
+                        </a>
+                      )}
+                      <span className="text-subtle">
+                        HĐ #{ag.agreement_id.slice(0, 8).toUpperCase()} · trả dự kiến{' '}
+                        {new Date(ag.expected_return_at).toLocaleString('vi-VN')}
+                      </span>
+                      <Link href="/rentals" className="inline-flex items-center gap-1 text-link hover:underline">
+                        <FileText className="w-3.5 h-3.5" />
+                        Hợp đồng
+                      </Link>
+                      <Link href="/customers" className="inline-flex items-center gap-1 text-link hover:underline">
+                        <User className="w-3.5 h-3.5" />
+                        Hồ sơ khách
+                      </Link>
+                    </div>
+                  );
+                })()}
                 <div className="text-[11px] text-subtle flex flex-wrap gap-3 font-mono tabular-nums">
                   <span>Tọa độ: {selected.lat.toFixed(4)}, {selected.lng.toFixed(4)}</span>
                   <span>Tốc độ: {selected.speed_kmh} km/h</span>
@@ -609,21 +758,33 @@ export default function FleetGpsPage() {
                   <ExternalLink className="w-3.5 h-3.5" />
                   Google Maps
                 </a>
-                {selected.gps_status === 'ONLINE' ? (
-                  <button
-                    onClick={() => handleSimulate(selected.vehicle_id, 'SIGNAL_LOST')}
-                    className="h-8 px-2.5 rounded-sm bg-danger-bg border border-danger-border text-danger font-medium"
-                  >
-                    Giả lập mất tín hiệu
-                  </button>
-                ) : (
-                  <button
-                    onClick={() => handleSimulate(selected.vehicle_id, 'ONLINE')}
-                    className="h-8 px-2.5 rounded-sm bg-success-bg border border-success-border text-success font-medium"
-                  >
-                    Khôi phục GPS
-                  </button>
-                )}
+                <button
+                  onClick={() => handleTestPing(selected)}
+                  disabled={actionBusy}
+                  className="h-8 px-2.5 rounded-sm border border-hairline bg-canvas hover:bg-surface-strong text-ink inline-flex items-center gap-1 disabled:opacity-50"
+                  title="Gửi một bản tin vị trí thử nghiệm tại tọa độ hiện tại"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  Ping thử nghiệm
+                </button>
+                {isManagerUp &&
+                  (selected.gps_status === 'ONLINE' ? (
+                    <button
+                      onClick={() => handleSetGpsStatus(selected.vehicle_id, 'SIGNAL_LOST')}
+                      disabled={actionBusy}
+                      className="h-8 px-2.5 rounded-sm bg-danger-bg border border-danger-border text-danger font-medium disabled:opacity-50"
+                    >
+                      Đánh dấu mất tín hiệu
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => handleSetGpsStatus(selected.vehicle_id, 'ONLINE')}
+                      disabled={actionBusy}
+                      className="h-8 px-2.5 rounded-sm bg-success-bg border border-success-border text-success font-medium disabled:opacity-50"
+                    >
+                      Khôi phục GPS
+                    </button>
+                  ))}
               </div>
             </div>
           )}
