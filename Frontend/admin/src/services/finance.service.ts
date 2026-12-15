@@ -28,6 +28,19 @@ export async function fetchPaymentTransactions(
 }
 
 /**
+ * [FE-ADMIN-03] Xem một giao dịch: GET /api/v1/payments/:id.
+ * Dùng để chờ VNPAY báo thanh toán thành công trước khi giao xe.
+ */
+export async function fetchPaymentTransaction(transactionId: string): Promise<PaymentTransaction> {
+  if (IS_DEMO_MODE) {
+    const tx = loadDemoDb().transactions.find((t) => t.transaction_id === transactionId);
+    if (!tx) throw new Error('Không tìm thấy giao dịch');
+    return tx;
+  }
+  return adminApiClient<PaymentTransaction>(`/payments/${encodeURIComponent(transactionId)}`);
+}
+
+/**
  * [FE-ADMIN-05] Dao giao dich nhap sai: POST /api/v1/payments/:id/reverse (chi ADMIN/MANAGER).
  * Backend giu nguyen ban ghi goc va sinh dong REVERSAL lien ket qua related_transaction_id.
  */

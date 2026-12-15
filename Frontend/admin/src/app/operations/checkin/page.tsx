@@ -8,12 +8,18 @@ import {
   AlertCircle,
   RefreshCw,
 } from 'lucide-react';
-import { fetchRentalAgreements, recordAgreementPayment } from '@/services/rental.service';
+import {
+  fetchRentalAgreements,
+  fetchRentalAgreementById,
+  recordAgreementPayment,
+} from '@/services/rental.service';
 import {
   checkinRentalAgreement,
   calculateCheckinSurcharge,
   fetchAgreementInspection,
+  type AgreementInspection,
 } from '@/services/operation.service';
+import { fetchDebts, settleDebt, type HydratedDebt } from '@/services/debt.service';
 import { IS_DEMO_MODE } from '@/services/demo-store';
 import VehiclePhotoGrid, {
   VEHICLE_PHOTO_ANGLES,
@@ -26,11 +32,14 @@ import ConfirmModal from '@/components/ConfirmModal';
 import { ValidationMessage } from '@/components/AlertBanner';
 import { useToast } from '@/components/ToastProvider';
 import { AGREEMENT_STATUS_META, StatusBadge } from '@/lib/labels';
-import type {
-  InspectionResponse,
-  RentalAgreement,
-  SurchargeCalculationResult,
-} from '@shared/types';
+import type { RentalAgreement, SurchargeCalculationResult } from '@shared/types';
+
+const DEBT_TYPE_LABEL: Record<string, string> = {
+  LATE_RETURN: 'Trễ hạn',
+  DAMAGE_COMPENSATION: 'Hư hại / phụ kiện',
+  TRAFFIC_FINE: 'Phạt nguội',
+  OTHER: 'Phụ thu khác',
+};
 
 export default function CheckinWizardPage() {
   const toast = useToast();
@@ -51,13 +60,21 @@ export default function CheckinWizardPage() {
   const [missingRaincoats, setMissingRaincoats] = useState<number>(0);
   const [missingPhoneHolders, setMissingPhoneHolders] = useState<number>(0);
   const [isHeavyDirt, setIsHeavyDirt] = useState<boolean>(false);
-  const [surchargePaidNow, setSurchargePaidNow] = useState<boolean>(true);
   const [surchargePreview, setSurchargePreview] = useState<SurchargeCalculationResult | null>(null);
   // [FE-ADMIN-03] Ảnh thật 4 góc lúc nhận lại, phương thức thu tiền tại quầy, biên bản lúc giao
   const [itemPhotos, setItemPhotos] = useState<Record<string, VehiclePhotoMap>>({});
   const [counterMethod, setCounterMethod] = useState<'CASH' | 'BANK_TRANSFER'>('CASH');
-  const [inspection, setInspection] = useState<InspectionResponse | null>(null);
+  const [inspection, setInspection] = useState<AgreementInspection | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  // Sau khi nhận xe: tiền thuê còn lại chưa ghi được, và các khoản phụ thu chờ nhân viên xác nhận thu
+  const [rentalPaymentError, setRentalPaymentError] = useState<string | null>(null);
+  const [retryingRentalPayment, setRetryingRentalPayment] = useState(false);
+  const [surchargeDebts, setSurchargeDebts] = useState<HydratedDebt[]>([]);
+  const [debtsLoading, setDebtsLoading] = useState(false);
+  const [settlingDebtId, setSettlingDebtId] = useState<string | null>(null);
+  const [returnedVehicleStatus, setReturnedVehicleStatus] = useState<'MAINTENANCE' | 'CLEANING'>(
+    'CLEANING',
+  );
   const [confirmOpen, setConfirmOpen] = useState(false);
 
   const loadActiveRentals = async () => {
@@ -103,6 +120,8 @@ export default function CheckinWizardPage() {
     setItemPhotos({});
     setCounterMethod('CASH');
     setInspection(null);
+    setRentalPaymentError(null);
+    setSurchargeDebts([]);
     fetchAgreementInspection(ag.agreement_id)
       .then(setInspection)
       .catch(() => setInspection(null));
@@ -204,23 +223,11 @@ export default function CheckinWizardPage() {
 
     setSubmitting(true);
     try {
-      // [FE-ADMIN-03] Thu nốt tiền thuê còn lại tại quầy (POST /payments RENTAL_PAYMENT)
-      const remaining = Number(agreement.remaining_amount || 0);
-      if (remaining > 0) {
-        await recordAgreementPayment({
-          agreement_id: agreement.agreement_id,
-          transaction_type: 'RENTAL_PAYMENT',
-          payment_method: counterMethod,
-          amount: remaining,
-        });
-      }
-
+      // 1. Nhận xe trước. Chỉ khi backend nhận xe thành công mới ghi tiền, để thử lại
+      //    sau lỗi không thu khách hai lần.
       await checkinRentalAgreement({
         agreement_id: agreement.agreement_id,
-        customer_id: agreement.customer_id,
         has_new_damage: hasDamage,
-        surcharge_paid_now: surchargePaidNow,
-        surcharge_payment_method: counterMethod,
         items: agItems.map((item, idx) => ({
           item_id: item.item_id,
           checkin_odometer: Number(
@@ -236,17 +243,103 @@ export default function CheckinWizardPage() {
           penalty_reason: idx === 0 ? reasons.join(' | ') || undefined : undefined,
         })),
       });
-
-      await loadActiveRentals();
-      toast.success(
-        'Tiếp nhận trả xe hoàn tất',
-        `Xe đã chuyển sang ${hasDamage ? 'Bảo dưỡng' : 'Chờ vệ sinh'} và đóng hợp đồng thành công.`,
-      );
-      setStep(4);
     } catch (err: any) {
-      toast.error('Lỗi quyết toán trả xe', err.message || 'Vui lòng kiểm tra lại thông tin.');
-    } finally {
+      toast.error('Lỗi nhận xe', err.message || 'Vui lòng kiểm tra lại thông tin.');
       setSubmitting(false);
+      return;
+    }
+
+    // Backend hiện đưa xe vào Bảo dưỡng khi có bất kỳ khoản phụ thu nào (damage_penalty > 0)
+    const vehicleStatus: 'MAINTENANCE' | 'CLEANING' = IS_DEMO_MODE
+      ? hasDamage
+        ? 'MAINTENANCE'
+        : 'CLEANING'
+      : penaltyToSend > 0
+        ? 'MAINTENANCE'
+        : 'CLEANING';
+    setReturnedVehicleStatus(vehicleStatus);
+    toast.success(
+      'Đã nhận xe',
+      `Xe đã chuyển sang ${vehicleStatus === 'MAINTENANCE' ? 'Bảo dưỡng' : 'Chờ vệ sinh'}.`,
+    );
+
+    // 2. Thu nốt tiền thuê còn lại tại quầy (POST /payments RENTAL_PAYMENT)
+    const remaining = Number(agreement.remaining_amount || 0);
+    if (remaining > 0) {
+      try {
+        await recordAgreementPayment({
+          agreement_id: agreement.agreement_id,
+          transaction_type: 'RENTAL_PAYMENT',
+          payment_method: counterMethod,
+          amount: remaining,
+        });
+        setRentalPaymentError(null);
+      } catch (err: any) {
+        setRentalPaymentError(err.message || 'Không ghi được tiền thuê còn lại.');
+        toast.error(
+          'Đã nhận xe nhưng chưa ghi được tiền thuê còn lại',
+          'Bấm Ghi lại khoản thu ở màn hình kết quả, không nhận xe lại.',
+        );
+      }
+    }
+
+    // 3. Phụ thu backend vừa ghi thành công nợ: nhân viên xác nhận thu từng khoản ở bước 4
+    await loadSurchargeDebts(agreement);
+    await loadActiveRentals();
+    setStep(4);
+    setSubmitting(false);
+  };
+
+  const loadSurchargeDebts = async (ag: RentalAgreement) => {
+    setDebtsLoading(true);
+    try {
+      const debts = await fetchDebts(ag.customer_id, 'UNPAID');
+      setSurchargeDebts(debts.filter((d) => d.agreement_id === ag.agreement_id));
+    } catch {
+      setSurchargeDebts([]);
+    } finally {
+      setDebtsLoading(false);
+    }
+  };
+
+  const retryRentalPayment = async () => {
+    if (!agreement) return;
+    setRetryingRentalPayment(true);
+    try {
+      // Kiểm tra lại trước khi ghi, phòng lần trước đã ghi được nhưng không nhận được phản hồi
+      const fresh = await fetchRentalAgreementById(agreement.agreement_id);
+      const remaining = Number(fresh?.remaining_amount ?? agreement.remaining_amount ?? 0);
+      if (remaining > 0) {
+        await recordAgreementPayment({
+          agreement_id: agreement.agreement_id,
+          transaction_type: 'RENTAL_PAYMENT',
+          payment_method: counterMethod,
+          amount: remaining,
+        });
+      }
+      setRentalPaymentError(null);
+      toast.success('Đã ghi nhận tiền thuê còn lại');
+    } catch (err: any) {
+      setRentalPaymentError(err.message || 'Không ghi được tiền thuê còn lại.');
+      toast.error('Vẫn chưa ghi được tiền thuê còn lại', err.message);
+    } finally {
+      setRetryingRentalPayment(false);
+    }
+  };
+
+  const confirmDebtCollected = async (debt: HydratedDebt) => {
+    setSettlingDebtId(debt.debt_id);
+    try {
+      await settleDebt(debt.debt_id, counterMethod, Number(debt.amount));
+      setSurchargeDebts((prev) => prev.filter((d) => d.debt_id !== debt.debt_id));
+      toast.success(
+        'Đã thu khoản phụ thu',
+        `${Number(debt.amount).toLocaleString('vi-VN')} đ (${DEBT_TYPE_LABEL[debt.debt_type] || debt.debt_type})`,
+      );
+    } catch (err: any) {
+      toast.error('Không ghi nhận được khoản thu', err.message);
+    } finally {
+      setSettlingDebtId(null);
     }
   };
 
@@ -656,7 +749,7 @@ export default function CheckinWizardPage() {
               </span>
             </div>
             {(Number(agreement.remaining_amount || 0) > 0 ||
-              ((surchargePreview?.totalSurcharge ?? 0) > 0 && surchargePaidNow)) && (
+              (surchargePreview?.totalSurcharge ?? 0) > 0) && (
               <div className="pt-2 border-t border-hairline flex flex-wrap items-center gap-2">
                 <span className="text-xs font-medium text-ink">Thu tại quầy bằng:</span>
                 {(
@@ -685,38 +778,9 @@ export default function CheckinWizardPage() {
               </div>
             )}
             {(surchargePreview?.totalSurcharge ?? 0) > 0 && (
-              <div className="pt-2 border-t border-hairline space-y-2">
-                <span className="text-xs font-medium text-ink block">
-                  Phương thức xử lý khoản phụ thu ({Number(surchargePreview?.totalSurcharge ?? 0).toLocaleString('vi-VN')} đ):
-                </span>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <label className={`p-2.5 rounded-sm border cursor-pointer flex items-start gap-2 ${surchargePaidNow ? 'border-info-border bg-info-bg/50' : 'border-hairline bg-canvas'}`}>
-                    <input
-                      type="radio"
-                      name="surchargeMode"
-                      checked={surchargePaidNow}
-                      onChange={() => setSurchargePaidNow(true)}
-                      className="mt-0.5"
-                    />
-                    <span>
-                      <strong className="block text-ink">Thu phụ thu ngay tại quầy</strong>
-                      <span className="text-[11px] text-subtle">Ghi nhận giao dịch phụ thu, không khóa khách</span>
-                    </span>
-                  </label>
-                  <label className={`p-2.5 rounded-sm border cursor-pointer flex items-start gap-2 ${!surchargePaidNow ? 'border-danger-border bg-danger-bg/50' : 'border-hairline bg-canvas'}`}>
-                    <input
-                      type="radio"
-                      name="surchargeMode"
-                      checked={!surchargePaidNow}
-                      onChange={() => setSurchargePaidNow(false)}
-                      className="mt-0.5"
-                    />
-                    <span>
-                      <strong className="block text-danger">Ghi nợ phải thu</strong>
-                      <span className="text-[11px] text-subtle">Tạo công nợ & tạm khóa khách đến khi tất toán</span>
-                    </span>
-                  </label>
-                </div>
+              <div className="pt-2 border-t border-hairline text-[11px] text-subtle">
+                Khoản phụ thu được ghi thành công nợ khi nhận xe. Ở bước sau, bạn xác nhận thu
+                từng khoản khách trả tại quầy; khoản chưa thu sẽ ở trang Công nợ.
               </div>
             )}
           </div>
@@ -774,21 +838,77 @@ export default function CheckinWizardPage() {
           </h2>
           <p className="text-xs text-muted max-w-md mx-auto">
             Hợp đồng đã chuyển sang trạng thái <strong>Hoàn tất</strong>. Xe vật lý đã chuyển về trạm trả với trạng thái{' '}
-            <strong>{hasDamage ? 'Bảo dưỡng' : 'Chờ vệ sinh'}</strong>.
-            {(surchargePreview?.totalSurcharge ?? 0) > 0 && (
-              <>
-                {' '}Khoản phụ thu đã được{' '}
-                <strong>{surchargePaidNow ? 'thu trực tiếp tại quầy' : 'chuyển sang Công nợ bồi thường (Chưa thu)'}</strong>.
-              </>
-            )}
+            <strong>{returnedVehicleStatus === 'MAINTENANCE' ? 'Bảo dưỡng' : 'Chờ vệ sinh'}</strong>.
           </p>
+
+          {rentalPaymentError && (
+            <div className="max-w-xl mx-auto p-3 bg-danger-bg border border-danger-border text-danger text-xs rounded-sm text-left space-y-2">
+              <div>
+                Xe đã nhận nhưng chưa ghi được tiền thuê còn lại
+                {agreement ? ` (${Number(agreement.remaining_amount || 0).toLocaleString('vi-VN')} đ)` : ''}:{' '}
+                {rentalPaymentError}
+              </div>
+              <button
+                type="button"
+                disabled={retryingRentalPayment}
+                onClick={retryRentalPayment}
+                className="h-8 px-3 rounded-sm bg-danger text-on-primary text-xs font-medium disabled:opacity-50"
+              >
+                {retryingRentalPayment ? 'Đang ghi...' : 'Ghi lại khoản thu'}
+              </button>
+            </div>
+          )}
+
+          {(debtsLoading || surchargeDebts.length > 0) && (
+            <div className="max-w-xl mx-auto p-4 bg-surface-soft border border-hairline rounded-sm text-left space-y-3 text-xs">
+              <div className="font-medium text-ink">
+                Phụ thu chờ thu ({surchargeDebts.length} khoản)
+              </div>
+              <p className="text-[11px] text-subtle">
+                Xác nhận từng khoản khách đã trả tại quầy bằng{' '}
+                {counterMethod === 'CASH' ? 'tiền mặt' : 'chuyển khoản'}. Khoản không xác nhận vẫn là
+                công nợ của khách.
+              </p>
+              {debtsLoading ? (
+                <div className="text-subtle">Đang tải các khoản phụ thu...</div>
+              ) : (
+                surchargeDebts.map((debt) => (
+                  <div
+                    key={debt.debt_id}
+                    className="flex items-center justify-between gap-3 p-2.5 bg-canvas border border-hairline rounded-sm"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium text-ink">
+                        {DEBT_TYPE_LABEL[debt.debt_type] || debt.debt_type}:{' '}
+                        <span className="font-mono">
+                          {Number(debt.amount).toLocaleString('vi-VN')} đ
+                        </span>
+                      </div>
+                      {debt.description && (
+                        <div className="text-[11px] text-subtle truncate">{debt.description}</div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={settlingDebtId !== null}
+                      onClick={() => confirmDebtCollected(debt)}
+                      className="h-8 px-3 shrink-0 rounded-sm bg-primary text-on-primary text-xs font-medium disabled:opacity-50"
+                    >
+                      {settlingDebtId === debt.debt_id ? 'Đang ghi...' : 'Xác nhận đã thu'}
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
           <div className="pt-4 flex flex-wrap justify-center gap-3">
-            {(surchargePreview?.totalSurcharge ?? 0) > 0 && !surchargePaidNow && (
+            {surchargeDebts.length > 0 && (
               <Link
                 href="/debts"
                 className="h-10 px-4 rounded-md bg-danger-bg border border-danger-border text-danger text-xs font-medium inline-flex items-center"
               >
-                Xem & Gạch nợ phát sinh
+                Xem công nợ phát sinh
               </Link>
             )}
             <Link
@@ -815,7 +935,7 @@ export default function CheckinWizardPage() {
         variant={hasDamage ? 'warning' : 'primary'}
         loading={submitting}
         title="Xác nhận thu hồi xe & Đóng hợp đồng?"
-        description={`Thu hồi ${(agreement?.items || []).length} xe (${(agreement?.items || []).map((i) => i.vehicle?.license_plate).filter(Boolean).join(', ')}). Xe sẽ chuyển sang trạng thái ${hasDamage ? 'Bảo dưỡng' : 'Chờ vệ sinh'} và tổng quyết toán là ${(Number(agreement?.remaining_amount || 0) + Number(surchargePreview?.totalSurcharge ?? 0)).toLocaleString('vi-VN')} đ.`}
+        description={`Thu hồi ${(agreement?.items || []).length} xe (${(agreement?.items || []).map((i) => i.vehicle?.license_plate).filter(Boolean).join(', ')}). Hệ thống nhận xe trước, sau đó mới ghi tiền thuê còn lại; phụ thu (${Number(surchargePreview?.totalSurcharge ?? 0).toLocaleString('vi-VN')} đ) được ghi thành công nợ để bạn xác nhận thu từng khoản.`}
         confirmLabel="Hoàn tất Check-in"
         onCancel={() => setConfirmOpen(false)}
         onConfirm={async () => {

@@ -98,6 +98,13 @@ export async function adminApiClient<T>(
       console.warn('Admin API 401 Unauthorized on:', endpoint);
     }
 
+    if (response.status === 413) {
+      // Ảnh biên bản gửi dạng data URL trong JSON; backend hiện giới hạn body mặc định 100kb
+      throw new Error(
+        'Dữ liệu gửi lên (ảnh biên bản) vượt giới hạn dung lượng của máy chủ. Backend cần nâng giới hạn body hoặc có API tải ảnh riêng.',
+      );
+    }
+
     if (!response.ok) {
       const errorBody = await response.json().catch(() => null);
       throw new Error(

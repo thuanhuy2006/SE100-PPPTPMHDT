@@ -515,38 +515,12 @@ export interface CheckinItemDto {
 export interface CheckinAgreementDto {
   agreement_id: string;
   items: CheckinItemDto[];
-  /** Có hư hại thân vỏ mới (xe vào MAINTENANCE). false: phụ thu chỉ là phụ kiện / vệ sinh. */
-  has_new_damage?: boolean;
 }
 
-export interface InspectionRecord {
-  odometer?: number | null;
-  condition?: string | null;
-  photos: string[];
-  staff_id?: string | null;
-  staff_name?: string | null;
-  at?: string | null;
-}
-
-export interface InspectionItem {
-  item_id: string;
-  status: string;
-  vehicle?: Partial<Vehicle> | null;
-  accessories: { name: string; quantity: number }[];
-  checkout: InspectionRecord;
-  checkin: InspectionRecord & { penalty_amount: number };
-}
-
-/** GET /operations/inspections/:agreementId — Phiếu giao & Phiếu nhận theo hợp đồng */
 export interface InspectionResponse {
+  message: string;
   agreement_id: string;
-  customer_id: string;
-  status: AgreementStatus;
-  pickup_branch_id: string;
-  return_branch_id: string;
-  expected_pickup_at: string;
-  expected_return_at: string;
-  items: InspectionItem[];
+  late_hours: number;
 }
 
 // ----------------------------------------------------------------------------
