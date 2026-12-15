@@ -27,13 +27,14 @@ import {
   assignVehicleToAgreement,
   confirmAgreementDeposit,
   cancelRentalAgreement,
-  createWalkInDemoAgreement,
+  createWalkInBooking,
+  recordAgreementPayment,
   extendRentalAgreement,
   markAgreementOverdue,
-  reportRentalIncident,
 } from '@/services/rental.service';
 import { fetchVehicles, fetchVehicleModels } from '@/services/fleet.service';
-import { fetchCustomers } from '@/services/customer.service';
+import { fetchCustomers, verifyCustomerOriginal } from '@/services/customer.service';
+import { getLockedBranchId } from '@/services/api-client';
 import { fetchBranches } from '@/services/branch.service';
 import { AGREEMENT_STATUS_META, StatusBadge } from '@/lib/labels';
 import ConfirmModal from '@/components/ConfirmModal';
@@ -46,6 +47,7 @@ import type {
   Customer,
   Branch,
   VehicleModel,
+  PaymentMethod,
 } from '@shared/types';
 
 const STATUS_TABS: { label: string; value?: AgreementStatus }[] = [
@@ -128,17 +130,20 @@ export default function RentalsAdminPage() {
   const [walkInBranchId, setWalkInBranchId] = useState('');
   const [walkInModelId, setWalkInModelId] = useState('');
   const [walkInDays, setWalkInDays] = useState(2);
+  // [FE-ADMIN-02] Walk-in that: tra xe, xe vat ly, nhan ngay (100%) hoac coc 30%
+  const [walkInReturnBranchId, setWalkInReturnBranchId] = useState('');
+  const [walkInVehicles, setWalkInVehicles] = useState<Vehicle[]>([]);
+  const [walkInVehicleId, setWalkInVehicleId] = useState('');
+  const [walkInImmediate, setWalkInImmediate] = useState(true);
+  const [walkInPayMethod, setWalkInPayMethod] = useState<PaymentMethod>('CASH');
+  const [walkInSaving, setWalkInSaving] = useState(false);
+  const [walkInPaymentUrl, setWalkInPaymentUrl] = useState<string | null>(null);
+  const [verifyingKyc, setVerifyingKyc] = useState(false);
 
   // Extend & Incident modals
   const [extendTarget, setExtendTarget] = useState<RentalAgreement | null>(null);
   const [extraDays, setExtraDays] = useState(1);
 
-  const [incidentTarget, setIncidentTarget] = useState<RentalAgreement | null>(null);
-  const [incidentAction, setIncidentAction] = useState<'SWAP_VEHICLE' | 'RESCUE_STOP' | 'VEHICLE_LOST'>('SWAP_VEHICLE');
-  const [incidentDesc, setIncidentDesc] = useState('');
-  const [swapVehicles, setSwapVehicles] = useState<Vehicle[]>([]);
-  const [swapVehicleId, setSwapVehicleId] = useState('');
-  const [lostCompAmount, setLostCompAmount] = useState(25000000);
 
   // Confirm Modal state
   const [confirmState, setConfirmState] = useState<{
@@ -150,13 +155,9 @@ export default function RentalsAdminPage() {
     onConfirm: () => Promise<void>;
   } | null>(null);
 
-  const handleOpenIncidentModal = async (ag: RentalAgreement) => {
-    setIncidentTarget(ag);
-    setIncidentAction('SWAP_VEHICLE');
-    setIncidentDesc('');
-    const avail = await fetchVehicles({ status: 'AVAILABLE' });
-    setSwapVehicles(avail || []);
-    setSwapVehicleId(avail?.[0]?.vehicle_id || '');
+  // [FE-ADMIN-08] Bien ban su co duoc lap tai trang Bien ban su co (API /incidents)
+  const handleOpenIncidentModal = (ag: RentalAgreement) => {
+    window.location.href = `/operations/incidents?agreementId=${ag.agreement_id}`;
   };
 
   const handleConfirmExtend = async (e: React.FormEvent) => {
@@ -190,26 +191,6 @@ export default function RentalsAdminPage() {
     });
   };
 
-  const handleSubmitIncident = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!incidentTarget || !incidentDesc.trim()) return;
-    try {
-      const res = await reportRentalIncident({
-        agreement_id: incidentTarget.agreement_id,
-        action: incidentAction,
-        description: incidentDesc.trim(),
-        new_vehicle_id: incidentAction === 'SWAP_VEHICLE' ? swapVehicleId : undefined,
-        compensation_amount: incidentAction === 'VEHICLE_LOST' ? Number(lostCompAmount) : undefined,
-      });
-      setIncidentTarget(null);
-      setActionSuccessMessage(res.message);
-      setTimeout(() => setActionSuccessMessage(null), 5000);
-      loadAgreements();
-    } catch (err: any) {
-      toast.error('Lỗi xử lý sự cố', err.message);
-    }
-  };
-
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const q = new URLSearchParams(window.location.search).get('q');
@@ -229,26 +210,112 @@ export default function RentalsAdminPage() {
     setCustomers(eligibleCusts);
     setBranches(bList || []);
     setModels(activeModels);
+    setWalkInImmediate(true);
+    setWalkInPayMethod('CASH');
+    setWalkInPaymentUrl(null);
     if (eligibleCusts.length) setWalkInCustomerId(eligibleCusts[0].customer_id);
-    if (bList?.length) setWalkInBranchId(bList[0].branch_id);
+    const branchId = getLockedBranchId() || bList?.[0]?.branch_id || '';
+    setWalkInBranchId(branchId);
+    setWalkInReturnBranchId(branchId);
     if (activeModels.length) setWalkInModelId(activeModels[0].model_id);
   };
 
+  // Danh sach xe san sang cua dong xe tai chi nhanh nhan
+  useEffect(() => {
+    if (!createModalOpen || !walkInBranchId || !walkInModelId) return;
+    let cancelled = false;
+    fetchVehicles({ status: 'AVAILABLE', branchId: walkInBranchId, modelId: walkInModelId })
+      .then((list) => {
+        if (cancelled) return;
+        setWalkInVehicles(list || []);
+        setWalkInVehicleId(list?.[0]?.vehicle_id || '');
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setWalkInVehicles([]);
+          setWalkInVehicleId('');
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [createModalOpen, walkInBranchId, walkInModelId]);
+
+  const walkInCustomer = customers.find((c) => c.customer_id === walkInCustomerId);
+  const walkInModel = models.find((m) => m.model_id === walkInModelId);
+  const walkInEstimate = (Number(walkInModel?.daily_rent_price) || 0) * Math.max(1, Number(walkInDays) || 1);
+
+  const handleVerifyWalkInCustomer = async () => {
+    if (!walkInCustomer) return;
+    setVerifyingKyc(true);
+    try {
+      const updated = await verifyCustomerOriginal(walkInCustomer.customer_id);
+      setCustomers((prev) => prev.map((c) => (c.customer_id === updated.customer_id ? { ...c, ...updated } : c)));
+      toast.success('Đã xác nhận đối chiếu bản gốc', walkInCustomer.full_name);
+    } catch (err: any) {
+      toast.error('Không thể xác nhận đối chiếu bản gốc', err.message);
+    } finally {
+      setVerifyingKyc(false);
+    }
+  };
+
+  // [FE-ADMIN-02] POST /rental-agreements/booking (WALK_IN) roi thu tien qua POST /payments
   const handleCreateWalkIn = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!walkInCustomerId || !walkInBranchId || !walkInModelId) return;
+    if (walkInCustomer?.kyc_status !== 'ORIGINAL_VERIFIED') {
+      toast.warning('Cần đối chiếu bản gốc giấy tờ trước khi giao xe tại quầy');
+      return;
+    }
+    setWalkInSaving(true);
+    let createdId: string | null = null;
     try {
-      await createWalkInDemoAgreement({
+      const pickupAt = new Date();
+      const returnAt = new Date(pickupAt.getTime() + Math.max(1, Number(walkInDays) || 1) * 86_400_000);
+      const booking = await createWalkInBooking({
         customer_id: walkInCustomerId,
         pickup_branch_id: walkInBranchId,
-        model_id: walkInModelId,
-        rental_days: Number(walkInDays),
+        return_branch_id: walkInReturnBranchId || walkInBranchId,
+        expected_pickup_at: pickupAt.toISOString(),
+        expected_return_at: returnAt.toISOString(),
+        rental_channel: 'WALK_IN',
+        immediate_checkout: walkInImmediate,
+        items: [{ model_id: walkInModelId, vehicle_id: walkInVehicleId || undefined }],
       });
-      setCreateModalOpen(false);
-      toast.success('Tạo hợp đồng Walk-in thành công', 'Đơn đã ở trạng thái Đã cọc 30%, sẵn sàng gán biển số xe.');
+      createdId = booking.agreement_id;
+      const amount = walkInImmediate ? Number(booking.remaining_amount) : Number(booking.deposit_amount);
+      const payment = await recordAgreementPayment({
+        agreement_id: booking.agreement_id,
+        transaction_type: walkInImmediate ? 'RENTAL_PAYMENT' : 'DEPOSIT',
+        payment_method: walkInPayMethod,
+        amount,
+      });
       loadAgreements();
+      if (payment.paymentUrl) {
+        setWalkInPaymentUrl(payment.paymentUrl);
+        toast.info('Đã tạo hợp đồng, chờ khách thanh toán VNPAY', `${amount.toLocaleString('vi-VN')} đ`);
+        return;
+      }
+      setCreateModalOpen(false);
+      toast.success(
+        'Tạo hợp đồng tại quầy thành công',
+        walkInImmediate
+          ? `Đã thu đủ ${amount.toLocaleString('vi-VN')} đ, có thể bàn giao xe ngay.`
+          : `Đã thu cọc 30% (${amount.toLocaleString('vi-VN')} đ).`,
+      );
     } catch (err: any) {
-      toast.error('Không thể tạo hợp đồng tại quầy', err.message);
+      if (createdId) {
+        toast.error(
+          `Đã tạo hợp đồng #${createdId.slice(0, 8).toUpperCase()} nhưng chưa ghi nhận được thanh toán`,
+          err.message,
+        );
+        setCreateModalOpen(false);
+        loadAgreements();
+      } else {
+        toast.error('Không thể tạo hợp đồng tại quầy', err.message);
+      }
+    } finally {
+      setWalkInSaving(false);
     }
   };
 
@@ -1016,24 +1083,61 @@ export default function RentalsAdminPage() {
                 >
                   {customers.map((c) => (
                     <option key={c.customer_id} value={c.customer_id}>
-                      {c.full_name} ({c.phone})
+                      {c.full_name} ({c.phone}){c.kyc_status === 'ORIGINAL_VERIFIED' ? '' : ' · chưa đối chiếu bản gốc'}
                     </option>
                   ))}
                 </select>
+                <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
+                  {walkInCustomer && walkInCustomer.kyc_status !== 'ORIGINAL_VERIFIED' ? (
+                    <>
+                      <span className="text-warning">Khách chưa được đối chiếu CCCD/GPLX bản gốc.</span>
+                      <button
+                        type="button"
+                        onClick={handleVerifyWalkInCustomer}
+                        disabled={verifyingKyc}
+                        className="text-link hover:underline disabled:opacity-50"
+                      >
+                        {verifyingKyc ? 'Đang xác nhận...' : 'Xác nhận đã đối chiếu bản gốc'}
+                      </button>
+                    </>
+                  ) : walkInCustomer ? (
+                    <span className="text-success">Đã đối chiếu bản gốc giấy tờ</span>
+                  ) : null}
+                  <Link href="/customers" className="text-link hover:underline ml-auto">
+                    Khách mới? Thêm hồ sơ (có quét OCR)
+                  </Link>
+                </div>
               </div>
-              <div>
-                <label className="block font-medium text-muted mb-1">Chi nhánh nhận xe</label>
-                <select
-                  value={walkInBranchId}
-                  onChange={(e) => setWalkInBranchId(e.target.value)}
-                  className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
-                >
-                  {branches.map((b) => (
-                    <option key={b.branch_id} value={b.branch_id}>
-                      {b.branch_name}
-                    </option>
-                  ))}
-                </select>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-medium text-muted mb-1">Chi nhánh nhận xe</label>
+                  <select
+                    value={walkInBranchId}
+                    onChange={(e) => setWalkInBranchId(e.target.value)}
+                    disabled={!!getLockedBranchId()}
+                    className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
+                  >
+                    {branches.map((b) => (
+                      <option key={b.branch_id} value={b.branch_id}>
+                        {b.branch_name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-muted mb-1">Chi nhánh trả xe</label>
+                  <select
+                    value={walkInReturnBranchId}
+                    onChange={(e) => setWalkInReturnBranchId(e.target.value)}
+                    className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
+                  >
+                    {branches.map((b) => (
+                      <option key={b.branch_id} value={b.branch_id}>
+                        {b.branch_name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
               <div className="grid grid-cols-3 gap-2">
                 <div className="col-span-2">
@@ -1062,21 +1166,105 @@ export default function RentalsAdminPage() {
                   />
                 </div>
               </div>
+              <div>
+                <label className="block font-medium text-muted mb-1">Xe giao cho khách</label>
+                <select
+                  value={walkInVehicleId}
+                  onChange={(e) => setWalkInVehicleId(e.target.value)}
+                  className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas font-mono"
+                >
+                  <option value="">Gán biển số sau</option>
+                  {walkInVehicles.map((v) => (
+                    <option key={v.vehicle_id} value={v.vehicle_id}>
+                      {v.license_plate} · ODO {v.odometer.toLocaleString('vi-VN')} km
+                    </option>
+                  ))}
+                </select>
+                {walkInVehicles.length === 0 && (
+                  <p className="mt-1 text-[11px] text-warning">Chi nhánh hiện không còn xe sẵn sàng của dòng này.</p>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <label
+                  className={`p-2 rounded-sm border cursor-pointer ${
+                    walkInImmediate ? 'border-ink bg-surface-soft' : 'border-hairline'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    className="mr-1.5"
+                    checked={walkInImmediate}
+                    onChange={() => setWalkInImmediate(true)}
+                  />
+                  <span className="font-medium text-ink">Nhận xe ngay</span>
+                  <span className="block text-subtle mt-0.5">Thu 100% tiền thuê</span>
+                </label>
+                <label
+                  className={`p-2 rounded-sm border cursor-pointer ${
+                    !walkInImmediate ? 'border-ink bg-surface-soft' : 'border-hairline'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    className="mr-1.5"
+                    checked={!walkInImmediate}
+                    onChange={() => setWalkInImmediate(false)}
+                  />
+                  <span className="font-medium text-ink">Giữ chỗ</span>
+                  <span className="block text-subtle mt-0.5">Thu cọc 30%</span>
+                </label>
+              </div>
+              <div className="grid grid-cols-2 gap-2 items-end">
+                <div>
+                  <label className="block font-medium text-muted mb-1">Phương thức thu</label>
+                  <select
+                    value={walkInPayMethod}
+                    onChange={(e) => setWalkInPayMethod(e.target.value as PaymentMethod)}
+                    className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
+                  >
+                    <option value="CASH">Tiền mặt</option>
+                    <option value="BANK_TRANSFER">Chuyển khoản</option>
+                    <option value="VNPAY">VNPAY</option>
+                  </select>
+                </div>
+                <div className="text-right">
+                  <div className="text-subtle">Tạm tính (chưa gồm khuyến mãi)</div>
+                  <div className="font-mono font-semibold text-ink">
+                    {(walkInImmediate ? walkInEstimate : Math.round(walkInEstimate * 0.3)).toLocaleString('vi-VN')} đ
+                  </div>
+                </div>
+              </div>
+              {walkInPaymentUrl && (
+                <div className="p-2 rounded-sm bg-info-bg/50 border border-info-border text-[11px] space-y-1">
+                  <div className="text-ink">Hợp đồng đã tạo. Mở trang VNPAY để khách thanh toán:</div>
+                  <a href={walkInPaymentUrl} target="_blank" rel="noreferrer" className="text-link hover:underline break-all">
+                    Mở cổng thanh toán VNPAY
+                  </a>
+                </div>
+              )}
             </div>
             <div className="flex justify-end gap-2 pt-3 border-t border-hairline">
               <button
                 type="button"
                 onClick={() => setCreateModalOpen(false)}
+                disabled={walkInSaving}
                 className="h-9 px-4 rounded-md border border-hairline text-xs font-medium text-ink"
               >
-                Hủy
+                {walkInPaymentUrl ? 'Đóng' : 'Hủy'}
               </button>
-              <button
-                type="submit"
-                className="h-9 px-4 rounded-md bg-primary text-on-primary text-xs font-medium"
-              >
-                Tạo đơn (Đã cọc 30%)
-              </button>
+              {!walkInPaymentUrl && (
+                <button
+                  type="submit"
+                  disabled={walkInSaving || walkInCustomer?.kyc_status !== 'ORIGINAL_VERIFIED'}
+                  className="h-9 px-4 rounded-md bg-primary text-on-primary text-xs font-medium disabled:opacity-50"
+                >
+                  {walkInSaving
+                    ? 'Đang tạo...'
+                    : walkInImmediate
+                      ? 'Tạo hợp đồng & thu 100%'
+                      : 'Tạo hợp đồng & thu cọc 30%'}
+                </button>
+              )}
             </div>
           </form>
       </Modal>
@@ -1135,99 +1323,6 @@ export default function RentalsAdminPage() {
                 className="h-9 px-4 rounded-md bg-primary text-on-primary text-xs font-medium"
               >
                 Xác nhận gia hạn
-              </button>
-            </div>
-          </form>
-        )}
-      </Modal>
-
-      {/* MODAL: XỬ LÝ SỰ CỐ ĐANG THUÊ (MỤC 6.11) */}
-      <Modal
-        open={!!incidentTarget}
-        onClose={() => setIncidentTarget(null)}
-        maxWidthClass="max-w-md"
-      >
-        {incidentTarget && (
-          <form
-            onSubmit={handleSubmitIncident}
-            className="bg-canvas border border-hairline rounded-lg w-full p-6 space-y-4 shadow-overlay"
-          >
-            <div className="flex items-center justify-between pb-3 border-b border-hairline">
-              <h3 className="text-base font-medium text-ink">
-                Biên bản sự cố #{incidentTarget.agreement_id.slice(0, 8).toUpperCase()}
-              </h3>
-              <button type="button" onClick={() => setIncidentTarget(null)} className="text-subtle hover:text-ink">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="space-y-3 text-xs">
-              <div>
-                <label className="block font-medium text-muted mb-1">Hướng xử lý sự cố</label>
-                <select
-                  value={incidentAction}
-                  onChange={(e) => setIncidentAction(e.target.value as any)}
-                  className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
-                >
-                  <option value="SWAP_VEHICLE">Đổi xe tương đương để khách đi tiếp</option>
-                  <option value="RESCUE_STOP">Cứu hộ dừng chuyến (đưa xe đi sửa gara bên thứ 3)</option>
-                  <option value="VEHICLE_LOST">Xe không thu hồi được / Thất lạc</option>
-                </select>
-              </div>
-
-              {incidentAction === 'SWAP_VEHICLE' && (
-                <div>
-                  <label className="block font-medium text-muted mb-1">Chọn xe thay thế sẵn sàng</label>
-                  <select
-                    value={swapVehicleId}
-                    onChange={(e) => setSwapVehicleId(e.target.value)}
-                    className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
-                  >
-                    {swapVehicles.map((v) => (
-                      <option key={v.vehicle_id} value={v.vehicle_id}>
-                        {v.license_plate} — {v.model?.model_name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              {incidentAction === 'VEHICLE_LOST' && (
-                <div>
-                  <label className="block font-medium text-danger mb-1">Khoản bồi thường giá trị xe (VNĐ)</label>
-                  <input
-                    type="number"
-                    value={lostCompAmount}
-                    onChange={(e) => setLostCompAmount(Number(e.target.value))}
-                    className="w-full h-9 px-3 border border-danger-border rounded-sm text-ink bg-canvas font-mono"
-                  />
-                </div>
-              )}
-
-              <div>
-                <label className="block font-medium text-muted mb-1">Mô tả chi tiết sự cố & vị trí *</label>
-                <textarea
-                  required
-                  rows={3}
-                  value={incidentDesc}
-                  onChange={(e) => setIncidentDesc(e.target.value)}
-                  placeholder="VD: Xe bể bánh / hỏng bình ắc quy tại Đèo Tà Nung, đã cứu hộ..."
-                  className="w-full p-2.5 border border-hairline rounded-sm text-ink bg-canvas"
-                />
-              </div>
-            </div>
-            <div className="flex justify-end gap-2 pt-3 border-t border-hairline">
-              <button
-                type="button"
-                onClick={() => setIncidentTarget(null)}
-                className="h-9 px-4 rounded-md border border-hairline text-xs font-medium text-ink"
-              >
-                Hủy
-              </button>
-              <button
-                type="submit"
-                className="h-9 px-4 rounded-md bg-primary text-on-primary text-xs font-medium"
-              >
-                Lưu biên bản &amp; Xử lý
               </button>
             </div>
           </form>

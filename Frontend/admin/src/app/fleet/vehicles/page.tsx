@@ -49,10 +49,10 @@ import type {
   UserRole,
 } from '@shared/types';
 
-const MAINTENANCE_STATUS_META: Record<MaintenanceRecord['status'], { label: string; className: string }> = {
-  IN_PROGRESS: { label: 'Đang ở gara', className: 'bg-rose-50 text-rose-700 border-rose-200' },
-  COMPLETED: { label: 'Đã nghiệm thu', className: 'bg-success-bg text-success border-success-border' },
-  CANCELLED: { label: 'Đã hủy', className: 'bg-slate-100 text-slate-600 border-slate-300' },
+const MAINTENANCE_STATUS_META: Record<MaintenanceRecord['status'], { label: string; className: string; dotClass: string }> = {
+  IN_PROGRESS: { label: 'Đang ở gara', className: 'bg-rose-50 text-rose-700 border-rose-200', dotClass: 'bg-rose-500' },
+  COMPLETED: { label: 'Đã nghiệm thu', className: 'bg-success-bg text-success border-success-border', dotClass: 'bg-success' },
+  CANCELLED: { label: 'Đã hủy', className: 'bg-slate-100 text-slate-600 border-slate-300', dotClass: 'bg-slate-400' },
 };
 
 const formatVnd = (n: number) => `${Number(n || 0).toLocaleString('vi-VN')} đ`;
@@ -840,6 +840,175 @@ export default function FleetVehiclesPage() {
           </div>
         )}
       </Modal>
+
+      {/* [FE-ADMIN-07] Gui gara ngoai / Nghiem thu nhan xe */}
+      <Modal open={!!garageMode} onClose={() => setGarageMode(null)} closeDisabled={garageSaving} maxWidthClass="max-w-md">
+        {garageMode && garageVehicle && (
+          <form
+            onSubmit={handleSubmitGarage}
+            className="bg-canvas border border-hairline rounded-lg w-full p-6 space-y-4 shadow-overlay text-xs"
+          >
+            <h3 className="text-base font-medium text-ink">
+              {garageMode === 'SEND' ? 'Gửi xe đi gara ngoài' : 'Nghiệm thu nhận xe từ gara'} ·{' '}
+              <span className="font-mono">{garageVehicle.license_plate}</span>
+            </h3>
+            <p className="text-body leading-relaxed">
+              {garageMode === 'SEND'
+                ? 'Xe sẽ chuyển sang trạng thái Bảo dưỡng và không nhận khách cho đến khi nghiệm thu.'
+                : 'Xe sẽ trở về trạng thái Sẵn sàng, mốc bảo dưỡng được tính lại từ ODO nghiệm thu.'}
+            </p>
+            <div className="space-y-1">
+              <label className="block font-medium text-muted">Tên gara *</label>
+              <input
+                required
+                disabled={garageMode === 'COMPLETE'}
+                value={garageName}
+                onChange={(e) => setGarageName(e.target.value)}
+                placeholder="VD: Gara Honda Phát Tiến Đà Lạt"
+                className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas disabled:bg-surface-soft"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="block font-medium text-muted">Hạng mục công việc *</label>
+              <textarea
+                required
+                rows={2}
+                value={workSummary}
+                onChange={(e) => setWorkSummary(e.target.value)}
+                className="w-full px-3 py-2 border border-hairline rounded-sm text-ink bg-canvas"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="block font-medium text-muted">
+                  {garageMode === 'SEND' ? 'Chi phí dự kiến (đ)' : 'Chi phí thực tế (đ) *'}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={1000}
+                  required={garageMode === 'COMPLETE'}
+                  value={maintCost}
+                  onChange={(e) => setMaintCost(Number(e.target.value))}
+                  className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
+                />
+              </div>
+              {garageMode === 'COMPLETE' ? (
+                <div className="space-y-1">
+                  <label className="block font-medium text-muted">Ngày nhận xe *</label>
+                  <input
+                    type="date"
+                    required
+                    max={todayIso()}
+                    value={completeDate}
+                    onChange={(e) => setCompleteDate(e.target.value)}
+                    className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas"
+                  />
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  <label className="block font-medium text-muted">ODO khi gửi</label>
+                  <input
+                    disabled
+                    value={`${garageVehicle.odometer.toLocaleString('vi-VN')} km`}
+                    className="w-full h-9 px-3 border border-hairline rounded-sm text-muted bg-surface-soft font-mono"
+                  />
+                </div>
+              )}
+            </div>
+            {garageMode === 'COMPLETE' && (
+              <div className="space-y-1">
+                <label className="block font-medium text-muted">ODO khi nhận xe (km) *</label>
+                <input
+                  type="number"
+                  required
+                  min={garageVehicle.odometer}
+                  value={completeOdo}
+                  onChange={(e) => setCompleteOdo(Number(e.target.value))}
+                  className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
+                />
+              </div>
+            )}
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-hairline">
+              <button
+                type="button"
+                onClick={() => setGarageMode(null)}
+                disabled={garageSaving}
+                className="h-9 px-3 rounded-md border border-hairline text-ink"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                disabled={garageSaving}
+                className="h-9 px-3 rounded-md bg-primary hover:bg-primary-active text-on-primary font-medium disabled:opacity-60"
+              >
+                {garageSaving ? 'Đang lưu...' : garageMode === 'SEND' ? 'Lập phiếu gửi gara' : 'Xác nhận nghiệm thu'}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* Lich su bao duong */}
+      <Modal open={!!historyVehicle} onClose={() => setHistoryVehicle(null)} maxWidthClass="max-w-2xl">
+        {historyVehicle && (
+          <div className="bg-canvas border border-hairline rounded-lg w-full p-6 space-y-4 shadow-overlay text-xs">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-medium text-ink">
+                Lịch sử bảo dưỡng · <span className="font-mono">{historyVehicle.license_plate}</span>
+              </h3>
+              <button type="button" onClick={() => setHistoryVehicle(null)} className="text-subtle hover:text-ink">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            {historyLoading ? (
+              <div className="py-8 text-center text-subtle">Đang tải...</div>
+            ) : historyRecords.length === 0 ? (
+              <div className="py-8 text-center text-subtle">Xe chưa có phiếu bảo dưỡng nào</div>
+            ) : (
+              <div className="divide-y divide-hairline border border-hairline rounded-sm max-h-[420px] overflow-y-auto">
+                {historyRecords.map((r) => (
+                  <div key={r.record_id} className="p-3 flex items-start justify-between gap-3">
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="font-medium text-ink">{r.garage_name}</div>
+                      <div className="text-body">{r.work_summary}</div>
+                      <div className="text-subtle">
+                        Gửi {new Date(r.started_at || r.created_at).toLocaleDateString('vi-VN')}
+                        {r.completed_at && ` · nhận ${new Date(r.completed_at).toLocaleDateString('vi-VN')}`}
+                        {r.odo_at_maintenance ? ` · ODO ${Number(r.odo_at_maintenance).toLocaleString('vi-VN')} km` : ''}
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0 space-y-1">
+                      <StatusBadge meta={MAINTENANCE_STATUS_META[r.status]} fallback={r.status} />
+                      <div className="font-mono text-ink">{formatVnd(Number(r.cost))}</div>
+                      {r.status === 'IN_PROGRESS' && isManagerUp && (
+                        <button
+                          type="button"
+                          onClick={() => setCancelRecordTarget(r)}
+                          className="text-danger hover:underline"
+                        >
+                          Hủy phiếu
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
+
+      <ConfirmModal
+        open={!!cancelRecordTarget}
+        variant="danger"
+        title="Hủy phiếu gửi gara này?"
+        description="Phiếu chuyển sang Đã hủy và xe trở về trạng thái Sẵn sàng cho thuê."
+        confirmLabel="Xác nhận hủy phiếu"
+        onCancel={() => setCancelRecordTarget(null)}
+        onConfirm={handleConfirmCancelRecord}
+      />
 
       <ConfirmModal
         open={!!deleteTarget}

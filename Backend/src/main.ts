@@ -1,11 +1,16 @@
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { ValidationPipe } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module';
 import { resolveCorsOrigins } from './core/http/cors-origins';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+
+  // Ảnh biên bản (4 góc xe khi giao/nhận, ảnh sự cố) được gửi dạng chuỗi ảnh nén trong JSON,
+  // nên nâng giới hạn body mặc định 100kb của Express.
+  app.useBodyParser('json', { limit: '10mb' });
 
   app.setGlobalPrefix('api/v1');
 
