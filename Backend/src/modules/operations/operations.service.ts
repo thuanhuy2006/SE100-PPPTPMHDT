@@ -276,6 +276,8 @@ export class OperationsService {
 
       const damageFee = Number(item.damage_penalty) || 0;
       const totalItemPenalty = itemLateFee + damageFee;
+      // [FE-ADMIN-03] Phụ thu phụ kiện / vệ sinh không phải hư hại: xe không cần vào bảo dưỡng
+      const hasNewDamage = dto.has_new_damage ?? damageFee > 0;
 
       // Guard: chỉ cập nhật khi item vẫn còn CHECKED_OUT (hai yêu cầu đồng thời -> một cái bị 409)
       itemOps.push({
@@ -304,7 +306,7 @@ export class OperationsService {
           match: { vehicle_id: dbItem.vehicle_id },
           values: {
             current_branch_id: agreement.return_branch_id,
-            status: damageFee > 0 ? 'MAINTENANCE' : 'CLEANING',
+            status: hasNewDamage ? 'MAINTENANCE' : 'CLEANING',
             odometer: item.checkin_odometer,
             updated_at: nowIso,
           },
@@ -318,7 +320,7 @@ export class OperationsService {
             customer_id: agreement.customer_id,
             agreement_id: agreement.agreement_id,
             item_id: dbItem.item_id,
-            debt_type: 'DAMAGE_COMPENSATION',
+            debt_type: hasNewDamage ? 'DAMAGE_COMPENSATION' : 'OTHER',
             amount: damageFee,
             description: item.penalty_reason || 'Compensation for vehicle damage or missing accessories upon return',
           }),

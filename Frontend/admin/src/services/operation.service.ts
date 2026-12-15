@@ -1,15 +1,19 @@
 import { adminApiClient } from './api-client';
 import { IS_DEMO_MODE, loadDemoDb, saveDemoDb, makeDemoId } from './demo-store';
+import { fetchDebts, settleDebt } from './debt.service';
 import type {
   CheckoutAgreementDto,
   CheckinAgreementDto,
   CalculateSurchargeDto,
   SurchargeCalculationResult,
+  InspectionResponse,
 } from '@shared/types';
 
 export interface CheckinAgreementPayload extends CheckinAgreementDto {
-  has_new_damage?: boolean;
   surcharge_paid_now?: boolean;
+  /** [FE-ADMIN-03] Dùng để tìm các khoản phụ thu backend vừa tạo khi khách trả ngay tại quầy */
+  customer_id?: string;
+  surcharge_payment_method?: 'CASH' | 'BANK_TRANSFER';
 }
 
 export async function calculateCheckinSurcharge(
@@ -240,8 +244,79 @@ export async function checkinRentalAgreement(dto: CheckinAgreementPayload): Prom
     };
   }
 
-  return adminApiClient('/operations/checkin', {
+  // Chỉ gạch các khoản nợ do chính lần check-in này tạo ra (cho phép lệch đồng hồ 1 phút)
+  const startedAt = Date.now() - 60_000;
+  const result = await adminApiClient<Record<string, unknown>>('/operations/checkin', {
     method: 'POST',
-    body: JSON.stringify(dto),
+    body: JSON.stringify({
+      agreement_id: dto.agreement_id,
+      items: dto.items,
+      has_new_damage: dto.has_new_damage,
+    }),
   });
+
+  // [FE-ADMIN-03] Backend luôn ghi phụ thu (trễ hạn / hư hại) thành công nợ UNPAID.
+  // Khi khách trả ngay tại quầy, thanh toán các khoản đó qua POST /payments (DEBT_PAYMENT).
+  let settledSurcharge = 0;
+  if (dto.surcharge_paid_now && dto.customer_id) {
+    const itemIds = new Set(dto.items.map((i) => i.item_id));
+    const debts = await fetchDebts(dto.customer_id, 'UNPAID');
+    const surchargeDebts = debts.filter(
+      (d) =>
+        d.agreement_id === dto.agreement_id &&
+        !!d.item_id &&
+        itemIds.has(d.item_id) &&
+        new Date(d.created_at).getTime() >= startedAt &&
+        ['DAMAGE_COMPENSATION', 'LATE_RETURN', 'OTHER'].includes(d.debt_type),
+    );
+    for (const debt of surchargeDebts) {
+      await settleDebt(debt.debt_id, dto.surcharge_payment_method || 'CASH', Number(debt.amount));
+      settledSurcharge += Number(debt.amount);
+    }
+  }
+
+  return { ...result, settledSurcharge };
+}
+
+/**
+ * [FE-ADMIN-03] Biên bản giao nhận (ảnh 4 góc, ODO, phụ kiện lúc giao / nhận) của hợp đồng.
+ */
+export async function fetchAgreementInspection(agreementId: string): Promise<InspectionResponse> {
+  if (IS_DEMO_MODE) {
+    const db = loadDemoDb();
+    const ag = db.agreements.find((a) => a.agreement_id === agreementId);
+    if (!ag) throw new Error('Không tìm thấy hợp đồng');
+    return {
+      agreement_id: ag.agreement_id,
+      customer_id: ag.customer_id,
+      status: ag.status,
+      pickup_branch_id: ag.pickup_branch_id,
+      return_branch_id: ag.return_branch_id,
+      expected_pickup_at: ag.expected_pickup_at,
+      expected_return_at: ag.expected_return_at,
+      items: (ag.items || []).map((i) => ({
+        item_id: i.item_id,
+        status: i.status,
+        vehicle: i.vehicle || null,
+        accessories: i.accessories || [],
+        checkout: {
+          odometer: i.checkout_odometer,
+          condition: i.checkout_condition,
+          photos: i.checkout_photos || [],
+          at: i.actual_pickup_at,
+        },
+        checkin: {
+          odometer: i.checkin_odometer,
+          condition: i.checkin_condition,
+          photos: i.checkin_photos || [],
+          at: i.actual_return_at,
+          penalty_amount: Number(i.penalty_amount || 0),
+        },
+      })),
+    };
+  }
+
+  return adminApiClient<InspectionResponse>(
+    `/operations/inspections/${encodeURIComponent(agreementId)}`,
+  );
 }
