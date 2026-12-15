@@ -30,7 +30,7 @@ import {
   getMaintenanceProgress,
 } from '@/services/fleet.service';
 import { fetchBranches } from '@/services/branch.service';
-import { getAdminUser } from '@/services/api-client';
+import { getAdminUser, getLockedBranchId } from '@/services/api-client';
 import {
   VEHICLE_STATUS_META,
   VEHICLE_TYPE_LABELS,
@@ -120,8 +120,14 @@ export default function FleetVehiclesPage() {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [cancelRecordTarget, setCancelRecordTarget] = useState<MaintenanceRecord | null>(null);
 
+  // [FE-ADMIN-01] MANAGER/STAFF bi khoa theo chi nhanh cua minh
+  const [lockedBranchId, setLockedBranchId] = useState<string | null>(null);
+
   useEffect(() => {
     setRole((getAdminUser()?.role as UserRole) || 'STAFF');
+    const locked = getLockedBranchId();
+    setLockedBranchId(locked);
+    if (locked) setSelectedBranchId(locked);
   }, []);
 
   const loadData = async () => {
@@ -129,7 +135,7 @@ export default function FleetVehiclesPage() {
     try {
       const [vehicleList, branchList, modelList] = await Promise.all([
         fetchVehicles({
-          branchId: selectedBranchId || undefined,
+          branchId: selectedBranchId || getLockedBranchId() || undefined,
           status: selectedStatus,
           licensePlate: searchPlate || undefined,
         }),
@@ -155,7 +161,7 @@ export default function FleetVehiclesPage() {
     setEditingVehicle(null);
     setFormPlate('');
     setFormModelId(models[0]?.model_id || '');
-    setFormBranchId(branches[0]?.branch_id || '');
+    setFormBranchId(lockedBranchId || branches[0]?.branch_id || '');
     setFormOdo(0);
     setFormInsurance('');
     setFormMaintInterval(2000);
@@ -404,6 +410,8 @@ export default function FleetVehiclesPage() {
           <select
             value={selectedBranchId}
             onChange={(e) => setSelectedBranchId(e.target.value)}
+            disabled={!!lockedBranchId}
+            title={lockedBranchId ? 'Tài khoản của bạn chỉ quản lý chi nhánh được phân công' : undefined}
             className="h-9 px-3 text-xs bg-surface-soft border border-hairline rounded-sm text-ink focus:border-info-border"
           >
             <option value="">Tất cả chi nhánh ({branches.length})</option>
@@ -709,6 +717,7 @@ export default function FleetVehiclesPage() {
                 required
                 value={formBranchId}
                 onChange={(e) => setFormBranchId(e.target.value)}
+                disabled={!!lockedBranchId}
                 className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
               >
                 {branches.map((b) => (
