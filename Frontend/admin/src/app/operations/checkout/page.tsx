@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
   Search,
@@ -15,18 +15,37 @@ import {
   fetchRentalAgreementById,
 } from '@/services/rental.service';
 import { checkoutRentalAgreement } from '@/services/operation.service';
+import { recordAgreementPayment } from '@/services/rental.service';
+import { fetchPaymentTransaction } from '@/services/finance.service';
+import VehiclePhotoGrid, {
+  VEHICLE_PHOTO_ANGLES,
+  countVehiclePhotos,
+  vehiclePhotoList,
+  type VehiclePhotoMap,
+} from '@/components/VehiclePhotoGrid';
 import SignaturePad from '@/components/SignaturePad';
 import ConfirmModal from '@/components/ConfirmModal';
 import { AlertBanner, ValidationMessage } from '@/components/AlertBanner';
 import { useToast } from '@/components/ToastProvider';
 import { AGREEMENT_STATUS_META, StatusBadge } from '@/lib/labels';
-import type { RentalAgreement } from '@shared/types';
+import type { PaymentMethod, RentalAgreement, TransactionStatus } from '@shared/types';
 
-const PHOTO_ANGLES = [
-  { key: 'front', label: 'Mặt trước & Đèn pha', code: 'Góc 1/4', url: 'placeholder://checkout-front' },
-  { key: 'left', label: 'Thân xe bên trái', code: 'Góc 2/4', url: 'placeholder://checkout-left' },
-  { key: 'right', label: 'Thân xe bên phải & Ống xả', code: 'Góc 3/4', url: 'placeholder://checkout-right' },
-  { key: 'rear', label: 'Đuôi xe & Biển số', code: 'Góc 4/4', url: 'placeholder://checkout-rear' },
+interface VnpayPayment {
+  transactionId: string;
+  paymentUrl: string | null;
+  status: TransactionStatus;
+}
+
+/** POST /payments trả về giao dịch phẳng (API thật) hoặc { transaction } (chế độ demo) */
+function extractTransaction(payment: any): { transaction_id: string; status: TransactionStatus } {
+  const tx = payment?.transaction ?? payment;
+  return { transaction_id: tx?.transaction_id, status: tx?.status ?? 'PENDING' };
+}
+
+const PAYMENT_METHOD_OPTIONS: { value: PaymentMethod; label: string }[] = [
+  { value: 'CASH', label: 'Tiền mặt' },
+  { value: 'BANK_TRANSFER', label: 'Chuyển khoản' },
+  { value: 'VNPAY', label: 'VNPAY (gửi link cho khách)' },
 ];
 
 export default function CheckoutWizardPage() {
@@ -43,7 +62,17 @@ export default function CheckoutWizardPage() {
   const [helmetCount, setHelmetCount] = useState<number>(2);
   const [raincoatCount, setRaincoatCount] = useState<number>(1);
   const [hasPhoneHolder, setHasPhoneHolder] = useState<boolean>(true);
-  const [checkedPhotos, setCheckedPhotos] = useState<string[]>(PHOTO_ANGLES.map((p) => p.key));
+  // [FE-ADMIN-03] Ảnh thật 4 góc cho từng xe trong hợp đồng: { item_id: { front: dataUrl, ... } }
+  const [itemPhotos, setItemPhotos] = useState<Record<string, VehiclePhotoMap>>({});
+  const [collectRemaining, setCollectRemaining] = useState<boolean>(true);
+  const [remainingMethod, setRemainingMethod] = useState<PaymentMethod>('CASH');
+  // [FE-ADMIN-03] Chỉ giao xe khi VNPAY đã báo thanh toán thành công
+  const [vnpay, setVnpay] = useState<VnpayPayment | null>(null);
+  const [creatingVnpay, setCreatingVnpay] = useState(false);
+  const [checkingVnpay, setCheckingVnpay] = useState(false);
+  // Xe đã giao nhưng chưa ghi được tiền thuê còn lại (tiền mặt / chuyển khoản)
+  const [rentalPaymentError, setRentalPaymentError] = useState<string | null>(null);
+  const [retryingRentalPayment, setRetryingRentalPayment] = useState(false);
   const [conditionNote, setConditionNote] = useState<string>('Ngoại quan sạch sẽ, không xước xát lớn.');
   const [submitting, setSubmitting] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -76,6 +105,11 @@ export default function CheckoutWizardPage() {
       odoMap[item.item_id] = item.vehicle?.odometer ?? 1200;
     }
     setItemOdos(odoMap);
+    setItemPhotos({});
+    setCollectRemaining(true);
+    setRemainingMethod('CASH');
+    setVnpay(null);
+    setRentalPaymentError(null);
     setErrorMsg(null);
     setStep(2);
   };
@@ -117,6 +151,69 @@ export default function CheckoutWizardPage() {
     }
   };
 
+  const remainingAmount = Number(agreement?.remaining_amount || 0);
+  const payRemainingNow = collectRemaining && remainingAmount > 0;
+  const waitingForVnpay =
+    payRemainingNow && remainingMethod === 'VNPAY' && vnpay?.status !== 'SUCCESS';
+  // Đã có link VNPAY chưa hủy: khóa đổi phương thức để khách không trả hai lần
+  const vnpayClosed = vnpay?.status === 'FAILED' || vnpay?.status === 'CANCELLED';
+  const vnpayLocked = !!vnpay && !vnpayClosed;
+
+  const handleCreateVnpayLink = async () => {
+    if (!agreement || remainingAmount <= 0) return;
+    setCreatingVnpay(true);
+    try {
+      const payment = await recordAgreementPayment({
+        agreement_id: agreement.agreement_id,
+        transaction_type: 'RENTAL_PAYMENT',
+        payment_method: 'VNPAY',
+        amount: remainingAmount,
+      });
+      const tx = extractTransaction(payment);
+      setVnpay({
+        transactionId: tx.transaction_id,
+        paymentUrl: payment.paymentUrl || null,
+        status: tx.status,
+      });
+    } catch (err: any) {
+      toast.error('Không tạo được link VNPAY', err.message);
+    } finally {
+      setCreatingVnpay(false);
+    }
+  };
+
+  const checkVnpayStatus = useCallback(async () => {
+    if (!vnpay?.transactionId) return;
+    setCheckingVnpay(true);
+    try {
+      const tx = await fetchPaymentTransaction(vnpay.transactionId);
+      setVnpay((prev) => (prev ? { ...prev, status: tx.status } : prev));
+    } catch {
+      // Giữ trạng thái cũ, nhân viên có thể bấm kiểm tra lại
+    } finally {
+      setCheckingVnpay(false);
+    }
+  }, [vnpay?.transactionId]);
+
+  // Tự kiểm tra mỗi 5 giây khi đang chờ khách thanh toán VNPAY
+  useEffect(() => {
+    if (!vnpay || vnpay.status !== 'PENDING') return;
+    const timer = setInterval(checkVnpayStatus, 5000);
+    return () => clearInterval(timer);
+  }, [vnpay, checkVnpayStatus]);
+
+  const recordRemainingAtCounter = async (ag: RentalAgreement) => {
+    const fresh = await fetchRentalAgreementById(ag.agreement_id).catch(() => null);
+    const remaining = Number(fresh?.remaining_amount ?? ag.remaining_amount ?? 0);
+    if (remaining <= 0) return;
+    await recordAgreementPayment({
+      agreement_id: ag.agreement_id,
+      transaction_type: 'RENTAL_PAYMENT',
+      payment_method: remainingMethod,
+      amount: remaining,
+    });
+  };
+
   const handleCheckoutSubmit = async () => {
     if (!agreement) return;
 
@@ -125,22 +222,29 @@ export default function CheckoutWizardPage() {
       toast.error('Hợp đồng không có chi tiết xe.');
       return;
     }
-    if (checkedPhotos.length < PHOTO_ANGLES.length) {
-      toast.warning('Thiếu ảnh bàn giao', 'Bắt buộc chụp đủ 4 góc xe trước khi bàn giao.');
+    if (!allPhotosReady) {
+      toast.warning('Thiếu ảnh bàn giao', 'Bắt buộc chụp đủ 4 góc cho từng xe trước khi bàn giao.');
+      return;
+    }
+    if (waitingForVnpay) {
+      toast.warning(
+        'Chưa nhận được thanh toán VNPAY',
+        'Chỉ bàn giao xe sau khi VNPAY báo thanh toán thành công.',
+      );
       return;
     }
 
     setSubmitting(true);
     try {
+      // 1. Giao xe trước. Chỉ khi backend giao xe thành công mới ghi tiền, để thử lại
+      //    sau lỗi không thu khách hai lần.
       await checkoutRentalAgreement({
         agreement_id: agreement.agreement_id,
         items: agItems.map((item) => ({
           item_id: item.item_id,
           checkout_odometer: Number(itemOdos[item.item_id] ?? item.vehicle?.odometer ?? 0),
           checkout_condition: conditionNote,
-          checkout_photos: PHOTO_ANGLES.filter((p) => checkedPhotos.includes(p.key)).map(
-            (p) => p.url,
-          ),
+          checkout_photos: vehiclePhotoList(itemPhotos[item.item_id] || {}),
           accessories: [
             { name: 'Mũ bảo hiểm', quantity: Number(helmetCount) },
             { name: 'Áo mưa', quantity: Number(raincoatCount) },
@@ -148,26 +252,63 @@ export default function CheckoutWizardPage() {
           ],
         })),
       });
-
-      await loadReadyAgreements();
-      const plates = agItems
-        .map((i) => i.vehicle?.license_plate)
-        .filter(Boolean)
-        .join(', ');
-      toast.success('Bàn giao xe thành công', `Xe ${plates} đã chuyển sang Đang cho thuê.`);
-      setStep(4);
     } catch (err: any) {
       toast.error('Không thể bàn giao xe', err.message || 'Vui lòng kiểm tra lại thông tin.');
-    } finally {
       setSubmitting(false);
+      return;
+    }
+
+    // 2. Thu tiền thuê còn lại tại quầy (VNPAY đã thu xong trước khi giao xe)
+    if (payRemainingNow && remainingMethod !== 'VNPAY') {
+      try {
+        await recordRemainingAtCounter(agreement);
+        setRentalPaymentError(null);
+      } catch (err: any) {
+        setRentalPaymentError(err.message || 'Không ghi được tiền thuê còn lại.');
+        toast.error(
+          'Đã giao xe nhưng chưa ghi được tiền thuê còn lại',
+          'Bấm Ghi lại khoản thu ở màn hình kết quả, không giao xe lại.',
+        );
+      }
+    }
+
+    await loadReadyAgreements();
+    const plates = agItems
+      .map((i) => i.vehicle?.license_plate)
+      .filter(Boolean)
+      .join(', ');
+    toast.success('Bàn giao xe thành công', `Xe ${plates} đã chuyển sang Đang cho thuê.`);
+    setStep(4);
+    setSubmitting(false);
+  };
+
+  const retryRentalPayment = async () => {
+    if (!agreement) return;
+    setRetryingRentalPayment(true);
+    try {
+      // Kiểm tra lại số còn lại trước khi ghi, phòng lần trước đã ghi được nhưng mất phản hồi
+      await recordRemainingAtCounter(agreement);
+      setRentalPaymentError(null);
+      toast.success('Đã ghi nhận tiền thuê còn lại');
+    } catch (err: any) {
+      setRentalPaymentError(err.message || 'Không ghi được tiền thuê còn lại.');
+      toast.error('Vẫn chưa ghi được tiền thuê còn lại', err.message);
+    } finally {
+      setRetryingRentalPayment(false);
     }
   };
 
-  const togglePhoto = (key: string) => {
-    setCheckedPhotos((prev) =>
-      prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key],
+  const photoItems = agreement?.items || [];
+  const allPhotosReady =
+    photoItems.length > 0 &&
+    photoItems.every(
+      (i) => countVehiclePhotos(itemPhotos[i.item_id] || {}) === VEHICLE_PHOTO_ANGLES.length,
     );
-  };
+  const missingPhotoCount = photoItems.reduce(
+    (sum, i) =>
+      sum + (VEHICLE_PHOTO_ANGLES.length - countVehiclePhotos(itemPhotos[i.item_id] || {})),
+    0,
+  );
 
   return (
     <div className="max-w-4xl mx-auto space-y-8 font-sans">
@@ -426,48 +567,29 @@ export default function CheckoutWizardPage() {
             Bước 3: Chụp 4 góc xe & Kiểm kê phụ kiện bàn giao
           </h2>
 
-          {/* 4-angle photo checklist */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-muted flex items-center gap-1.5">
-                <Camera className="w-3.5 h-3.5" />
-                Ảnh hiện trạng 4 góc xe (đã chụp {checkedPhotos.length}/4 góc)
-              </span>
-            </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              {PHOTO_ANGLES.map((angle) => {
-                const isChecked = checkedPhotos.includes(angle.key);
-                return (
-                  <button
-                    key={angle.key}
-                    type="button"
-                    onClick={() => togglePhoto(angle.key)}
-                    className={`p-2 rounded-sm border text-left transition-colors ${
-                      isChecked
-                        ? 'border-success-border bg-success-bg/40'
-                        : 'border-hairline bg-surface-soft opacity-60'
-                    }`}
-                  >
-                    <div
-                      className={`h-24 rounded-xs border border-dashed mb-2 flex flex-col items-center justify-center gap-1.5 px-2 text-center ${
-                        isChecked
-                          ? 'bg-canvas border-success-border/70 text-success'
-                          : 'bg-surface-strong/60 border-hairline text-subtle'
-                      }`}
-                    >
-                      <Camera className="w-5 h-5" />
-                      <span className="text-[10px] font-medium leading-tight">
-                        {isChecked ? `Ảnh minh họa · ${angle.code}` : 'Chưa chụp ảnh'}
-                      </span>
-                    </div>
-                    <div className="text-[11px] font-medium text-ink flex items-center justify-between">
-                      <span className="truncate">{angle.label}</span>
-                      {isChecked && <CheckCircle2 className="w-3.5 h-3.5 text-success shrink-0" />}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
+          {/* [FE-ADMIN-03] Ảnh thật 4 góc cho từng xe */}
+          <div className="space-y-4">
+            {photoItems.map((item) => {
+              const photos = itemPhotos[item.item_id] || {};
+              return (
+                <div key={item.item_id} className="space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-muted flex items-center gap-1.5">
+                      <Camera className="w-3.5 h-3.5" />
+                      Ảnh hiện trạng xe {item.vehicle?.license_plate || item.model?.model_name || ''} (
+                      {countVehiclePhotos(photos)}/{VEHICLE_PHOTO_ANGLES.length} góc)
+                    </span>
+                  </div>
+                  <VehiclePhotoGrid
+                    photos={photos}
+                    onChange={(next) =>
+                      setItemPhotos((prev) => ({ ...prev, [item.item_id]: next }))
+                    }
+                    onError={(msg) => toast.error('Lỗi ảnh', msg)}
+                  />
+                </div>
+              );
+            })}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -518,10 +640,122 @@ export default function CheckoutWizardPage() {
             <SignaturePad label="Chữ ký Khách hàng xác nhận nhận xe" />
           </div>
 
+          {Number(agreement.remaining_amount || 0) > 0 && (
+            <div className="p-3.5 bg-surface-soft border border-hairline rounded-sm space-y-2.5 text-xs">
+              <label className="flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={collectRemaining}
+                  disabled={vnpayLocked}
+                  onChange={(e) => setCollectRemaining(e.target.checked)}
+                  className="w-4 h-4 rounded-xs"
+                />
+                <span className="font-medium text-ink">
+                  Thu tiền thuê còn lại tại quầy:{' '}
+                  <span className="font-mono">
+                    {Number(agreement.remaining_amount || 0).toLocaleString('vi-VN')} đ
+                  </span>
+                </span>
+              </label>
+              {collectRemaining && (
+                <div className="flex flex-wrap gap-2">
+                  {PAYMENT_METHOD_OPTIONS.map((opt) => (
+                    <label
+                      key={opt.value}
+                      className={`px-3 h-8 rounded-sm border cursor-pointer inline-flex items-center gap-1.5 ${
+                        remainingMethod === opt.value
+                          ? 'border-info-border bg-info-bg/50 text-ink'
+                          : 'border-hairline bg-canvas text-muted'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="remainingMethod"
+                        checked={remainingMethod === opt.value}
+                        disabled={vnpayLocked}
+                        onChange={() => setRemainingMethod(opt.value)}
+                      />
+                      {opt.label}
+                    </label>
+                  ))}
+                </div>
+              )}
+              {collectRemaining && remainingMethod !== 'VNPAY' && (
+                <span className="block text-[11px] text-subtle">
+                  Khoản này được ghi nhận ngay sau khi bàn giao xe thành công.
+                </span>
+              )}
+              {collectRemaining && remainingMethod === 'VNPAY' && (
+                <div className="space-y-2 pt-1">
+                  {!vnpay || vnpayClosed ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={creatingVnpay}
+                        onClick={handleCreateVnpayLink}
+                        className="h-8 px-3 rounded-sm bg-primary text-on-primary text-xs font-medium disabled:opacity-50"
+                      >
+                        {creatingVnpay ? 'Đang tạo link...' : 'Tạo link VNPAY cho khách'}
+                      </button>
+                      {vnpayClosed && (
+                        <span className="text-danger">
+                          Giao dịch VNPAY trước không thành công. Tạo link mới để khách thanh toán lại.
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {vnpay.paymentUrl && (
+                        <div>
+                          Link thanh toán:{' '}
+                          <a
+                            href={vnpay.paymentUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-info underline break-all"
+                          >
+                            Mở trang thanh toán VNPAY
+                          </a>
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {vnpay.status === 'SUCCESS' ? (
+                          <span className="text-success font-medium flex items-center gap-1">
+                            <CheckCircle2 className="w-3.5 h-3.5" /> VNPAY đã thanh toán thành công
+                          </span>
+                        ) : (
+                          <>
+                            <span className="text-warning">
+                              Đang chờ khách thanh toán. Chỉ bàn giao xe sau khi VNPAY báo thành công.
+                            </span>
+                            <button
+                              type="button"
+                              disabled={checkingVnpay}
+                              onClick={checkVnpayStatus}
+                              className="h-7 px-2.5 rounded-sm border border-hairline bg-canvas text-ink text-xs inline-flex items-center gap-1 disabled:opacity-50"
+                            >
+                              <RefreshCw className={`w-3 h-3 ${checkingVnpay ? 'animate-spin' : ''}`} />
+                              Kiểm tra
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+              {!collectRemaining && (
+                <span className="block text-[11px] text-subtle">
+                  Khoản còn lại sẽ được thu khi khách trả xe (Check-in).
+                </span>
+              )}
+            </div>
+          )}
+
           <ValidationMessage
             message={
-              checkedPhotos.length < PHOTO_ANGLES.length
-                ? `Bắt buộc kiểm tra và chụp đủ ${PHOTO_ANGLES.length} góc xe trước khi bàn giao (hiện mới có ${checkedPhotos.length}/4 góc).`
+              !allPhotosReady
+                ? `Bắt buộc chụp đủ ${VEHICLE_PHOTO_ANGLES.length} góc cho từng xe trước khi bàn giao (còn thiếu ${missingPhotoCount} ảnh).`
                 : null
             }
           />
@@ -534,7 +768,7 @@ export default function CheckoutWizardPage() {
               &larr; Quay lại
             </button>
             <button
-              disabled={submitting || checkedPhotos.length < PHOTO_ANGLES.length}
+              disabled={submitting || !allPhotosReady || waitingForVnpay}
               onClick={() => setConfirmOpen(true)}
               className="h-10 px-5 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium flex items-center gap-2 disabled:opacity-50"
             >
@@ -557,6 +791,22 @@ export default function CheckoutWizardPage() {
           <p className="text-xs text-muted max-w-md mx-auto">
             Hợp đồng đã chuyển sang trạng thái <strong>Đang thuê</strong>. Xe vật lý đã chuyển sang trạng thái <strong>Đang cho thuê</strong> và sẵn sàng theo dõi GPS / tiếp nhận Check-in khi khách trả xe.
           </p>
+          {rentalPaymentError && (
+            <div className="max-w-xl mx-auto p-3 bg-danger-bg border border-danger-border text-danger text-xs rounded-sm text-left space-y-2">
+              <div>
+                Xe đã giao nhưng chưa ghi được tiền thuê còn lại ({remainingAmount.toLocaleString('vi-VN')} đ):{' '}
+                {rentalPaymentError}
+              </div>
+              <button
+                type="button"
+                disabled={retryingRentalPayment}
+                onClick={retryRentalPayment}
+                className="h-8 px-3 rounded-sm bg-danger text-on-primary text-xs font-medium disabled:opacity-50"
+              >
+                {retryingRentalPayment ? 'Đang ghi...' : 'Ghi lại khoản thu'}
+              </button>
+            </div>
+          )}
           <div className="pt-4 flex flex-wrap justify-center gap-3">
             <Link
               href="/operations/checkin"

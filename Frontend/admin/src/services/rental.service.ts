@@ -6,6 +6,10 @@ import type {
   CancelBookingDto,
   QueryAgreementDto,
   StandardActionResponse,
+  CreateBookingDto,
+  BookingResponse,
+  PaymentMethod,
+  PaymentResponse,
 } from '@shared/types';
 
 export async function fetchRentalAgreements(query?: QueryAgreementDto): Promise<RentalAgreement[]> {
@@ -104,6 +108,8 @@ export async function cancelRentalAgreement(
 
 export async function confirmAgreementDeposit(
   agreementId: string,
+  paymentMethod: PaymentMethod = 'BANK_TRANSFER',
+  amount?: number,
 ): Promise<StandardActionResponse> {
   if (IS_DEMO_MODE) {
     const db = loadDemoDb();
@@ -119,7 +125,7 @@ export async function confirmAgreementDeposit(
       agreement_id: ag.agreement_id,
       branch_id: ag.pickup_branch_id,
       transaction_type: 'DEPOSIT',
-      payment_method: 'BANK_TRANSFER',
+      payment_method: paymentMethod,
       amount: ag.deposit_amount,
       status: 'SUCCESS',
       created_at: new Date().toISOString(),
@@ -127,13 +133,121 @@ export async function confirmAgreementDeposit(
     saveDemoDb(db);
     return { success: true, message: 'Đã xác nhận tiền cọc 30%' };
   }
-  return adminApiClient<StandardActionResponse>('/payments', {
+  let depositAmount = amount;
+  if (depositAmount === undefined) {
+    const ag = await fetchRentalAgreementById(agreementId);
+    depositAmount = Number(ag.deposit_amount);
+  }
+  await adminApiClient<PaymentResponse>('/payments', {
     method: 'POST',
     body: JSON.stringify({
       agreement_id: agreementId,
       transaction_type: 'DEPOSIT',
-      payment_method: 'BANK_TRANSFER',
+      payment_method: paymentMethod,
+      amount: depositAmount,
     }),
+  });
+  return { success: true, message: 'Đã xác nhận tiền cọc 30%' };
+}
+
+/**
+ * [FE-ADMIN-02][FE-ADMIN-03] Ghi nhan thanh toan cho hop dong tai quay qua POST /payments.
+ * VNPAY tra ve paymentUrl de khach quet/thanh toan.
+ */
+export async function recordAgreementPayment(params: {
+  agreement_id: string;
+  transaction_type: 'DEPOSIT' | 'RENTAL_PAYMENT' | 'SURCHARGE';
+  payment_method: PaymentMethod;
+  amount: number;
+}): Promise<PaymentResponse> {
+  if (IS_DEMO_MODE) {
+    const db = loadDemoDb();
+    const ag = db.agreements.find((a) => a.agreement_id === params.agreement_id);
+    if (!ag) throw new Error('Không tìm thấy hợp đồng');
+    const amount = Math.max(0, Number(params.amount) || 0);
+    if (amount <= 0) throw new Error('Số tiền thanh toán phải lớn hơn 0');
+    const tx = {
+      transaction_id: makeDemoId('tx'),
+      agreement_id: ag.agreement_id,
+      branch_id: ag.pickup_branch_id,
+      transaction_type: params.transaction_type,
+      payment_method: params.payment_method,
+      amount,
+      status: 'SUCCESS' as const,
+      created_at: new Date().toISOString(),
+    };
+    db.transactions.unshift(tx);
+    if (params.transaction_type === 'DEPOSIT') {
+      ag.status = 'CONFIRMED';
+      ag.payment_status = 'DEPOSITED';
+    } else if (params.transaction_type === 'RENTAL_PAYMENT') {
+      if (amount > Number(ag.remaining_amount)) {
+        throw new Error('Số tiền vượt quá số còn lại của hợp đồng');
+      }
+      ag.remaining_amount = Number(ag.remaining_amount) - amount;
+      ag.payment_status = ag.remaining_amount <= 0 ? 'FULLY_PAID' : 'DEPOSITED';
+    }
+    saveDemoDb(db);
+    return { transaction: tx } as PaymentResponse;
+  }
+  return adminApiClient<PaymentResponse>('/payments', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+/**
+ * [FE-ADMIN-02] Tao hop dong Walk-in tai quay qua POST /rental-agreements/booking.
+ * immediate_checkout = true: khong coc, hop dong CONFIRMED, thu 100% truoc khi giao xe.
+ * immediate_checkout = false: giu cho, thu coc 30%.
+ */
+export async function createWalkInBooking(dto: CreateBookingDto): Promise<BookingResponse> {
+  if (IS_DEMO_MODE) {
+    const item = dto.items[0];
+    const days = Math.max(
+      1,
+      Math.ceil(
+        (new Date(dto.expected_return_at).getTime() - new Date(dto.expected_pickup_at).getTime()) / 86_400_000,
+      ),
+    );
+    const ag = await createWalkInDemoAgreement({
+      customer_id: dto.customer_id,
+      pickup_branch_id: dto.pickup_branch_id,
+      model_id: item.model_id,
+      vehicle_id: item.vehicle_id,
+      rental_days: days,
+    });
+    const db = loadDemoDb();
+    const stored = db.agreements.find((a) => a.agreement_id === ag.agreement_id);
+    if (stored) {
+      stored.return_branch_id = dto.return_branch_id;
+      stored.expected_pickup_at = dto.expected_pickup_at;
+      stored.expected_return_at = dto.expected_return_at;
+      stored.note = dto.note || stored.note;
+      if (dto.immediate_checkout) {
+        stored.deposit_amount = 0;
+        stored.remaining_amount = stored.total_rental_amount;
+        stored.payment_status = 'UNPAID';
+        stored.status = 'CONFIRMED';
+      } else {
+        stored.payment_status = 'UNPAID';
+        stored.status = 'PENDING_DEPOSIT';
+      }
+      saveDemoDb(db);
+    }
+    return {
+      message: 'Đã tạo hợp đồng tại quầy',
+      agreement_id: ag.agreement_id,
+      rental_channel: 'WALK_IN',
+      total_rental_amount: stored?.total_rental_amount ?? ag.total_rental_amount,
+      deposit_amount: stored?.deposit_amount ?? ag.deposit_amount,
+      remaining_amount: stored?.remaining_amount ?? ag.remaining_amount,
+      booking_expires_at: null,
+    };
+  }
+  return adminApiClient<BookingResponse>('/rental-agreements/booking', {
+    method: 'POST',
+    body: JSON.stringify({ ...dto, rental_channel: 'WALK_IN' }),
   });
 }
 
@@ -207,6 +321,31 @@ export async function extendRentalAgreement(
   agreementId: string,
   extraDays: number,
 ): Promise<{ success: boolean; message: string; additionalAmount: number }> {
+  if (!IS_DEMO_MODE) {
+    const ag = await fetchRentalAgreementById(agreementId);
+    const days = Math.max(1, Number(extraDays) || 1);
+    const newReturn = new Date(new Date(ag.expected_return_at).getTime() + days * 86_400_000);
+    const res = await adminApiClient<{
+      success: boolean;
+      message: string;
+      additional_rental_amount: number;
+      shortageWarning?: boolean;
+    }>(`/rental-agreements/${agreementId}/extend`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        new_expected_return_at: newReturn.toISOString(),
+        note: `Gia hạn thêm ${days} ngày tại quầy`,
+      }),
+    });
+    const additional = Number(res.additional_rental_amount) || 0;
+    return {
+      success: res.success,
+      message: res.shortageWarning
+        ? `Đã gia hạn ${days} ngày (+${additional.toLocaleString('vi-VN')} đ). Lưu ý: chi nhánh có thể thiếu xe, quản lý đã được báo.`
+        : `Đã gia hạn ${days} ngày (+${additional.toLocaleString('vi-VN')} đ, cộng vào số tiền còn lại)`,
+      additionalAmount: additional,
+    };
+  }
   const db = loadDemoDb();
   const ag = db.agreements.find((a) => a.agreement_id === agreementId);
   if (!ag) throw new Error('Không tìm thấy hợp đồng');
@@ -259,98 +398,24 @@ export async function extendRentalAgreement(
  * Danh dau hop dong qua han (FR-17)
  */
 export async function markAgreementOverdue(agreementId: string): Promise<StandardActionResponse> {
+  if (!IS_DEMO_MODE) {
+    // Backend danh gia qua han cho toan bo hop dong theo moc 20:00 + an han
+    const res = await adminApiClient<{ flaggedOverdue: string[]; incidentAgreements: string[] }>(
+      '/rental-agreements/evaluate-overdue',
+      { method: 'POST' },
+    );
+    const flagged = (res.flaggedOverdue || []).includes(agreementId);
+    return {
+      success: true,
+      message: flagged
+        ? 'Hợp đồng đã được đánh dấu quá hạn'
+        : `Đã quét quá hạn: ${res.flaggedOverdue?.length || 0} hợp đồng quá hạn, hợp đồng này chưa quá mốc trả`,
+    };
+  }
   const db = loadDemoDb();
   const ag = db.agreements.find((a) => a.agreement_id === agreementId);
   if (!ag) throw new Error('Không tìm thấy hợp đồng');
   ag.note = `[QUÁ HẠN] ${ag.note || 'Khách quá mốc trả 20:00 chưa liên hệ gia hạn'}`;
   saveDemoDb(db);
   return { success: true, message: 'Đã đặt cờ Quá hạn & gửi cảnh báo Quản lý chi nhánh' };
-}
-
-/**
- * Xu ly su co trong thoi gian thue (Muc 6.11):
- * - SWAP_VEHICLE: doi xe tuong duong, xe cu -> MAINTENANCE
- * - RESCUE_STOP: dung chuyen, xe -> MAINTENANCE, hoan tat hop dong
- * - VEHICLE_LOST: xe khong thu hoi duoc -> LOST, ghi cong no boi thuong & khoa khach
- */
-export async function reportRentalIncident(params: {
-  agreement_id: string;
-  action: 'SWAP_VEHICLE' | 'RESCUE_STOP' | 'VEHICLE_LOST';
-  description: string;
-  new_vehicle_id?: string;
-  compensation_amount?: number;
-}): Promise<StandardActionResponse> {
-  const db = loadDemoDb();
-  const ag = db.agreements.find((a) => a.agreement_id === params.agreement_id);
-  if (!ag) throw new Error('Không tìm thấy hợp đồng');
-  const firstItem = ag.items?.[0];
-  const nowIso = new Date().toISOString();
-
-  if (params.action === 'SWAP_VEHICLE') {
-    if (!params.new_vehicle_id) throw new Error('Vui lòng chọn xe thay thế tương đương');
-    const newVeh = db.vehicles.find((v) => v.vehicle_id === params.new_vehicle_id);
-    if (!newVeh) throw new Error('Không tìm thấy xe thay thế');
-
-    if (firstItem?.vehicle_id) {
-      const oldVeh = db.vehicles.find((v) => v.vehicle_id === firstItem.vehicle_id);
-      if (oldVeh) oldVeh.status = 'MAINTENANCE';
-    }
-    if (firstItem) {
-      firstItem.vehicle_id = newVeh.vehicle_id;
-    }
-    newVeh.status = 'RENTED';
-    ag.status = 'CHECKED_OUT';
-    ag.note = `[SỰ CỐ - ĐỔI XE ${newVeh.license_plate}] ${params.description}`;
-    saveDemoDb(db);
-    return {
-      success: true,
-      message: `Đã đổi sang xe ${newVeh.license_plate} và chuyển xe cũ sang Bảo dưỡng.`,
-    };
-  }
-
-  if (params.action === 'RESCUE_STOP') {
-    if (firstItem?.vehicle_id) {
-      const oldVeh = db.vehicles.find((v) => v.vehicle_id === firstItem.vehicle_id);
-      if (oldVeh) oldVeh.status = 'MAINTENANCE';
-    }
-    ag.status = 'INCIDENT_PROCESSING';
-    ag.note = `[SỰ CỐ - CỨU HỘ DỪNG CHUYẾN] ${params.description}`;
-    saveDemoDb(db);
-    return {
-      success: true,
-      message: 'Đã lập biên bản cứu hộ, chuyển hợp đồng sang INCIDENT_PROCESSING và đưa xe đi sửa chữa.',
-    };
-  }
-
-  // VEHICLE_LOST
-  if (firstItem?.vehicle_id) {
-    const lostVeh = db.vehicles.find((v) => v.vehicle_id === firstItem.vehicle_id);
-    if (lostVeh) lostVeh.status = 'LOST';
-    const gps = db.gpsList.find((g) => g.vehicle_id === firstItem.vehicle_id);
-    if (gps) gps.gps_status = 'SIGNAL_LOST';
-  }
-  const compAmount = Math.max(0, Number(params.compensation_amount) || 25000000);
-  ag.status = 'INCIDENT_PROCESSING';
-  ag.note = `[XE THẤT LẠC] ${params.description}`;
-
-  db.debts.unshift({
-    debt_id: makeDemoId('lost'),
-    customer_id: ag.customer_id,
-    agreement_id: ag.agreement_id,
-    item_id: firstItem?.item_id || null,
-    debt_type: 'OTHER',
-    amount: compAmount,
-    due_date: new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10),
-    description: `[Bồi thường xe thất lạc] ${params.description}`,
-    status: 'UNPAID',
-    created_at: nowIso,
-  });
-  const cust = db.customers.find((c) => c.customer_id === ag.customer_id);
-  if (cust) cust.is_restricted = true;
-
-  saveDemoDb(db);
-  return {
-    success: true,
-    message: `Đã chuyển xe sang THẤT LẠC (LOST), lập công nợ bồi thường ${compAmount.toLocaleString('vi-VN')} đ và khóa tài khoản khách.`,
-  };
 }

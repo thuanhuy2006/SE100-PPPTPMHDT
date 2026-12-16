@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   KeyRound,
   ClipboardCheck,
+  AlertOctagon,
   FileText,
   Bike,
   Building2,
@@ -68,6 +69,7 @@ const NAV_GROUPS: NavGroup[] = [
       { label: 'Hợp đồng thuê xe', href: '/rentals', icon: FileText, allowedRoles: ALL_INTERNAL },
       { label: 'Bàn giao xe (Check-out)', href: '/operations/checkout', icon: KeyRound, allowedRoles: ALL_INTERNAL },
       { label: 'Tiếp nhận xe (Check-in)', href: '/operations/checkin', icon: ClipboardCheck, allowedRoles: ALL_INTERNAL },
+      { label: 'Biên bản sự cố', href: '/operations/incidents', icon: AlertOctagon, allowedRoles: ALL_INTERNAL },
     ],
   },
   {

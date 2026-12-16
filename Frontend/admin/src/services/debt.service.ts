@@ -6,6 +6,9 @@ import type {
   StandardActionResponse,
   CreateDebtDto,
   UpdateDebtDto,
+  PaymentMethod,
+  PaymentResponse,
+  TrafficFineScanResult,
 } from '@shared/types';
 
 export interface HydratedDebt extends ReceivableDebt {
@@ -46,7 +49,12 @@ export async function fetchDebtSummary(): Promise<{ total_unpaid_amount: number;
   return adminApiClient<{ total_unpaid_amount: number; count: number }>('/debts/summary');
 }
 
-export async function settleDebt(debtId: string): Promise<StandardActionResponse> {
+// [FE-ADMIN-08] Thu no qua POST /payments (DEBT_PAYMENT); backend tu chuyen cong no sang PAID
+export async function settleDebt(
+  debtId: string,
+  paymentMethod: PaymentMethod = 'CASH',
+  amount?: number,
+): Promise<StandardActionResponse> {
   if (IS_DEMO_MODE) {
     const db = loadDemoDb();
     const debt = db.debts.find((d) => d.debt_id === debtId);
@@ -59,7 +67,7 @@ export async function settleDebt(debtId: string): Promise<StandardActionResponse
       agreement_id: debt.agreement_id,
       branch_id: db.branches[0]?.branch_id || null,
       transaction_type: 'DEBT_PAYMENT',
-      payment_method: 'CASH',
+      payment_method: paymentMethod,
       amount: debt.amount,
       status: 'SUCCESS',
       created_at: new Date().toISOString(),
@@ -77,9 +85,19 @@ export async function settleDebt(debtId: string): Promise<StandardActionResponse
     return { success: true, message: 'Đã gạch nợ thành công' };
   }
 
-  await adminApiClient(`/debts/${debtId}`, {
-    method: 'PUT',
-    body: JSON.stringify({ status: 'PAID' }),
+  let debtAmount = amount;
+  if (debtAmount === undefined) {
+    const debt = await adminApiClient<ReceivableDebt>(`/debts/${debtId}`);
+    debtAmount = Number(debt.amount);
+  }
+  await adminApiClient<PaymentResponse>('/payments', {
+    method: 'POST',
+    body: JSON.stringify({
+      debt_id: debtId,
+      transaction_type: 'DEBT_PAYMENT',
+      payment_method: paymentMethod,
+      amount: debtAmount,
+    }),
   });
   return { success: true, message: 'Đã gạch nợ thành công' };
 }
@@ -211,4 +229,21 @@ export async function runAutoTrafficFineScan(): Promise<{
     scannedAt: nowIso,
     summary: `Hệ thống đã tự động quét ${db.vehicles.length} biển số: phát hiện 01 vi phạm phạt nguội mới tại Đèo Prenn (49-B1 666.66) và tự động tạo công nợ 350.000 đ.`,
   };
+}
+
+// [FE-ADMIN-08] Quet phat nguoi tu dong: POST /debts/scan-traffic-fines (ADMIN/MANAGER)
+export async function scanTrafficFines(licensePlate?: string): Promise<TrafficFineScanResult> {
+  if (IS_DEMO_MODE) {
+    const res = await runAutoTrafficFineScan();
+    return {
+      scannedVehicles: licensePlate ? 1 : res.scannedVehicles,
+      violationsFound: res.newViolations,
+      debtsCreated: res.newViolations,
+    };
+  }
+  const plate = licensePlate?.trim();
+  return adminApiClient<TrafficFineScanResult>('/debts/scan-traffic-fines', {
+    method: 'POST',
+    body: JSON.stringify(plate ? { license_plate: plate } : {}),
+  });
 }

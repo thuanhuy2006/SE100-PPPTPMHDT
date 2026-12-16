@@ -16,6 +16,8 @@ import {
 } from '@/services/report.service';
 import { fetchVehicles } from '@/services/fleet.service';
 import { fetchDebtSummary } from '@/services/debt.service';
+import { getAdminUser } from '@/services/api-client';
+import DetailedReports from './DetailedReports';
 import type {
   DashboardSummaryResponse,
   RevenueByBranchResponse,
@@ -41,6 +43,14 @@ export default function ReportsAdminPage() {
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [unpaidDebt, setUnpaidDebt] = useState(0);
   const [loading, setLoading] = useState(true);
+  // [FE-ADMIN-09] Tab Vận hành / Tài chính chỉ dành cho ADMIN, MANAGER (theo quyền API)
+  const [tab, setTab] = useState<'overview' | 'operations' | 'finance'>('overview');
+  const [canViewDetailed, setCanViewDetailed] = useState(false);
+
+  useEffect(() => {
+    const role = getAdminUser()?.role;
+    setCanViewDetailed(role === 'ADMIN' || role === 'MANAGER');
+  }, []);
 
   const loadData = async () => {
     setLoading(true);
@@ -133,6 +143,34 @@ export default function ReportsAdminPage() {
         </button>
       </div>
 
+      {canViewDetailed && (
+        <div className="flex gap-1 border-b border-hairline">
+          {(
+            [
+              { key: 'overview', label: 'Tổng quan' },
+              { key: 'operations', label: 'Vận hành' },
+              { key: 'finance', label: 'Tài chính' },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.key}
+              onClick={() => setTab(t.key)}
+              className={`h-9 px-4 text-sm font-medium border-b-2 -mb-px ${
+                tab === t.key
+                  ? 'border-primary text-ink'
+                  : 'border-transparent text-muted hover:text-ink'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {tab !== 'overview' && <DetailedReports tab={tab} />}
+
+      {tab === 'overview' && (
+      <>
       {/* Highlighted KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-canvas border border-hairline border-t-2 border-t-info-border rounded-md p-5 shadow-subtle space-y-2">
@@ -145,7 +183,7 @@ export default function ReportsAdminPage() {
           <div className="text-2xl font-semibold font-mono text-ink tabular-nums">
             {totalRevenue.toLocaleString('vi-VN')}&nbsp;đ
           </div>
-          <div className="text-[11px] text-success font-medium">+14,2% so với tuần trước</div>
+          <div className="text-[11px] text-subtle">Tổng tiền thuê các hợp đồng đã xác nhận</div>
         </div>
 
         <div className="bg-canvas border border-hairline border-t-2 border-t-success-border rounded-md p-5 shadow-subtle space-y-2">
@@ -409,6 +447,8 @@ export default function ReportsAdminPage() {
           </div>
         </div>
       </div>
+      </>
+      )}
     </div>
   );
 }

@@ -52,6 +52,16 @@ export function setAdminUser(user: any, remember = true): void {
   }
 }
 
+/**
+ * [FE-ADMIN-01] Chi nhanh bi khoa theo vai tro: MANAGER/STAFF chi thao tac tren chi nhanh
+ * cua minh (user.branchId). ADMIN tra ve null (xem tat ca chi nhanh).
+ */
+export function getLockedBranchId(): string | null {
+  const user = getAdminUser();
+  if (!user || user.role === 'ADMIN') return null;
+  return user.branchId || user.branch_id || null;
+}
+
 export function clearAdminAuth(): void {
   if (typeof window === 'undefined') return;
   localStorage.removeItem(AUTH_TOKEN_KEY);
@@ -86,6 +96,13 @@ export async function adminApiClient<T>(
     if (response.status === 401) {
       // Unauthorized or token expired
       console.warn('Admin API 401 Unauthorized on:', endpoint);
+    }
+
+    if (response.status === 413) {
+      // Ảnh biên bản gửi dạng data URL trong JSON; backend hiện giới hạn body mặc định 100kb
+      throw new Error(
+        'Dữ liệu gửi lên (ảnh biên bản) vượt giới hạn dung lượng của máy chủ. Backend cần nâng giới hạn body hoặc có API tải ảnh riêng.',
+      );
     }
 
     if (!response.ok) {

@@ -11,13 +11,15 @@ import {
   Pencil,
   Trash2,
   X,
+  ScanLine,
 } from 'lucide-react';
 import {
   fetchCustomers,
   createCustomer,
   updateCustomer,
   deleteCustomer,
-  updateCustomerKyc,
+  verifyCustomerOriginal,
+  extractCustomerOcr,
   toggleCustomerRestriction,
 } from '@/services/customer.service';
 import { getAdminUser } from '@/services/api-client';
@@ -35,6 +37,8 @@ export default function CustomersAdminPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [canRestrict, setCanRestrict] = useState(false);
+  const [canDelete, setCanDelete] = useState(false);
+  const [ocrLoading, setOcrLoading] = useState(false);
 
   const [restrictTarget, setRestrictTarget] = useState<Customer | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Customer | null>(null);
@@ -54,6 +58,7 @@ export default function CustomersAdminPage() {
   useEffect(() => {
     const role = getAdminUser()?.role;
     setCanRestrict(role === 'ADMIN' || role === 'MANAGER');
+    setCanDelete(role === 'ADMIN');
   }, []);
 
   const loadData = async () => {
@@ -97,6 +102,38 @@ export default function CustomersAdminPage() {
     setModalOpen(true);
   };
 
+  // [FE-ADMIN-02] Quet OCR anh giay to de dien san form (nhan vien kiem tra & sua tay)
+  const handleOcrFile = async (
+    documentType: 'CCCD' | 'PASSPORT' | 'DRIVER_LICENSE',
+    file?: File | null,
+  ) => {
+    if (!file) return;
+    setOcrLoading(true);
+    try {
+      const res = await extractCustomerOcr(documentType, file);
+      if (res.full_name) setFullName(res.full_name);
+      if (documentType === 'DRIVER_LICENSE') {
+        if (res.license_number) setLicenseNumber(res.license_number);
+        if (res.license_class) setLicenseClass(res.license_class);
+      } else {
+        setIdType(documentType);
+        if (res.id_number) setIdNumber(res.id_number);
+      }
+      if (res.warning) {
+        toast.warning('OCR cần kiểm tra lại', res.warning);
+      } else {
+        toast.success(
+          'Đã trích xuất thông tin giấy tờ',
+          `Độ tin cậy ${Math.round((res.confidence || 0) * 100)}%. Vui lòng đối chiếu bản gốc.`,
+        );
+      }
+    } catch (err: any) {
+      toast.error('Không trích xuất được ảnh giấy tờ', err.message);
+    } finally {
+      setOcrLoading(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!fullName.trim() || !phone.trim() || !idNumber.trim()) return;
@@ -128,13 +165,14 @@ export default function CustomersAdminPage() {
     }
   };
 
-  const handleVerifyKyc = async (c: Customer, nextStatus: KycStatus) => {
+  // [FE-ADMIN-01] PUT /customers/:id/verify-original
+  const handleVerifyOriginal = async (c: Customer) => {
     try {
-      await updateCustomerKyc(c.customer_id, nextStatus);
-      toast.success('Đã duyệt KYC bản gốc', c.full_name);
+      await verifyCustomerOriginal(c.customer_id);
+      toast.success('Đã xác nhận đối chiếu bản gốc', c.full_name);
       loadData();
     } catch (err: any) {
-      toast.error('Lỗi cập nhật KYC', err.message);
+      toast.error('Không thể xác nhận đối chiếu bản gốc', err.message);
     }
   };
 
@@ -275,10 +313,10 @@ export default function CustomersAdminPage() {
                           ? [
                               {
                                 key: 'verify',
-                                label: 'Duyệt KYC bản gốc',
+                                label: 'Xác nhận đối chiếu bản gốc',
                                 icon: <ShieldCheck className="w-3.5 h-3.5 shrink-0" />,
                                 variant: 'success' as const,
-                                onClick: () => handleVerifyKyc(c, 'ORIGINAL_VERIFIED'),
+                                onClick: () => handleVerifyOriginal(c),
                               },
                             ]
                           : []),
@@ -301,6 +339,10 @@ export default function CustomersAdminPage() {
                                 variant: c.is_restricted ? 'primary' : 'warning',
                                 onClick: () => setRestrictTarget(c),
                               },
+                            ] as RowActionItem[])
+                          : []),
+                        ...(canDelete
+                          ? ([
                               {
                                 key: 'delete',
                                 label: 'Xóa khách hàng',
@@ -336,6 +378,42 @@ export default function CustomersAdminPage() {
             </button>
           </div>
           <div className="space-y-3 text-xs">
+            <div className="p-3 rounded-sm bg-surface-soft border border-hairline space-y-2">
+              <div className="font-medium text-ink flex items-center gap-1.5">
+                <ScanLine className="w-3.5 h-3.5 text-info" />
+                <span>Quét giấy tờ bằng OCR {ocrLoading && '(đang xử lý...)'}</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {(
+                  [
+                    { type: 'CCCD', label: 'Ảnh CCCD' },
+                    { type: 'PASSPORT', label: 'Ảnh hộ chiếu' },
+                    { type: 'DRIVER_LICENSE', label: 'Ảnh GPLX' },
+                  ] as const
+                ).map((d) => (
+                  <label
+                    key={d.type}
+                    className={`h-8 px-2.5 rounded-sm border border-hairline bg-canvas text-ink inline-flex items-center gap-1 cursor-pointer hover:bg-surface-strong ${
+                      ocrLoading ? 'opacity-50 pointer-events-none' : ''
+                    }`}
+                  >
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        handleOcrFile(d.type, e.target.files?.[0]);
+                        e.target.value = '';
+                      }}
+                    />
+                    {d.label}
+                  </label>
+                ))}
+              </div>
+              <p className="text-[11px] text-subtle">
+                Kết quả OCR chỉ điền sẵn vào form, không tự lưu. Hãy đối chiếu giấy tờ gốc trước khi lưu.
+              </p>
+            </div>
             <div>
               <label className="block font-medium text-muted mb-1">Họ và tên *</label>
               <input
