@@ -1,4 +1,5 @@
 import type {
+  AgreementInspection,
   ApplyPromotionDto,
   AvailabilityCheckResponse,
   Branch,
@@ -248,6 +249,12 @@ export async function getAgreementDetails(agreementId: string): Promise<RentalAg
     return hydrateAgreement(db, ag);
   }
   return apiClient<RentalAgreement>(`/rental-agreements/${agreementId}`);
+}
+
+/** Biên bản giao/nhận xe (ODO, 4 ảnh, phụ kiện, nhân viên). Demo mode: không có dữ liệu riêng. */
+export async function getInspection(agreementId: string): Promise<AgreementInspection | null> {
+  if (IS_DEMO_MODE) return null;
+  return apiClient<AgreementInspection>(`/operations/inspections/${agreementId}`);
 }
 
 /** Danh sach don thue cua khach hang dang dang nhap (moi nhat truoc). */

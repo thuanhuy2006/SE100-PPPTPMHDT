@@ -4,13 +4,13 @@ import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowLeft, PhoneCall, User as UserIcon } from 'lucide-react';
-import type { RentalAgreement, RentalAgreementItem } from '@shared/types';
+import type { AgreementInspection, RentalAgreement, RentalAgreementItem } from '@shared/types';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/auth-context';
 import { useToast } from '@/components/ToastProvider';
 import { useLanguage } from '@/i18n/LanguageContext';
-import { cancelBooking, getAgreementDetails, startVnPayPayment } from '@/services/api';
+import { cancelBooking, getAgreementDetails, getInspection, startVnPayPayment } from '@/services/api';
 import { ExtendRentalModal, ModifyBookingModal } from '@/components/RentalChangeModals';
 import {
   statusBadge,
@@ -79,11 +79,16 @@ function PhotoGrid({ photos }: { photos?: string[] }) {
   );
 }
 
-function ItemSection({ item }: { item: RentalAgreementItem }) {
+type InspectionItem = AgreementInspection['items'][number];
+
+function ItemSection({ item, record }: { item: RentalAgreementItem; record?: InspectionItem }) {
   const { t } = useLanguage();
   const td = t.account.rentalDetail;
   const handedOver = item.status === 'CHECKED_OUT' || item.status === 'CHECKED_IN';
   const odo = (n?: number | null) => (n == null ? '—' : `${n.toLocaleString('vi-VN')} km`);
+  // Ưu tiên biên bản từ GET /operations/inspections; thiếu thì dùng dữ liệu item của hợp đồng.
+  const out = record?.checkout;
+  const back = record?.checkin;
 
   return (
     <>
@@ -120,11 +125,11 @@ function ItemSection({ item }: { item: RentalAgreementItem }) {
         <dl className="flex gap-6 text-sm">
           <div>
             <dt className="text-[#8a8a94] text-xs">{td.odoPickup}</dt>
-            <dd className="font-bold text-base">{odo(item.checkout_odometer)}</dd>
+            <dd className="font-bold text-base">{odo(out?.odometer ?? item.checkout_odometer)}</dd>
           </div>
           <div>
             <dt className="text-[#8a8a94] text-xs">{td.odoReturn}</dt>
-            <dd className="font-bold text-base">{odo(item.checkin_odometer)}</dd>
+            <dd className="font-bold text-base">{odo(back?.odometer ?? item.checkin_odometer)}</dd>
           </div>
         </dl>
 
@@ -146,7 +151,7 @@ function ItemSection({ item }: { item: RentalAgreementItem }) {
       {handedOver && (
         <div className={`${card} space-y-4`}>
           <h2 className="text-lg font-bold">{td.handoverReport}</h2>
-          <PhotoGrid photos={item.checkout_photos} />
+          <PhotoGrid photos={out?.photos ?? item.checkout_photos} />
           {!!item.accessories?.length && (
             <div className="flex flex-wrap gap-2">
               {item.accessories.map((a) => (
@@ -159,9 +164,15 @@ function ItemSection({ item }: { item: RentalAgreementItem }) {
               ))}
             </div>
           )}
-          {item.checkout_condition && (
+          {(out?.condition ?? item.checkout_condition) && (
             <p className="text-sm text-[#141419] bg-[#fafafa] border border-[#ebebef] rounded-xl px-4 py-3">
-              <strong>{td.condition}</strong> {item.checkout_condition}
+              <strong>{td.condition}</strong> {out?.condition ?? item.checkout_condition}
+            </p>
+          )}
+          {out?.staff_name && (
+            <p className="text-xs text-[#6a6a74]">
+              {td.handledBy} <strong className="text-[#141419]">{out.staff_name}</strong>
+              {out.at ? ` · ${formatDateTime(out.at)}` : ''}
             </p>
           )}
         </div>
@@ -170,10 +181,16 @@ function ItemSection({ item }: { item: RentalAgreementItem }) {
       {item.status === 'CHECKED_IN' && (
         <div className={`${card} space-y-4`}>
           <h2 className="text-lg font-bold">{td.returnReport}</h2>
-          <PhotoGrid photos={item.checkin_photos} />
-          {item.checkin_condition && (
+          <PhotoGrid photos={back?.photos ?? item.checkin_photos} />
+          {(back?.condition ?? item.checkin_condition) && (
             <p className="text-sm text-[#141419] bg-[#fafafa] border border-[#ebebef] rounded-xl px-4 py-3">
-              <strong>{td.condition}</strong> {item.checkin_condition}
+              <strong>{td.condition}</strong> {back?.condition ?? item.checkin_condition}
+            </p>
+          )}
+          {back?.staff_name && (
+            <p className="text-xs text-[#6a6a74]">
+              {td.handledBy} <strong className="text-[#141419]">{back.staff_name}</strong>
+              {back.at ? ` · ${formatDateTime(back.at)}` : ''}
             </p>
           )}
           {item.penalty_amount > 0 && (
@@ -265,6 +282,7 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
   const { t } = useLanguage();
   const td = t.account.rentalDetail;
   const [ag, setAg] = useState<RentalAgreement | null>(null);
+  const [inspection, setInspection] = useState<AgreementInspection | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notFound, setNotFound] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -287,7 +305,11 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
     getAgreementDetails(params.id)
       .then((data) => {
         if (!data || (userId && data.customer_id !== userId)) setNotFound(true);
-        else setAg(data);
+        else {
+          setAg(data);
+          // Biên bản không bắt buộc để xem đơn: lỗi thì vẫn hiển thị dữ liệu hợp đồng.
+          getInspection(data.agreement_id).then(setInspection, () => setInspection(null));
+        }
       })
       .catch((e: unknown) => {
         const msg = e instanceof Error ? e.message : td.loadFailed;
@@ -497,7 +519,11 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
       <div className="flex flex-wrap gap-6 items-start">
         <section className="flex-[999_1_560px] min-w-0 space-y-5">
           {items.map((it) => (
-            <ItemSection key={it.item_id} item={it} />
+            <ItemSection
+              key={it.item_id}
+              item={it}
+              record={inspection?.items.find((r) => r.item_id === it.item_id)}
+            />
           ))}
         </section>
 

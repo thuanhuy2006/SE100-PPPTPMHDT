@@ -544,6 +544,34 @@ export interface InspectionResponse {
   late_hours: number;
 }
 
+export interface InspectionSide {
+  odometer?: number | null;
+  condition?: string | null;
+  photos: string[];
+  staff_id?: string | null;
+  staff_name?: string | null;
+  at?: string | null;
+}
+
+/** GET /operations/inspections/:agreementId — biên bản giao/nhận theo từng xe. */
+export interface AgreementInspection {
+  agreement_id: string;
+  customer_id: string;
+  status: AgreementStatus;
+  pickup_branch_id: string;
+  return_branch_id: string;
+  expected_pickup_at: string;
+  expected_return_at: string;
+  items: {
+    item_id: string;
+    status: string;
+    vehicle: { vehicle_id: string; license_plate: string; model_id: string } | null;
+    accessories: { name: string; quantity: number }[];
+    checkout: InspectionSide;
+    checkin: InspectionSide & { penalty_amount: number };
+  }[];
+}
+
 // ----------------------------------------------------------------------------
 // PAYMENTS
 // ----------------------------------------------------------------------------
