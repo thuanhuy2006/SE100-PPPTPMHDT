@@ -3238,14 +3238,14 @@ components:
       required: [transaction_type, payment_method, amount]
 
     PaymentResponse:
-      type: object
-      properties:
-        transaction:
-          $ref: '#/components/schemas/PaymentTransaction'
-        paymentUrl:
-          type: string
-          nullable: true
-          example: https://sandbox.vnpayment.vn/paymentv2/vpcpay.html?...
+      allOf:
+        - $ref: '#/components/schemas/PaymentTransaction'
+        - type: object
+          properties:
+            paymentUrl:
+              type: string
+              nullable: true
+              example: https://sandbox.vnpayment.vn/paymentv2/vpcpay.html?...
 
     PaymentTransaction:
       type: object

@@ -3,6 +3,7 @@ import { Plus_Jakarta_Sans } from 'next/font/google';
 import './globals.css';
 import { AuthProvider } from '@/context/auth-context';
 import { ToastProvider } from '@/components/ToastProvider';
+import { LanguageProvider } from '@/i18n/LanguageContext';
 
 const plusJakarta = Plus_Jakarta_Sans({
   subsets: ['latin', 'vietnamese'],
@@ -31,9 +32,11 @@ export default function RootLayout({
         />
       </head>
       <body className="min-h-screen bg-white text-[#141419] antialiased selection:bg-[#ffc709] selection:text-[#141419]">
-        <ToastProvider>
-          <AuthProvider>{children}</AuthProvider>
-        </ToastProvider>
+        <LanguageProvider>
+          <ToastProvider>
+            <AuthProvider>{children}</AuthProvider>
+          </ToastProvider>
+        </LanguageProvider>
       </body>
     </html>
   );

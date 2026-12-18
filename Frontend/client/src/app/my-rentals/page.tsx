@@ -2,15 +2,17 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { AlertTriangle, ArrowRight, CalendarDays, Clock, MapPin, Plus } from 'lucide-react';
 import type { AgreementStatus, ReceivableDebt, RentalAgreement } from '@shared/types';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/auth-context';
 import { useToast } from '@/components/ToastProvider';
+import { useLanguage } from '@/i18n/LanguageContext';
 import { cancelBooking, fetchMyAgreements, fetchMyDebts } from '@/services/api';
 import {
-  STATUS_BADGE,
+  statusBadge,
   formatDateTime,
   formatDebtType,
   formatMmSs,
@@ -21,13 +23,13 @@ import {
 
 type TabKey = 'ALL' | 'PENDING_DEPOSIT' | 'CONFIRMED' | 'CHECKED_OUT' | 'COMPLETED' | 'CANCELLED';
 
-const TABS: { key: TabKey; label: string; statuses: AgreementStatus[] }[] = [
-  { key: 'ALL', label: 'Tất cả', statuses: [] },
-  { key: 'PENDING_DEPOSIT', label: 'Chờ cọc', statuses: ['PENDING_DEPOSIT'] },
-  { key: 'CONFIRMED', label: 'Sắp nhận', statuses: ['CONFIRMED'] },
-  { key: 'CHECKED_OUT', label: 'Đang thuê', statuses: ['CHECKED_OUT', 'INCIDENT_PROCESSING'] },
-  { key: 'COMPLETED', label: 'Hoàn tất', statuses: ['COMPLETED'] },
-  { key: 'CANCELLED', label: 'Đã hủy', statuses: ['CANCELLED'] },
+const TABS: { key: TabKey; statuses: AgreementStatus[] }[] = [
+  { key: 'ALL', statuses: [] },
+  { key: 'PENDING_DEPOSIT', statuses: ['PENDING_DEPOSIT'] },
+  { key: 'CONFIRMED', statuses: ['CONFIRMED'] },
+  { key: 'CHECKED_OUT', statuses: ['CHECKED_OUT', 'INCIDENT_PROCESSING'] },
+  { key: 'COMPLETED', statuses: ['COMPLETED'] },
+  { key: 'CANCELLED', statuses: ['CANCELLED'] },
 ];
 
 function Shell({ children }: { children: React.ReactNode }) {
@@ -62,10 +64,12 @@ function MessageCard({
 
 function RentalCard({ ag, onCancelled }: { ag: RentalAgreement; onCancelled: () => void }) {
   const toast = useToast();
+  const { t } = useLanguage();
+  const tm = t.account.myRentals;
   const left = useCountdown(ag.status === 'PENDING_DEPOSIT' ? ag.booking_expires_at : null);
   const [confirmingCancel, setConfirmingCancel] = useState(false);
   const [cancelling, setCancelling] = useState(false);
-  const badge = STATUS_BADGE[ag.status];
+  const badge = statusBadge(ag.status, t);
   const items = ag.items ?? [];
   const first = items[0];
   const days = first?.rental_days ?? 1;
@@ -78,22 +82,22 @@ function RentalCard({ ag, onCancelled }: { ag: RentalAgreement; onCancelled: () 
     try {
       await cancelBooking(ag.agreement_id);
       setConfirmingCancel(false);
-      toast.warning('Đã hủy đơn thuê xe', `Đơn ${shortCode(ag.agreement_id)} đã được hủy.`);
+      toast.warning(tm.cancelledToast, tm.cancelledDesc(shortCode(ag.agreement_id)));
       onCancelled();
     } catch (err: any) {
-      toast.error('Không thể hủy đơn thuê', err?.message || 'Vui lòng thử lại sau.');
+      toast.error(tm.cancelFailed, err?.message || tm.retryLater);
     } finally {
       setCancelling(false);
     }
   };
 
-  let amountLabel = 'Tổng tiền thuê';
+  let amountLabel = tm.totalRental;
   let amount = ag.total_rental_amount;
   if (pending) {
-    amountLabel = 'Cần cọc 30%';
+    amountLabel = tm.depositDue;
     amount = ag.deposit_amount;
   } else if (ag.status === 'CONFIRMED' || ag.status === 'CHECKED_OUT') {
-    amountLabel = 'Còn lại khi nhận';
+    amountLabel = tm.remainingAtPickup;
     amount = ag.remaining_amount;
   }
 
@@ -108,15 +112,15 @@ function RentalCard({ ag, onCancelled }: { ag: RentalAgreement; onCancelled: () 
             className="w-full h-full object-contain"
           />
         ) : (
-          <span className="text-xs text-[#8a8a94]">Chưa có ảnh</span>
+          <span className="text-xs text-[#8a8a94]">{tm.noPhoto}</span>
         )}
       </div>
 
       <div className="flex-1 min-w-0 space-y-2">
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-base sm:text-lg font-bold text-[#141419]">
-            {first?.model?.model_name ?? 'Xe thuê'}
-            {items.length > 1 ? ` +${items.length - 1} xe` : ''}
+            {first?.model?.model_name ?? tm.defaultModel}
+            {items.length > 1 ? tm.moreBikes(items.length - 1) : ''}
           </h2>
           <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${badge.className}`}>
             {badge.label}
@@ -126,7 +130,7 @@ function RentalCard({ ag, onCancelled }: { ag: RentalAgreement; onCancelled: () 
         <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs sm:text-sm text-[#6a6a74]">
           <span className="inline-flex items-center gap-1.5">
             <CalendarDays className="w-3.5 h-3.5 text-[#ff8800] shrink-0" />
-            {formatDateTime(ag.expected_pickup_at)} → {formatDateTime(ag.expected_return_at)} ({days} ngày)
+            {formatDateTime(ag.expected_pickup_at)} → {formatDateTime(ag.expected_return_at)} ({tm.daysUnit(days)})
           </span>
           <span className="inline-flex items-center gap-1.5">
             <MapPin className="w-3.5 h-3.5 text-[#ff8800] shrink-0" />
@@ -136,13 +140,13 @@ function RentalCard({ ag, onCancelled }: { ag: RentalAgreement; onCancelled: () 
 
         <div className="text-xs text-[#8a8a94] flex flex-wrap gap-x-3 gap-y-1">
           <span>
-            Mã đơn: <strong className="text-[#141419]">{shortCode(ag.agreement_id)}</strong>
+            {tm.orderCode} <strong className="text-[#141419]">{shortCode(ag.agreement_id)}</strong>
           </span>
           <span>·</span>
           <span>
-            Biển số:{' '}
+            {tm.plate}{' '}
             <strong className="text-[#141419]">
-              {first?.vehicle?.license_plate ?? 'Sẽ gán trước giờ nhận'}
+              {first?.vehicle?.license_plate ?? tm.plateTbd}
             </strong>
           </span>
         </div>
@@ -159,12 +163,12 @@ function RentalCard({ ag, onCancelled }: { ag: RentalAgreement; onCancelled: () 
             {left !== null &&
               (expired ? (
                 <span className="text-xs font-bold bg-rose-100 text-rose-800 px-2.5 py-1 rounded-full">
-                  Đã quá hạn cọc
+                  {tm.depositOverdue}
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1 text-xs font-bold bg-[#ffc709]/20 text-[#7A5100] px-2.5 py-1 rounded-full">
                   <Clock className="w-3 h-3" />
-                  Còn {formatMmSs(left)}
+                  {tm.timeLeft(formatMmSs(left))}
                 </span>
               ))}
             {!expired && (
@@ -172,7 +176,7 @@ function RentalCard({ ag, onCancelled }: { ag: RentalAgreement; onCancelled: () 
                 href={`/booking/${ag.agreement_id}/payment`}
                 className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl bg-[#ffc709] hover:bg-[#f2ac00] text-[#141419] font-bold text-xs uppercase tracking-wide transition"
               >
-                Thanh toán cọc
+                {tm.payDeposit}
                 <ArrowRight className="w-3.5 h-3.5" />
               </Link>
             )}
@@ -182,7 +186,7 @@ function RentalCard({ ag, onCancelled }: { ag: RentalAgreement; onCancelled: () 
             href={`/my-rentals/${ag.agreement_id}`}
             className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl border border-[#ced4da] hover:border-[#141419] text-[#141419] font-bold text-xs transition"
           >
-            Xem chi tiết
+            {tm.viewDetail}
             <ArrowRight className="w-3.5 h-3.5" />
           </Link>
         )}
@@ -196,14 +200,14 @@ function RentalCard({ ag, onCancelled }: { ag: RentalAgreement; onCancelled: () 
                 onClick={handleCancel}
                 className="text-xs font-bold px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white transition"
               >
-                {cancelling ? 'Đang hủy...' : 'Xác nhận hủy'}
+                {cancelling ? tm.cancelling : tm.confirmCancel}
               </button>
               <button
                 type="button"
                 onClick={() => setConfirmingCancel(false)}
                 className="text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-[#ced4da] text-[#6a6a74] hover:text-[#141419]"
               >
-                Giữ lại
+                {tm.keep}
               </button>
             </div>
           ) : (
@@ -212,7 +216,7 @@ function RentalCard({ ag, onCancelled }: { ag: RentalAgreement; onCancelled: () 
               onClick={() => setConfirmingCancel(true)}
               className="text-xs font-semibold text-rose-600 hover:underline"
             >
-              Hủy đơn
+              {tm.cancel}
             </button>
           )
         )}
@@ -223,6 +227,12 @@ function RentalCard({ ag, onCancelled }: { ag: RentalAgreement; onCancelled: () 
 
 export default function MyRentalsPage() {
   const { user, isAuthenticated, isLoading } = useAuth();
+  const router = useRouter();
+  const { t } = useLanguage();
+  const tm = t.account.myRentals;
+  useEffect(() => {
+    if (!isLoading && !isAuthenticated) router.replace('/login?next=/my-rentals');
+  }, [isLoading, isAuthenticated, router]);
   const [agreements, setAgreements] = useState<RentalAgreement[] | null>(null);
   const [unpaidDebts, setUnpaidDebts] = useState<ReceivableDebt[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -243,7 +253,7 @@ export default function MyRentalsPage() {
         setUnpaidDebts((debtList || []).filter((d) => d.status === 'UNPAID'));
       })
       .catch((e: unknown) =>
-        setError(e instanceof Error ? e.message : 'Không thể tải danh sách đơn thuê'),
+        setError(e instanceof Error ? e.message : tm.loadFailed),
       );
   }, [customerId]);
 
@@ -251,16 +261,16 @@ export default function MyRentalsPage() {
 
   const counts = useMemo(() => {
     const c = {} as Record<TabKey, number>;
-    TABS.forEach((t) => {
-      c[t.key] = (agreements ?? []).filter(
-        (a) => t.key === 'ALL' || t.statuses.includes(a.status),
+    TABS.forEach((tb) => {
+      c[tb.key] = (agreements ?? []).filter(
+        (a) => tb.key === 'ALL' || tb.statuses.includes(a.status),
       ).length;
     });
     return c;
   }, [agreements]);
 
   const rows = useMemo(() => {
-    const def = TABS.find((t) => t.key === tab)!;
+    const def = TABS.find((tb) => tb.key === tab)!;
     return (agreements ?? []).filter((a) => tab === 'ALL' || def.statuses.includes(a.status));
   }, [agreements, tab]);
 
@@ -281,14 +291,14 @@ export default function MyRentalsPage() {
     return (
       <Shell>
         <MessageCard
-          title="Đăng nhập để xem đơn thuê"
-          text="Theo dõi lịch trình nhận trả xe, tiền cọc và biên bản bàn giao ngay trên tài khoản của bạn."
+          title={tm.loginTitle}
+          text={tm.loginDesc}
           action={
             <Link
-              href="/login?redirect=/my-rentals"
+              href="/login?next=/my-rentals"
               className="inline-flex items-center gap-2 h-11 px-6 rounded-xl bg-[#ffc709] hover:bg-[#f2ac00] text-[#141419] font-bold text-sm transition"
             >
-              Đăng nhập ngay
+              {tm.loginNow}
               <ArrowRight className="w-4 h-4" />
             </Link>
           }
@@ -301,8 +311,8 @@ export default function MyRentalsPage() {
     return (
       <Shell>
         <MessageCard
-          title="Khu vực dành cho khách hàng"
-          text="Tài khoản quản trị hoặc nhân viên không có danh sách đơn thuê cá nhân."
+          title={tm.customerOnlyTitle}
+          text={tm.customerOnlyDesc}
         />
       </Shell>
     );
@@ -313,16 +323,16 @@ export default function MyRentalsPage() {
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="space-y-1">
           <span className="text-xs font-bold uppercase tracking-wider text-[#ff8800]">
-            Lịch sử thuê xe
+            {tm.historyLabel}
           </span>
-          <h1 className="text-3xl font-bold tracking-tight text-[#141419]">Đơn thuê của tôi</h1>
+          <h1 className="text-3xl font-bold tracking-tight text-[#141419]">{tm.title}</h1>
         </div>
         <Link
           href="/vehicles"
           className="inline-flex items-center gap-1.5 h-11 px-5 rounded-xl bg-[#ffc709] hover:bg-[#f2ac00] text-[#141419] font-bold text-sm transition shadow-sm"
         >
           <Plus className="w-4 h-4 stroke-[2.5]" />
-          Đặt xe mới
+          {tm.bookNew}
         </Link>
       </div>
 
@@ -333,11 +343,11 @@ export default function MyRentalsPage() {
             <div className="flex items-center gap-2 text-rose-800">
               <AlertTriangle className="w-5 h-5 shrink-0" />
               <h2 className="text-sm sm:text-base font-bold">
-                Bạn có {unpaidDebts.length} khoản công nợ chưa thanh toán
+                {tm.debtsBanner(unpaidDebts.length)}
               </h2>
             </div>
             <span className="text-base font-extrabold text-rose-700">
-              Tổng: {formatMoney(unpaidDebts.reduce((s, d) => s + Number(d.amount || 0), 0))}
+              {tm.total} {formatMoney(unpaidDebts.reduce((s, d) => s + Number(d.amount || 0), 0))}
             </span>
           </div>
           <div className="space-y-2">
@@ -348,7 +358,7 @@ export default function MyRentalsPage() {
               >
                 <div className="space-y-0.5">
                   <span className="inline-block font-bold text-rose-700">
-                    {formatDebtType(d.debt_type)}
+                    {formatDebtType(d.debt_type, t)}
                   </span>
                   {d.description && <p className="text-[#6a6a74]">{d.description}</p>}
                 </div>
@@ -356,7 +366,7 @@ export default function MyRentalsPage() {
                   <div className="font-bold text-rose-700 text-sm">{formatMoney(d.amount)}</div>
                   {d.due_date && (
                     <div className="text-[11px] text-[#8a8a94]">
-                      Hạn: {new Date(d.due_date).toLocaleDateString('vi-VN')}
+                      {tm.due} {new Date(d.due_date).toLocaleDateString('vi-VN')}
                     </div>
                   )}
                 </div>
@@ -364,7 +374,7 @@ export default function MyRentalsPage() {
             ))}
           </div>
           <p className="text-xs text-rose-800/85">
-            Tài khoản tạm thời không thể đặt xe mới cho đến khi tất toán công nợ tại trạm MotoRental gần nhất.
+            {tm.debtsNote}
           </p>
         </section>
       )}
@@ -372,31 +382,31 @@ export default function MyRentalsPage() {
       {/* Filter Tabs */}
       <div
         role="tablist"
-        aria-label="Lọc theo trạng thái"
+        aria-label={tm.filterAria}
         className="flex flex-wrap gap-1.5 p-1.5 bg-white border border-[#ebebef] rounded-2xl w-fit max-w-full"
       >
-        {TABS.map((t) => (
+        {TABS.map((tb) => (
           <button
-            key={t.key}
+            key={tb.key}
             type="button"
             role="tab"
-            aria-selected={tab === t.key}
-            onClick={() => setTab(t.key)}
+            aria-selected={tab === tb.key}
+            onClick={() => setTab(tb.key)}
             className={`h-10 px-4 rounded-xl text-xs sm:text-sm font-bold transition ${
-              tab === t.key
+              tab === tb.key
                 ? 'bg-[#141419] text-[#ffc709]'
                 : 'text-[#6a6a74] hover:bg-[#fafafa] hover:text-[#141419]'
             }`}
           >
-            {t.label}
-            <span className="ml-1.5 text-xs opacity-75">{counts[t.key]}</span>
+            {tm.tabs[tb.key]}
+            <span className="ml-1.5 text-xs opacity-75">{counts[tb.key]}</span>
           </button>
         ))}
       </div>
 
       {error ? (
         <MessageCard
-          title="Không tải được đơn thuê"
+          title={tm.loadErrorTitle}
           text={error}
           action={
             <button
@@ -404,7 +414,7 @@ export default function MyRentalsPage() {
               onClick={load}
               className="inline-flex items-center h-11 px-6 rounded-xl bg-[#ffc709] hover:bg-[#f2ac00] text-[#141419] font-bold text-sm"
             >
-              Thử lại
+              {tm.retry}
             </button>
           }
         />
@@ -416,12 +426,12 @@ export default function MyRentalsPage() {
         </div>
       ) : rows.length === 0 ? (
         <div className="bg-white border border-dashed border-[#ced4da] rounded-2xl py-14 px-6 text-center space-y-3">
-          <p className="font-bold text-[#141419]">Chưa có đơn thuê nào ở trạng thái này</p>
+          <p className="font-bold text-[#141419]">{tm.emptyTab}</p>
           <Link
             href="/vehicles"
             className="inline-flex items-center gap-1.5 text-sm font-bold text-[#141419] border-b-2 border-[#ffc709] pb-0.5 hover:text-[#f2ac00] transition"
           >
-            Khám phá các dòng xe
+            {tm.explore}
             <ArrowRight className="w-4 h-4" />
           </Link>
         </div>

@@ -21,50 +21,19 @@
  */
 import { Suspense, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
-import { fetchVehicleModelById, fetchVehicleModels } from '@/services/api';
-import type { VehicleModel } from '@shared/types';
-
-const TYPE_LABEL: Record<VehicleModel['vehicle_type'], string> = {
-  SCOOTER: 'Xe tay ga',
-  SEMI_AUTOMATIC: 'Xe số',
-  MANUAL_CLUTCH: 'Xe côn tay',
-  ELECTRIC: 'Xe máy điện',
-};
-
-const TRANSMISSION: Record<VehicleModel['vehicle_type'], string> = {
-  SCOOTER: 'Tự động (CVT)',
-  SEMI_AUTOMATIC: 'Số không côn',
-  MANUAL_CLUTCH: 'Côn tay',
-  ELECTRIC: 'Động cơ điện',
-};
+import ModelImage from '@/components/ModelImage';
+import AvailabilityResult from '@/components/AvailabilityResult';
+import { checkAvailability, fetchBranches, fetchVehicleModelById, fetchVehicleModels } from '@/services/api';
+import type { AvailabilityCheckResponse, Branch, VehicleModel } from '@shared/types';
+import { useLanguage } from '@/i18n/LanguageContext';
 
 const fmt = (n: number) => n.toLocaleString('vi-VN') + 'đ';
 
 function bookingHref(modelId: string): string {
   return `/booking?modelId=${encodeURIComponent(modelId)}`;
-}
-
-function ModelImage({ model, className }: { model: VehicleModel; className: string }) {
-  return model.thumbnail_url ? (
-    // eslint-disable-next-line @next/next/no-img-element
-    <img
-      src={model.thumbnail_url}
-      alt={model.model_name}
-      className={`${className} object-contain p-4 bg-gradient-to-b from-[#fafafa] to-white`}
-    />
-  ) : (
-    <div className={`${className} bg-slate-100 flex items-center justify-center text-slate-400`}>
-      <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <circle cx="5.5" cy="17" r="3" />
-        <circle cx="18.5" cy="17" r="3" />
-        <path d="M8.5 17h7l-3-7h-3" />
-        <path d="M15 6h2l1.5 4" />
-      </svg>
-    </div>
-  );
 }
 
 function Check() {
@@ -76,7 +45,11 @@ function Check() {
 }
 
 function VehicleDetailContent({ modelId }: { modelId: string }) {
+  const { t } = useLanguage();
+  const d = t.public.vehicleDetail;
+  const TYPE_LABEL = t.public.typeLabels;
   const searchParams = useSearchParams();
+  const router = useRouter();
   const pickupBranch = searchParams.get('pickupBranch') || '';
   const returnBranch = searchParams.get('returnBranch') || '';
   const pickupAt = searchParams.get('pickupAt') || '';
@@ -92,7 +65,11 @@ function VehicleDetailContent({ modelId }: { modelId: string }) {
 
   const [model, setModel] = useState<VehicleModel | null>(null);
   const [similar, setSimilar] = useState<VehicleModel[]>([]);
-  const [status, setStatus] = useState<'loading' | 'ready' | 'notfound'>('loading');
+  const [status, setStatus] = useState<'loading' | 'ready' | 'notfound' | 'error'>('loading');
+  const [errorMsg, setErrorMsg] = useState('');
+  const [availability, setAvailability] = useState<AvailabilityCheckResponse | null>(null);
+  const [checkError, setCheckError] = useState('');
+  const [branches, setBranches] = useState<Branch[]>([]);
   const [days, setDays] = useState(initialDays);
 
   useEffect(() => {
@@ -113,13 +90,39 @@ function VehicleDetailContent({ modelId }: { modelId: string }) {
           })
           .catch(() => {});
       })
-      .catch(() => {
-        if (!cancelled) setStatus('notfound');
+      .catch((e: Error & { status?: number }) => {
+        if (cancelled) return;
+        setErrorMsg(e.message);
+        setStatus(e.status === 404 ? 'notfound' : 'error');
       });
     return () => {
       cancelled = true;
     };
   }, [modelId]);
+
+  useEffect(() => {
+    fetchBranches().then(setBranches).catch(() => {});
+  }, []);
+
+  // [FE-CLIENT-01] Real availability when branch + dates come from the search bar.
+  useEffect(() => {
+    setAvailability(null);
+    setCheckError('');
+    if (!pickupBranch || !pickupAt || !returnAt || new Date(returnAt) <= new Date(pickupAt)) return;
+    let cancelled = false;
+    checkAvailability(pickupBranch, modelId, new Date(pickupAt).toISOString(), new Date(returnAt).toISOString())
+      .then((r) => !cancelled && setAvailability(r))
+      .catch((e: Error) => !cancelled && setCheckError(e.message));
+    return () => {
+      cancelled = true;
+    };
+  }, [pickupBranch, pickupAt, returnAt, modelId]);
+
+  const goWith = (path: string, branchId: string) => {
+    const qs = new URLSearchParams({ pickupBranch: branchId, pickupAt, returnAt });
+    if (returnBranch && returnBranch !== pickupBranch) qs.set('returnBranch', returnBranch);
+    router.push(`${path}?${qs.toString()}`);
+  };
 
   if (status === 'loading') {
     return (
@@ -138,15 +141,27 @@ function VehicleDetailContent({ modelId }: { modelId: string }) {
     );
   }
 
+  if (status === 'error') {
+    return (
+      <div className="min-h-screen bg-slate-50">
+        <Navbar />
+        <main className="max-w-6xl mx-auto px-4 py-16 text-center space-y-4">
+          <h1 className="text-2xl font-extrabold text-slate-900">{d.loadErrorTitle}</h1>
+          <p role="alert" className="text-rose-700">{errorMsg}</p>
+        </main>
+      </div>
+    );
+  }
+
   if (status === 'notfound' || !model) {
     return (
       <div className="min-h-screen bg-slate-50">
         <Navbar />
         <main className="max-w-6xl mx-auto px-4 py-16 text-center space-y-4">
-          <h1 className="text-2xl font-extrabold text-slate-900">Không tìm thấy mẫu xe</h1>
-          <p className="text-slate-600">Mẫu xe này không tồn tại hoặc đã ngừng cho thuê.</p>
+          <h1 className="text-2xl font-extrabold text-slate-900">{d.notFoundTitle}</h1>
+          <p className="text-slate-600">{d.notFoundDesc}</p>
           <Link href="/vehicles" className="inline-flex items-center h-12 px-6 rounded-2xl bg-amber-400 hover:bg-amber-500 text-zinc-950 font-black">
-            Quay lại dòng xe
+            {d.backToModels}
           </Link>
         </main>
       </div>
@@ -156,12 +171,12 @@ function VehicleDetailContent({ modelId }: { modelId: string }) {
   const isElectric = model.vehicle_type === 'ELECTRIC';
   const hasCc = !isElectric && !!model.displacement;
   const specs: [string, string][] = [
-    ['Hãng sản xuất', model.brand],
-    ['Loại xe', TYPE_LABEL[model.vehicle_type]],
-    ['Dung tích', hasCc ? `${model.displacement} cc` : '—'],
-    ['Hộp số', TRANSMISSION[model.vehicle_type]],
-    ['Bằng lái yêu cầu', isElectric || (model.displacement ?? 0) <= 125 ? 'A1 trở lên' : 'A'],
-    ['Nhiên liệu', isElectric ? 'Điện' : 'Xăng'],
+    [d.specBrand, model.brand],
+    [d.specType, TYPE_LABEL[model.vehicle_type]],
+    [d.specDisplacement, hasCc ? `${model.displacement} cc` : '—'],
+    [d.specTransmission, d.transmission[model.vehicle_type]],
+    [d.specLicense, isElectric || (model.displacement ?? 0) <= 125 ? d.licenseA1Plus : d.licenseA],
+    [d.specFuel, isElectric ? d.fuelElectric : d.fuelPetrol],
   ];
 
   const total = model.daily_rent_price * days;
@@ -179,8 +194,8 @@ function VehicleDetailContent({ modelId }: { modelId: string }) {
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <Navbar />
       <main className="max-w-6xl mx-auto px-4 pt-8 pb-16 space-y-8">
-        <nav aria-label="Breadcrumb" className="text-[13px] text-zinc-500 flex flex-wrap gap-2">
-          <Link href="/vehicles" className="text-amber-700 font-semibold hover:text-amber-800">Dòng xe</Link>
+        <nav aria-label={d.breadcrumb} className="text-[13px] text-zinc-500 flex flex-wrap gap-2">
+          <Link href="/vehicles" className="text-amber-700 font-semibold hover:text-amber-800">{d.breadcrumbModels}</Link>
           <span>/</span>
           <span>{TYPE_LABEL[model.vehicle_type]}</span>
           <span>/</span>
@@ -190,7 +205,7 @@ function VehicleDetailContent({ modelId }: { modelId: string }) {
         <div className="flex flex-col lg:flex-row gap-8 lg:items-start">
           <section className="flex-1 min-w-0 space-y-6">
             <div className="bg-white border border-zinc-200 rounded-3xl p-4">
-              <ModelImage model={model} className="w-full aspect-[16/10] rounded-2xl" />
+              <ModelImage src={model.thumbnail_url} alt={model.model_name} className="w-full aspect-[16/10] rounded-2xl object-contain p-4 bg-gradient-to-b from-[#fafafa] to-white" />
             </div>
 
             <div className="space-y-2">
@@ -202,7 +217,7 @@ function VehicleDetailContent({ modelId }: { modelId: string }) {
             </div>
 
             <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
-              <h2 className="text-lg font-bold">Thông số kỹ thuật</h2>
+              <h2 className="text-lg font-bold">{d.specsTitle}</h2>
               <dl className="grid grid-cols-1 sm:grid-cols-2 sm:gap-x-6 text-sm">
                 {specs.map(([k, v]) => (
                   <div key={k} className="flex justify-between py-3 border-b border-slate-100">
@@ -215,27 +230,22 @@ function VehicleDetailContent({ modelId }: { modelId: string }) {
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-3.5">
-                <h2 className="text-base font-bold">Tặng kèm miễn phí</h2>
+                <h2 className="text-base font-bold">{d.freebiesTitle}</h2>
                 <ul className="space-y-2.5 text-sm text-slate-700">
-                  {[
-                    '2 mũ bảo hiểm 1/2 đạt chuẩn CR',
-                    '1 áo mưa cánh dơi',
-                    '1 giá đỡ điện thoại gắn chân gương',
-                  ].map((t) => (
-                    <li key={t} className="flex gap-2.5 items-center">
+                  {d.freebies.map((item) => (
+                    <li key={item} className="flex gap-2.5 items-center">
                       <Check />
-                      {t}
+                      {item}
                     </li>
                   ))}
                 </ul>
               </div>
               <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-3.5">
-                <h2 className="text-base font-bold">Chính sách cọc &amp; đền bù</h2>
+                <h2 className="text-base font-bold">{d.policyTitle}</h2>
                 <ul className="list-disc pl-[18px] space-y-2.5 text-sm leading-normal text-slate-700">
-                  <li>Cọc trước 30% giữ xe online qua VNPAY hoặc chuyển khoản.</li>
-                  <li>Đơn được giữ 15 phút; quá hạn chưa cọc sẽ tự động hủy.</li>
-                  <li>Trầy xước, hư hỏng đền bù theo bảng giá niêm yết của hãng.</li>
-                  <li>Mang CCCD và bằng lái bản gốc khi nhận xe.</li>
+                  {d.policy.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
                 </ul>
               </div>
             </div>
@@ -244,15 +254,15 @@ function VehicleDetailContent({ modelId }: { modelId: string }) {
           <aside className="lg:w-[360px] lg:flex-none lg:sticky lg:top-24 bg-white border border-slate-200 rounded-3xl p-6 shadow-lg shadow-slate-900/5 space-y-5">
             <div className="flex items-baseline gap-1.5">
               <span className="text-3xl font-extrabold tracking-tight">{fmt(model.daily_rent_price)}</span>
-              <span className="text-sm text-slate-500">/ ngày</span>
+              <span className="text-sm text-slate-500">{d.perDay}</span>
             </div>
 
             <div className="flex items-center justify-between gap-3 px-4 py-3 border border-slate-200 rounded-2xl">
-              <span className="text-sm font-semibold">Số ngày thuê</span>
+              <span className="text-sm font-semibold">{d.rentalDays}</span>
               <div className="flex items-center gap-3">
                 <button
                   type="button"
-                  aria-label="Giảm số ngày"
+                  aria-label={d.decreaseDays}
                   onClick={() => setDays((d) => Math.max(1, d - 1))}
                   className="w-11 h-11 rounded-xl border border-slate-200 bg-white text-xl hover:bg-slate-50"
                 >
@@ -261,7 +271,7 @@ function VehicleDetailContent({ modelId }: { modelId: string }) {
                 <span className="min-w-[24px] text-center font-bold" aria-live="polite">{days}</span>
                 <button
                   type="button"
-                  aria-label="Tăng số ngày"
+                  aria-label={d.increaseDays}
                   onClick={() => setDays((d) => Math.min(30, d + 1))}
                   className="w-11 h-11 rounded-xl border border-slate-200 bg-white text-xl hover:bg-slate-50"
                 >
@@ -272,24 +282,38 @@ function VehicleDetailContent({ modelId }: { modelId: string }) {
 
             <dl className="space-y-2.5 text-sm">
               <div className="flex justify-between">
-                <dt className="text-slate-500">Tạm tính</dt>
+                <dt className="text-slate-500">{d.subtotal}</dt>
                 <dd className="font-semibold">{fmt(total)}</dd>
               </div>
               <div className="flex justify-between">
-                <dt className="text-slate-500">Cọc giữ xe (30%)</dt>
+                <dt className="text-slate-500">{d.deposit}</dt>
                 <dd className="font-bold text-amber-700">{fmt(deposit)}</dd>
               </div>
               <div className="flex justify-between pt-2.5 border-t border-dashed border-slate-200">
-                <dt className="text-slate-500">Thanh toán khi nhận xe</dt>
+                <dt className="text-slate-500">{d.payAtPickup}</dt>
                 <dd className="font-semibold">{fmt(total - deposit)}</dd>
               </div>
             </dl>
+
+            {pickupBranch && pickupAt && returnAt && (
+              <p className="text-xs text-slate-500">
+                {d.pickupStation} <b>{branches.find((b) => b.branch_id === pickupBranch)?.branch_name ?? pickupBranch}</b>
+              </p>
+            )}
+            {checkError && <p role="alert" className="text-sm text-rose-700">{checkError}</p>}
+            {availability && (
+              <AvailabilityResult
+                result={availability}
+                onPickModel={(id) => goWith(`/vehicles/${id}`, pickupBranch)}
+                onPickBranch={(id) => goWith(`/vehicles/${modelId}`, id)}
+              />
+            )}
 
             <Link
               href={`/booking?${bookingQuery.toString()}`}
               className="flex items-center justify-center h-[52px] rounded-2xl bg-[#ffc709] hover:bg-[#f2ac00] text-[#141419] font-bold shadow-sm transition"
             >
-              Đặt thuê mẫu xe này
+              {d.bookCta}
             </Link>
 
             <p className="text-xs leading-normal text-slate-500 flex gap-2">
@@ -297,7 +321,7 @@ function VehicleDetailContent({ modelId }: { modelId: string }) {
                 <circle cx="12" cy="12" r="9" />
                 <path d="M12 7v5l3 2" />
               </svg>
-              Sau khi đặt, xe được giữ 15 phút để bạn hoàn tất cọc.
+              {d.holdNote}
             </p>
           </aside>
         </div>
@@ -305,9 +329,9 @@ function VehicleDetailContent({ modelId }: { modelId: string }) {
         {similar.length > 0 && (
           <section className="space-y-4">
             <div className="flex items-baseline justify-between">
-              <h2 className="text-xl font-bold">Mẫu xe tương tự</h2>
+              <h2 className="text-xl font-bold">{d.similarTitle}</h2>
               <Link href="/vehicles" className="text-sm font-bold text-amber-700 hover:text-amber-800">
-                Xem tất cả
+                {d.viewAll}
               </Link>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -317,7 +341,7 @@ function VehicleDetailContent({ modelId }: { modelId: string }) {
                   href={`/vehicles/${m.model_id}`}
                   className="bg-white border border-zinc-200 rounded-2xl p-4 flex flex-col gap-3 hover:border-amber-400 hover:shadow-lg transition"
                 >
-                  <ModelImage model={m} className="w-full aspect-[16/10] rounded-xl" />
+                  <ModelImage src={m.thumbnail_url} alt={m.model_name} className="w-full aspect-[16/10] rounded-xl object-contain p-4 bg-gradient-to-b from-[#fafafa] to-white" />
                   <div className="space-y-1">
                     <span className="block font-bold text-[15px]">{m.model_name}</span>
                     <span className="block text-[13px] text-slate-500">
@@ -325,7 +349,7 @@ function VehicleDetailContent({ modelId }: { modelId: string }) {
                       {m.vehicle_type !== 'ELECTRIC' && m.displacement ? ` · ${m.displacement} cc` : ''}
                     </span>
                   </div>
-                  <span className="font-black text-zinc-950">{fmt(m.daily_rent_price)} / ngày</span>
+                  <span className="font-black text-zinc-950">{fmt(m.daily_rent_price)} {d.perDay}</span>
                 </Link>
               ))}
             </div>
@@ -338,8 +362,9 @@ function VehicleDetailContent({ modelId }: { modelId: string }) {
 }
 
 export default function VehicleDetailPage({ params }: { params: { id: string } }) {
+  const { t } = useLanguage();
   return (
-    <Suspense fallback={<div className="p-12 text-center text-[#8a8a94]">Đang tải chi tiết xe...</div>}>
+    <Suspense fallback={<div className="p-12 text-center text-[#8a8a94]">{t.public.vehicleDetail.loading}</div>}>
       <VehicleDetailContent modelId={params.id} />
     </Suspense>
   );

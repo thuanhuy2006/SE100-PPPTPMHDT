@@ -6,16 +6,50 @@ import { usePathname, useRouter } from 'next/navigation';
 import { LogOut, Menu, User as UserIcon, X } from 'lucide-react';
 import BrandLogo from '@/components/BrandLogo';
 import { useAuth } from '@/context/auth-context';
+import { useLanguage } from '@/i18n/LanguageContext';
 
 const NAV_LINKS = [
-  { href: '/', label: 'Trang chủ' },
-  { href: '/vehicles', label: 'Thuê xe máy' },
-  { href: '/blog', label: 'Cẩm nang du lịch' },
-  { href: '/my-rentals', label: 'Đơn thuê của tôi' },
-];
+  { href: '/', key: 'home' },
+  { href: '/vehicles', key: 'rent' },
+  { href: '/blog', key: 'blog' },
+  { href: '/my-rentals', key: 'myRentals' },
+] as const;
+
+function LangToggle({ dark, className = '' }: { dark: boolean; className?: string }) {
+  const { lang, setLang, t } = useLanguage();
+  return (
+    <div
+      role="group"
+      aria-label={t.public.navbar.language}
+      className={`items-center rounded-lg border overflow-hidden text-xs font-bold ${
+        dark ? 'border-white/25' : 'border-[#ced4da]'
+      } ${className}`}
+    >
+      {(['vi', 'en'] as const).map((l) => (
+        <button
+          key={l}
+          type="button"
+          onClick={() => setLang(l)}
+          aria-pressed={lang === l}
+          className={`px-2.5 py-1.5 transition ${
+            lang === l
+              ? 'bg-[#ffc709] text-[#141419]'
+              : dark
+                ? 'text-white/80 hover:text-[#ffc709]'
+                : 'text-[#6a6a74] hover:text-[#141419]'
+          }`}
+        >
+          {l.toUpperCase()}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 export default function Navbar({ transparent = false }: { transparent?: boolean }) {
   const { user, isAuthenticated, logout } = useAuth();
+  const { t } = useLanguage();
+  const n = t.public.navbar;
   const pathname = usePathname();
   const router = useRouter();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -57,7 +91,7 @@ export default function Navbar({ transparent = false }: { transparent?: boolean 
         </Link>
 
         {/* Desktop Nav */}
-        <nav aria-label="Điều hướng chính" className="hidden md:flex items-center gap-7">
+        <nav aria-label={n.mainNav} className="hidden md:flex items-center gap-7">
           {NAV_LINKS.map((item) => {
             const active = isActive(item.href);
             return (
@@ -74,7 +108,7 @@ export default function Navbar({ transparent = false }: { transparent?: boolean 
                       : 'text-[#141419]/80 hover:text-[#ffc709]'
                 }`}
               >
-                {item.label}
+                {n[item.key]}
               </Link>
             );
           })}
@@ -82,6 +116,7 @@ export default function Navbar({ transparent = false }: { transparent?: boolean 
 
         {/* Right Actions */}
         <div className="flex items-center gap-3">
+          <LangToggle dark={isDarkSurface} className="hidden md:flex" />
           {isAuthenticated && user ? (
             <div className="hidden sm:flex items-center gap-2">
               <Link
@@ -91,7 +126,7 @@ export default function Navbar({ transparent = false }: { transparent?: boolean 
                     ? 'bg-white/10 border-white/20 hover:bg-white/15 text-white'
                     : 'bg-[#fafafa] border-[#ebebef] hover:border-[#ffc709] text-[#141419]'
                 }`}
-                title="Hồ sơ & Giấy phép lái xe"
+                title={n.profileTitle}
               >
                 <div className="w-7 h-7 rounded-full bg-[#ffc709] text-[#141419] flex items-center justify-center text-xs font-extrabold">
                   {user.fullName ? user.fullName.charAt(0).toUpperCase() : 'U'}
@@ -105,8 +140,8 @@ export default function Navbar({ transparent = false }: { transparent?: boolean 
                   >
                     {user.role === 'CUSTOMER'
                       ? user.licenseClass
-                        ? `Bằng ${user.licenseClass}`
-                        : 'Chưa cập nhật GPLX'
+                        ? n.licenseClass(user.licenseClass)
+                        : n.licenseMissing
                       : user.role}
                   </span>
                 </div>
@@ -115,8 +150,8 @@ export default function Navbar({ transparent = false }: { transparent?: boolean 
               <button
                 type="button"
                 onClick={handleLogout}
-                aria-label="Đăng xuất"
-                title="Đăng xuất"
+                aria-label={n.logout}
+                title={n.logout}
                 className={`p-2 rounded-lg border transition ${
                   isDarkSurface
                     ? 'border-white/20 text-white/80 hover:text-[#ffc709] hover:border-[#ffc709]'
@@ -136,13 +171,13 @@ export default function Navbar({ transparent = false }: { transparent?: boolean 
                     : 'text-[#141419] hover:bg-[#fafafa]'
                 }`}
               >
-                Đăng nhập
+                {n.login}
               </Link>
               <Link
                 href="/register"
                 className="text-sm font-bold bg-[#ffc709] hover:bg-[#f2ac00] text-[#141419] px-4 py-2 rounded-lg transition"
               >
-                Đăng ký
+                {n.register}
               </Link>
             </div>
           )}
@@ -151,7 +186,7 @@ export default function Navbar({ transparent = false }: { transparent?: boolean 
           <button
             type="button"
             onClick={() => setMobileOpen((prev) => !prev)}
-            aria-label={mobileOpen ? 'Đóng menu' : 'Mở menu'}
+            aria-label={mobileOpen ? n.closeMenu : n.openMenu}
             aria-expanded={mobileOpen}
             className={`md:hidden p-2 rounded-lg border transition ${
               isDarkSurface
@@ -179,12 +214,13 @@ export default function Navbar({ transparent = false }: { transparent?: boolean 
                     : 'text-[#141419] hover:bg-[#fafafa]'
                 }`}
               >
-                {item.label}
+                {n[item.key]}
               </Link>
             ))}
           </nav>
 
-          <div className="pt-3 border-t border-[#ebebef]">
+          <div className="pt-3 border-t border-[#ebebef] space-y-3">
+            <LangToggle dark={false} className="flex w-fit" />
             {isAuthenticated && user ? (
               <div className="grid grid-cols-2 gap-2">
                 <Link
@@ -193,7 +229,7 @@ export default function Navbar({ transparent = false }: { transparent?: boolean 
                   className="flex items-center justify-center gap-1.5 py-2.5 rounded-lg border border-[#ced4da] text-sm font-semibold"
                 >
                   <UserIcon className="w-4 h-4" />
-                  Hồ sơ KYC
+                  {n.kycProfile}
                 </Link>
                 <button
                   type="button"
@@ -201,7 +237,7 @@ export default function Navbar({ transparent = false }: { transparent?: boolean 
                   className="flex items-center justify-center gap-1.5 py-2.5 rounded-lg border border-rose-200 text-rose-600 text-sm font-semibold"
                 >
                   <LogOut className="w-4 h-4" />
-                  Đăng xuất
+                  {n.logout}
                 </button>
               </div>
             ) : (
@@ -211,14 +247,14 @@ export default function Navbar({ transparent = false }: { transparent?: boolean 
                   onClick={() => setMobileOpen(false)}
                   className="flex items-center justify-center py-2.5 rounded-lg border border-[#ced4da] text-sm font-semibold"
                 >
-                  Đăng nhập
+                  {n.login}
                 </Link>
                 <Link
                   href="/register"
                   onClick={() => setMobileOpen(false)}
                   className="flex items-center justify-center py-2.5 rounded-lg bg-[#ffc709] text-[#141419] text-sm font-bold"
                 >
-                  Đăng ký
+                  {n.register}
                 </Link>
               </div>
             )}

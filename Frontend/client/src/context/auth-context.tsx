@@ -46,9 +46,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (!IS_DEMO_MODE) {
           getMeApi()
             .then((res) => {
-              if (res && res.user) {
-                setUser(res.user);
-                localStorage.setItem('auth_user', JSON.stringify(res.user));
+              if (res && res.profile) {
+                setUser(res.profile);
+                localStorage.setItem('auth_user', JSON.stringify(res.profile));
               }
             })
             .catch(() => {

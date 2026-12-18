@@ -1,48 +1,37 @@
 import { useEffect, useState } from 'react';
 import type { AgreementStatus, CancelReason, DebtType, PaymentStatus } from '@shared/types';
 
-export const STATUS_BADGE: Record<AgreementStatus, { label: string; className: string }> = {
-  PENDING_DEPOSIT: { label: 'Chờ cọc', className: 'bg-amber-100 text-amber-800' },
-  CONFIRMED: { label: 'Đã cọc – chờ nhận xe', className: 'bg-indigo-100 text-indigo-800' },
-  CHECKED_OUT: { label: 'Đang thuê', className: 'bg-blue-100 text-blue-800' },
-  INCIDENT_PROCESSING: { label: 'Đang xử lý sự cố', className: 'bg-rose-100 text-rose-800' },
-  COMPLETED: { label: 'Hoàn tất', className: 'bg-emerald-100 text-emerald-800' },
-  CANCELLED: { label: 'Đã hủy', className: 'bg-slate-100 text-slate-700' },
+import type { Dictionary } from '@/i18n/vi';
+
+const STATUS_BADGE_CLASS: Record<AgreementStatus, string> = {
+  PENDING_DEPOSIT: 'bg-amber-100 text-amber-800',
+  CONFIRMED: 'bg-indigo-100 text-indigo-800',
+  CHECKED_OUT: 'bg-blue-100 text-blue-800',
+  INCIDENT_PROCESSING: 'bg-rose-100 text-rose-800',
+  COMPLETED: 'bg-emerald-100 text-emerald-800',
+  CANCELLED: 'bg-slate-100 text-slate-700',
 };
 
-export const CANCEL_REASON_LABEL: Record<CancelReason, string> = {
-  PAYMENT_FAILED: 'Quá hạn thanh toán đặt cọc (15 phút)',
-  CUSTOMER_CANCELLED: 'Khách hàng chủ động hủy đơn',
-  NO_SHOW: 'Khách không đến nhận xe theo lịch hẹn',
-  CUSTOMER_FAULT: 'Hủy do chưa đủ điều kiện nhận xe',
-  COMPANY_FAULT: 'Hủy do sự cố vận hành từ trạm',
-};
+/** Label (current language) + Tailwind class for an agreement status. */
+export const statusBadge = (status: AgreementStatus, t: Dictionary) => ({
+  label: t.common.agreementStatus[status] ?? status,
+  className: STATUS_BADGE_CLASS[status],
+});
 
-export function formatCancelReason(reason?: string | null): string {
+export function formatCancelReason(reason: string | null | undefined, t: Dictionary): string {
   if (!reason) return '';
   const key = reason.trim().toUpperCase() as CancelReason;
-  return CANCEL_REASON_LABEL[key] || reason;
+  return t.common.cancelReason[key] || reason;
 }
 
-export const DEBT_TYPE_LABEL: Record<DebtType, string> = {
-  DAMAGE_COMPENSATION: 'Bồi thường hư hại',
-  LOST_ACCESSORY: 'Mất phụ kiện',
-  LATE_RETURN: 'Trả xe trễ hạn',
-  TRAFFIC_FINE: 'Phạt nguội CSGT',
-  OTHER: 'Phát sinh khác',
-};
-
-export function formatDebtType(type?: string | null): string {
-  if (!type) return 'Phát sinh khác';
+export function formatDebtType(type: string | null | undefined, t: Dictionary): string {
+  if (!type) return t.common.debtType.OTHER;
   const key = type.trim().toUpperCase() as DebtType;
-  return DEBT_TYPE_LABEL[key] || type;
+  return t.common.debtType[key] || type;
 }
 
-export const PAYMENT_STATUS_LABEL: Record<PaymentStatus, string> = {
-  UNPAID: 'Chưa thanh toán',
-  DEPOSITED: 'Đã đặt cọc 30%',
-  FULLY_PAID: 'Đã thanh toán đủ',
-};
+export const paymentStatusLabel = (status: PaymentStatus, t: Dictionary): string =>
+  t.common.paymentStatus[status] ?? status;
 
 export const formatMoney = (n: number): string => n.toLocaleString('vi-VN') + 'đ';
 

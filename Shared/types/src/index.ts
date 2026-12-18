@@ -424,6 +424,27 @@ export interface ExtendRentalDto {
   note?: string;
 }
 
+export interface ModifyBookingResponse {
+  message: string;
+  agreement_id: string;
+  total_rental_amount: number;
+  discount_amount: number;
+  deposit_amount: number;
+  additional_deposit_required: number;
+  remaining_amount: number;
+}
+
+export interface ExtendRentalResponse {
+  success: boolean;
+  message: string;
+  agreement_id: string;
+  extra_days: number;
+  additional_rental_amount: number;
+  total_rental_amount: number;
+  remaining_amount: number;
+  shortageWarning: boolean;
+}
+
 export interface SwapVehicleDto {
   item_id: string;
   new_vehicle_id: string;
@@ -592,9 +613,14 @@ export interface VnPayCallbackDto {
   vnp_SecureHash?: string;
 }
 
-export interface PaymentResponse {
-  transaction: PaymentTransaction;
+/** Backend trả về bản ghi giao dịch (spread) kèm paymentUrl khi phương thức là VNPAY. */
+export interface PaymentResponse extends PaymentTransaction {
   paymentUrl?: string | null;
+}
+
+export interface VnPayCallbackResult {
+  success: boolean;
+  message: string;
 }
 
 // ----------------------------------------------------------------------------

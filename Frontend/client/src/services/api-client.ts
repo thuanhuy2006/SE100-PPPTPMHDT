@@ -4,9 +4,21 @@
  * ============================================================================
  * Base HTTP wrapper configured to call the NestJS backend at /api/v1.
  * Automatically attaches the Bearer JWT token if available in localStorage.
+ * On 401 for an authenticated request: clears the session and redirects to /login.
  * ============================================================================
  */
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api/v1';
+export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api/v1';
+
+/** Error mang theo HTTP status để UI phân biệt lỗi nghiệp vụ (400/403/409) với lỗi mạng. */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
 
 export async function apiClient<T>(
   endpoint: string,
@@ -20,8 +32,9 @@ export async function apiClient<T>(
   }
 
   // Attach JWT Bearer token if user is signed in
+  let token: string | null = null;
   if (typeof window !== 'undefined') {
-    const token = localStorage.getItem('auth_token');
+    token = localStorage.getItem('auth_token');
     if (token && !headers.has('Authorization')) {
       headers.set('Authorization', `Bearer ${token}`);
     }
@@ -34,7 +47,21 @@ export async function apiClient<T>(
 
   if (!response.ok) {
     const errorBody = await response.json().catch(() => null);
-    throw new Error(errorBody?.message || `API error with status ${response.status}`);
+    // NestJS ValidationPipe trả message dạng mảng
+    const raw = errorBody?.message;
+    const message = Array.isArray(raw) ? raw.join('; ') : raw || `API error with status ${response.status}`;
+
+    // Token hết hạn / không hợp lệ -> xóa phiên và chuyển về /login
+    if (response.status === 401 && token && typeof window !== 'undefined') {
+      localStorage.removeItem('auth_token');
+      localStorage.removeItem('auth_user');
+      if (!window.location.pathname.startsWith('/login')) {
+        const next = encodeURIComponent(window.location.pathname + window.location.search);
+        window.location.href = `/login?next=${next}`;
+      }
+    }
+
+    throw new ApiError(message, response.status);
   }
 
   return response.json();
