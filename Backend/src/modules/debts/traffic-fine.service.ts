@@ -136,7 +136,7 @@ export class TrafficFineService {
 
     const { data: vehicles, error } = await vehicleQuery;
     if (error) {
-      throw new BadRequestException(`Failed to load vehicles: ${error.message}`);
+      throw new BadRequestException(`Không thể tải danh sách xe: ${error.message}`);
     }
 
     const vehicleByPlate = new Map<string, string>(

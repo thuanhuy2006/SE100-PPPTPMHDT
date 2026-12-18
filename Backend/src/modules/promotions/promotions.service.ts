@@ -27,7 +27,7 @@ export class PromotionsService {
       .order('created_at', { ascending: false });
 
     if (error) {
-      throw new BadRequestException(`Failed to retrieve promotions: ${error.message}`);
+      throw new BadRequestException(`Không thể lấy danh sách khuyến mãi: ${error.message}`);
     }
     return data || [];
   }
@@ -41,7 +41,7 @@ export class PromotionsService {
       .single();
 
     if (error || !data) {
-      throw new NotFoundException(`Promotion with ID '${promotionId}' not found`);
+      throw new NotFoundException(`Không tìm thấy khuyến mãi có ID '${promotionId}'`);
     }
     return data;
   }
@@ -71,7 +71,7 @@ export class PromotionsService {
       .single();
 
     if (error) {
-      throw new BadRequestException(`Failed to create promotion: ${error.message}`);
+      throw new BadRequestException(`Không thể tạo khuyến mãi: ${error.message}`);
     }
     return data;
   }
@@ -111,7 +111,7 @@ export class PromotionsService {
       .single();
 
     if (error || !data) {
-      throw new BadRequestException(`Failed to update promotion: ${error?.message || 'Unknown error'}`);
+      throw new BadRequestException(`Không thể cập nhật khuyến mãi: ${error?.message || 'Lỗi không xác định'}`);
     }
     return data;
   }
@@ -129,7 +129,7 @@ export class PromotionsService {
         .eq('promotion_id', promotionId);
 
       if (error) {
-        throw new BadRequestException(`Failed to disable promotion: ${error.message}`);
+        throw new BadRequestException(`Không thể vô hiệu hóa khuyến mãi: ${error.message}`);
       }
 
       return {
@@ -142,7 +142,7 @@ export class PromotionsService {
 
     const { error } = await client.from('promotions').delete().eq('promotion_id', promotionId);
     if (error) {
-      throw new BadRequestException(`Failed to delete promotion: ${error.message}`);
+      throw new BadRequestException(`Không thể xóa khuyến mãi: ${error.message}`);
     }
 
     return {
@@ -163,7 +163,7 @@ export class PromotionsService {
   }> {
     const client = this.supabaseService.getClient();
     if (!client) {
-      throw new BadRequestException('Database connection not available');
+      throw new BadRequestException('Không có kết nối cơ sở dữ liệu');
     }
     const normalizedCode = dto.code.trim().toUpperCase();
 

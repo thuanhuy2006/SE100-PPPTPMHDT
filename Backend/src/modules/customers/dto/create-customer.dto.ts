@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsNotEmpty, IsString, IsOptional, IsEmail, IsIn, IsBoolean, IsUUID } from 'class-validator';
+import { IsNotEmpty, IsString, IsOptional, IsEmail, IsIn, IsBoolean, IsUUID, IsDateString } from 'class-validator';
 
 export class CreateCustomerDto {
   @ApiPropertyOptional({ description: 'ID tài khoản Supabase auth.users (nếu đã liên kết)' })
@@ -56,4 +56,29 @@ export class CreateCustomerDto {
   @IsOptional()
   @IsString()
   license_image_url?: string;
+
+  @ApiPropertyOptional({ description: 'Ngày sinh (YYYY-MM-DD)', example: '2000-05-10' })
+  @IsOptional()
+  @IsDateString()
+  date_of_birth?: string;
+
+  @ApiPropertyOptional({ description: 'Quốc tịch', example: 'VN' })
+  @IsOptional()
+  @IsString()
+  nationality?: string;
+
+  @ApiPropertyOptional({ enum: ['A1', 'A', 'A2', 'INTERNATIONAL'] })
+  @IsOptional()
+  @IsIn(['A1', 'A', 'A2', 'INTERNATIONAL'])
+  license_class?: 'A1' | 'A' | 'A2' | 'INTERNATIONAL';
+
+  @ApiPropertyOptional({ description: 'Ngày cấp GPLX (YYYY-MM-DD)' })
+  @IsOptional()
+  @IsDateString()
+  license_issue_date?: string;
+
+  @ApiPropertyOptional({ description: 'Ngày hết hạn GPLX (YYYY-MM-DD)' })
+  @IsOptional()
+  @IsDateString()
+  license_expiry_date?: string;
 }

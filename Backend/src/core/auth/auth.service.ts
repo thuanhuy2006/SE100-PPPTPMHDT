@@ -190,6 +190,7 @@ export class AuthService {
         id_type: 'CCCD',
         id_number: dto.idNumber || '079201000999',
         license_number: dto.licenseNumber || 'A1-9999888',
+        kyc_status: 'PENDING', // DB mặc định PRE_VERIFIED; tài khoản mới chưa nộp giấy tờ
         is_restricted: false,
       })
       .select()

@@ -143,7 +143,7 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow)', () => {
       const callback = await service.handleVnPayCallback(params as any);
 
       expect(callback.success).toBe(true);
-      expect(callback.message).toContain('successfully');
+      expect(callback.message).toContain('thành công');
     });
 
     it('Phải xử lý callback VNPAY thất bại khi responseCode != 00', async () => {
@@ -158,7 +158,7 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow)', () => {
       const callback = await service.handleVnPayCallback(params as any);
 
       expect(callback.success).toBe(false);
-      expect(callback.message).toContain('failed');
+      expect(callback.message).toContain('thất bại');
     });
   });
 });

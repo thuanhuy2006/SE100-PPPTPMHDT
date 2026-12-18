@@ -37,7 +37,7 @@ const primary =
 const ghost =
   'h-11 px-5 rounded-xl border border-[#ced4da] bg-white text-sm font-bold text-[#6a6a74] hover:text-[#141419]';
 
-function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   const { t } = useLanguage();
   return (
     <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" role="dialog" aria-modal="true">

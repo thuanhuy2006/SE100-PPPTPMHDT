@@ -36,7 +36,7 @@ export class StaffsService {
   async findOne(staffId: string, callerUser?: BranchScopedUser): Promise<any> {
     const client = this.supabaseService.getClient();
     if (!client) {
-      throw new NotFoundException('Staff not found (No client)');
+      throw new NotFoundException('Không tìm thấy nhân viên (không có kết nối)');
     }
     const { data, error } = await client
       .from('staffs')
@@ -44,7 +44,7 @@ export class StaffsService {
       .eq('staff_id', staffId)
       .single();
     if (error || !data) {
-      throw new NotFoundException(`Staff with ID ${staffId} not found in Supabase`);
+      throw new NotFoundException(`Không tìm thấy nhân viên có ID ${staffId} trên Supabase`);
     }
     assertBranchAccess(callerUser, [data.branch_id]);
     return data;

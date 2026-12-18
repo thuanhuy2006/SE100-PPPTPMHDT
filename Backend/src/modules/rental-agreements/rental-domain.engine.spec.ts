@@ -138,6 +138,7 @@ describe('rental-domain.engine', () => {
     const pre2025 = validateCustomerLegalAndLicenseEligibility({
       customer: {
         is_restricted: false,
+        kyc_status: 'ORIGINAL_VERIFIED',
         date_of_birth: '2000-01-01',
         license_number: '790123',
         license_class: 'A1',
@@ -154,6 +155,7 @@ describe('rental-domain.engine', () => {
     const post2025 = validateCustomerLegalAndLicenseEligibility({
       customer: {
         is_restricted: false,
+        kyc_status: 'ORIGINAL_VERIFIED',
         date_of_birth: '2000-01-01',
         license_number: '790124',
         license_class: 'A1',
@@ -167,6 +169,33 @@ describe('rental-domain.engine', () => {
     });
     assert.equal(post2025.eligible, false);
     assert.match(post2025.reason || '', /125/);
+  });
+
+  it('blocks booking until KYC is complete (PENDING / incomplete PRE_VERIFIED)', () => {
+    const base = {
+      is_restricted: false,
+      id_type: 'CCCD',
+      id_number: '079200001234',
+      id_front_image_url: 'kyc/front.jpg',
+      id_back_image_url: 'kyc/back.jpg',
+      date_of_birth: '2000-01-01',
+      license_number: '790123',
+      license_class: 'A',
+      license_expiry_date: '2035-01-01',
+      license_image_url: 'kyc/license.jpg',
+    };
+    const check = (customer: any) =>
+      validateCustomerLegalAndLicenseEligibility({
+        customer,
+        unpaidDebts: [],
+        models: [{ model_name: 'Vision', displacement: 110, vehicle_type: 'SCOOTER' }],
+        pickupAt: '2026-11-10T08:00:00Z',
+        returnAt: '2026-11-12T18:00:00Z',
+      }).eligible;
+    assert.equal(check({ ...base, kyc_status: 'PENDING' }), false);
+    assert.equal(check({ ...base, kyc_status: 'PRE_VERIFIED', license_image_url: null }), false);
+    assert.equal(check({ ...base, kyc_status: 'PRE_VERIFIED' }), true);
+    assert.equal(check({ ...base, kyc_status: 'ORIGINAL_VERIFIED', id_front_image_url: null }), true);
   });
 
   it('auto-selects highest discount promotion and retains deposit when modification price decreases', () => {

@@ -14,6 +14,8 @@ export class ApiError extends Error {
   constructor(
     message: string,
     public readonly status: number,
+    /** Body lỗi gốc từ backend (vd. 409 hết xe kèm `alternatives`). */
+    public readonly body?: unknown,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -61,7 +63,7 @@ export async function apiClient<T>(
       }
     }
 
-    throw new ApiError(message, response.status);
+    throw new ApiError(message, response.status, errorBody);
   }
 
   return response.json();

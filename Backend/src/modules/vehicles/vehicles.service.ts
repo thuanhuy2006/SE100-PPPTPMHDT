@@ -53,7 +53,7 @@ export class VehiclesService {
   async findOne(vehicleId: string, callerUser?: BranchScopedUser): Promise<any> {
     const client = this.supabaseService.getClient();
     if (!client) {
-      throw new NotFoundException('Vehicle not found (No Supabase client)');
+      throw new NotFoundException('Không tìm thấy xe (không có kết nối Supabase)');
     }
 
     const { data, error } = await client
@@ -63,7 +63,7 @@ export class VehiclesService {
       .single();
 
     if (error || !data) {
-      throw new NotFoundException(`Vehicle with ID ${vehicleId} not found in Supabase`);
+      throw new NotFoundException(`Không tìm thấy xe có ID ${vehicleId} in Supabase`);
     }
 
     assertBranchAccess(callerUser, [data.current_branch_id]);

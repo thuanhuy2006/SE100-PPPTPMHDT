@@ -104,7 +104,7 @@ export class VehicleGpsService {
 
     const { data, error } = await req.order('last_ping_at', { ascending: false });
     if (error) {
-      throw new BadRequestException(`Failed to query vehicle GPS list: ${error.message}`);
+      throw new BadRequestException(`Không thể truy vấn danh sách GPS xe: ${error.message}`);
     }
 
     let rows = (data || []).map((row: any) => this.normalizeRow(row));
@@ -123,7 +123,7 @@ export class VehicleGpsService {
       .single();
 
     if (error || !data) {
-      throw new NotFoundException(`GPS telemetry for vehicle '${vehicleId}' not found`);
+      throw new NotFoundException(`Không tìm thấy dữ liệu GPS của xe '${vehicleId}'`);
     }
 
     assertBranchAccess(user, [data.vehicle?.current_branch_id], GPS_BRANCH_DENIED);
@@ -144,7 +144,7 @@ export class VehicleGpsService {
       .single();
 
     if (vehErr || !vehicle) {
-      throw new NotFoundException(`Vehicle '${vehicleId}' not found`);
+      throw new NotFoundException(`Không tìm thấy xe '${vehicleId}'`);
     }
 
     assertBranchAccess(user, [vehicle.current_branch_id], GPS_BRANCH_DENIED);
@@ -179,7 +179,7 @@ export class VehicleGpsService {
       .single();
 
     if (error || !data) {
-      throw new BadRequestException(error?.message || 'Failed to record GPS ping');
+      throw new BadRequestException(error?.message || 'Không thể ghi nhận tín hiệu GPS');
     }
 
     return this.normalizeRow(data);
@@ -211,7 +211,7 @@ export class VehicleGpsService {
       .single();
 
     if (error || !data) {
-      throw new BadRequestException(error?.message || 'Failed to update GPS status');
+      throw new BadRequestException(error?.message || 'Không thể cập nhật trạng thái GPS');
     }
 
     return this.normalizeRow(data);

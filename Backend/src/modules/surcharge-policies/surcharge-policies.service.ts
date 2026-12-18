@@ -34,7 +34,7 @@ export class SurchargePoliciesService {
 
     const { data, error } = await query.order('policy_code', { ascending: true });
     if (error) {
-      throw new BadRequestException(`Failed to retrieve surcharge policies: ${error.message}`);
+      throw new BadRequestException(`Không thể lấy danh sách chính sách phụ phí: ${error.message}`);
     }
     return (data || []) as SurchargePolicy[];
   }
@@ -77,7 +77,7 @@ export class SurchargePoliciesService {
       .single();
 
     if (error || !data) {
-      throw new NotFoundException(`Surcharge policy with ID ${id} not found`);
+      throw new NotFoundException(`Không tìm thấy chính sách phụ phí có ID ${id}`);
     }
     return data as SurchargePolicy;
   }
@@ -104,7 +104,7 @@ export class SurchargePoliciesService {
       .single();
 
     if (error) {
-      throw new BadRequestException(`Failed to create surcharge policy: ${error.message}`);
+      throw new BadRequestException(`Không thể tạo chính sách phụ phí: ${error.message}`);
     }
     return data as SurchargePolicy;
   }
@@ -133,7 +133,7 @@ export class SurchargePoliciesService {
       .single();
 
     if (error) {
-      throw new BadRequestException(`Failed to update surcharge policy: ${error.message}`);
+      throw new BadRequestException(`Không thể cập nhật chính sách phụ phí: ${error.message}`);
     }
     return data as SurchargePolicy;
   }
@@ -150,9 +150,9 @@ export class SurchargePoliciesService {
       .eq('policy_id', id);
 
     if (error) {
-      throw new BadRequestException(`Failed to deactivate surcharge policy: ${error.message}`);
+      throw new BadRequestException(`Không thể vô hiệu hóa chính sách phụ phí: ${error.message}`);
     }
-    return { success: true, message: `Surcharge policy ${id} deactivated successfully` };
+    return { success: true, message: `Đã vô hiệu hóa chính sách phụ phí ${id}` };
   }
 }
 

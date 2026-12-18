@@ -28,13 +28,15 @@ import {
   fetchVehicleModels,
   fetchCustomerProfile,
   createBooking,
-  updateCustomerKyc,
   fetchActivePromotions,
   validatePromotion,
   Branch,
   VehicleModel,
 } from '@/services/api';
-import type { ApplyPromotionDto, CreateBookingDto, LicenseClass, Promotion } from '@shared/types';
+import type { ApplyPromotionDto, AvailabilityCheckResponse, CreateBookingDto, Customer, Promotion } from '@shared/types';
+import { isKycReady } from '@/lib/kyc';
+import { ApiError } from '@/services/api-client';
+import { SoldOutDialog } from '@/components/AvailabilityResult';
 
 // Backend rejection messages about KYC / license class / age / debt / restriction -> CTA to /profile/kyc
 const PROFILE_ISSUE_RE =
@@ -57,7 +59,7 @@ function parseOptionalInput(val: string | null): string {
 function BookingContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { user, isAuthenticated, isLoading, updateUser } = useAuth();
+  const { user, isAuthenticated, isLoading } = useAuth();
   const toast = useToast();
   const { t } = useLanguage();
   const tb = t.account.booking;
@@ -88,15 +90,11 @@ function BookingContent() {
   // Customer Info
   const [fullName, setFullName] = useState<string>('');
   const [phone, setPhone] = useState<string>('');
-  const [idNumber, setIdNumber] = useState<string>('');
-  const [driverLicense, setDriverLicense] = useState<string>('');
 
   useEffect(() => {
     if (user) {
       if (user.fullName) setFullName(user.fullName);
       if (user.phone) setPhone(user.phone);
-      if (user.idNumber) setIdNumber(user.idNumber);
-      setDriverLicense(user.licenseClass || '');
     }
   }, [user]);
 
@@ -115,17 +113,27 @@ function BookingContent() {
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [profileIssue, setProfileIssue] = useState<boolean>(false);
-  const [isRestrictedAccount, setIsRestrictedAccount] = useState<boolean>(false);
+  // 409 hết xe khi đặt: popup gợi ý đổi trạm / dòng xe (kèm message để biết dòng xe nào).
+  const [soldOut, setSoldOut] = useState<{ message: string; result: AvailabilityCheckResponse } | null>(null);
+  // CCCD / GPLX chỉ lấy từ hồ sơ KYC (không cho khai tại trang đặt xe).
+  const [profile, setProfile] = useState<Customer | null>(null);
+  const [profileLoaded, setProfileLoaded] = useState<boolean>(false);
 
   useEffect(() => {
     if (user?.type === 'CUSTOMER' && user.id) {
       fetchCustomerProfile(user.id)
-        .then((profile) => setIsRestrictedAccount(!!profile?.is_restricted))
-        .catch(() => setIsRestrictedAccount(false));
+        .then((p) => setProfile(p ?? null))
+        .catch(() => setProfile(null))
+        .finally(() => setProfileLoaded(true));
     } else {
-      setIsRestrictedAccount(false);
+      setProfile(null);
+      setProfileLoaded(true);
     }
   }, [user]);
+  const isRestrictedAccount = !!profile?.is_restricted;
+  const kycReady = isKycReady(profile);
+  const idNumber = profile?.id_number ?? '';
+  const driverLicense = profile?.license_class ?? '';
 
   useEffect(() => {
     fetchBranches()
@@ -325,10 +333,6 @@ function BookingContent() {
       setErrorMsg(tb.errNamePhone);
       return;
     }
-    if (!idNumber.trim()) {
-      setErrorMsg(tb.errIdNumber);
-      return;
-    }
     if (isRestrictedAccount) {
       const msg = tb.restrictedMsg;
       setErrorMsg(msg);
@@ -336,10 +340,11 @@ function BookingContent() {
       toast.error(tb.restrictedToast, msg);
       return;
     }
-    if (!driverLicense) {
-      const msg = tb.errNoLicense;
+    if (!kycReady) {
+      const msg = tb.kycRequired;
       setErrorMsg(msg);
-      toast.warning(tb.noLicenseToast, msg);
+      setProfileIssue(true);
+      toast.warning(tb.kycRequiredToast, msg);
       return;
     }
     if (hasOver125cc && driverLicense === 'A1') {
@@ -351,24 +356,6 @@ function BookingContent() {
     }
 
     setIsSubmitting(true);
-
-    // Sync missing CCCD / GPLX back to account so future bookings auto-fill
-    if (!user.idNumber || !user.licenseClass) {
-      updateUser({
-        fullName: fullName.trim(),
-        phone: phone.trim(),
-        idNumber: idNumber.trim(),
-        licenseClass: driverLicense,
-      });
-      if (user.type === 'CUSTOMER') {
-        updateCustomerKyc(user.id, {
-          full_name: fullName.trim(),
-          phone: phone.trim(),
-          id_number: idNumber.trim(),
-          license_class: driverLicense as LicenseClass,
-        }).catch(() => {});
-      }
-    }
 
     // Expand multi-model & multi-quantity lines into individual vehicle items
     const items = resolvedLines.flatMap((line) =>
@@ -399,6 +386,14 @@ function BookingContent() {
       router.push(`/booking/${response.agreement_id}/payment`);
     } catch (err) {
       const msg = (err instanceof Error && err.message) || tb.createFailedFallback;
+      const body = err instanceof ApiError && err.status === 409 ? (err.body as Partial<AvailabilityCheckResponse> | null) : null;
+      if (body && typeof body.remainingSlots === 'number') {
+        setSoldOut({
+          message: msg,
+          result: { available: false, remainingSlots: body.remainingSlots, alternatives: body.alternatives },
+        });
+        return;
+      }
       setErrorMsg(msg);
       setProfileIssue(PROFILE_ISSUE_RE.test(msg));
       toast.error(tb.createFailedToast, msg);
@@ -799,7 +794,7 @@ function BookingContent() {
                   </span>
                   {tb.customerInfo}
                 </h2>
-                {user.idNumber && user.licenseClass ? (
+                {kycReady ? (
                   <span className="inline-flex items-center gap-1 text-xs bg-[#12a05c]/10 text-[#0F884E] font-bold px-3 py-1 rounded-full">
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     {tb.prefilled}
@@ -812,13 +807,12 @@ function BookingContent() {
                 )}
               </div>
 
-              {(!user.idNumber || !user.licenseClass) && (
-                <div className="p-3.5 rounded-2xl bg-[#fafafa] border border-[#ebebef] text-xs text-[#6a6a74] leading-relaxed">
-                  {tb.missingDocsPre}
-                  <Link href="/profile/kyc" className="font-bold text-[#141419] underline hover:text-[#ff8800]">
-                    {tb.missingDocsLink}
+              {profileLoaded && !kycReady && (
+                <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-sm text-rose-800 flex flex-wrap items-center justify-between gap-3">
+                  <span className="font-semibold">{tb.kycRequired}</span>
+                  <Link href="/profile/kyc" className="text-xs font-bold underline hover:text-rose-950">
+                    {tb.updateProfileLink}
                   </Link>
-                  ).
                 </div>
               )}
 
@@ -858,41 +852,17 @@ function BookingContent() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-[#6a6a74] mb-1.5">
-                    {tb.idNumber} <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder={tb.idNumberPlaceholder}
-                    value={idNumber}
-                    onChange={(e) => {
-                      setIdNumber(e.target.value);
-                      setErrorMsg('');
-                    }}
-                    className="w-full p-3 rounded-xl border border-[#ced4da] text-sm font-medium bg-[#fafafa] focus:bg-white focus:outline-none focus:border-[#ffc709]"
-                  />
+                  <p className="block text-xs font-bold text-[#6a6a74] mb-1.5">{tb.idNumber}</p>
+                  <p className="w-full p-3 rounded-xl border border-[#ebebef] text-sm font-semibold bg-[#f4f4f6] text-[#141419]">
+                    {idNumber || '—'}
+                  </p>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-[#6a6a74] mb-1.5">
-                    {tb.licenseClass} <span className="text-rose-500">*</span>
-                  </label>
-                  <select
-                    required
-                    value={driverLicense}
-                    onChange={(e) => {
-                      setDriverLicense(e.target.value);
-                      setErrorMsg('');
-                    }}
-                    className="w-full p-3 rounded-xl border border-[#ced4da] text-sm font-semibold bg-[#fafafa] focus:bg-white focus:outline-none focus:border-[#ffc709]"
-                  >
-                    <option value="">{tb.licensePlaceholder}</option>
-                    <option value="A1">{tb.licenseA1}</option>
-                    <option value="A">{tb.licenseA}</option>
-                    <option value="A2">{tb.licenseA2}</option>
-                    <option value="INTERNATIONAL">{tb.licenseIntl}</option>
-                  </select>
+                  <p className="block text-xs font-bold text-[#6a6a74] mb-1.5">{tb.licenseClass}</p>
+                  <p className="w-full p-3 rounded-xl border border-[#ebebef] text-sm font-semibold bg-[#f4f4f6] text-[#141419]">
+                    {driverLicense || '—'}
+                  </p>
                 </div>
               </div>
 
@@ -1121,7 +1091,7 @@ function BookingContent() {
 
               <button
                 type="submit"
-                disabled={isSubmitting || !hasValidSchedule || totalBikes === 0 || !pickupBranchId || !returnBranchId}
+                disabled={isSubmitting || !hasValidSchedule || totalBikes === 0 || !pickupBranchId || !returnBranchId || (profileLoaded && !kycReady)}
                 className="w-full py-4 bg-[#ffc709] hover:bg-[#f2ac00] disabled:bg-zinc-200 disabled:text-zinc-500 text-[#141419] font-bold text-sm uppercase tracking-wide rounded-2xl shadow-sm transition inline-flex items-center justify-center gap-2"
               >
                 <span>{isSubmitting ? tb.submitting : tb.submit}</span>
@@ -1136,6 +1106,31 @@ function BookingContent() {
           </aside>
         </form>
       </main>
+
+      {soldOut && (
+        <SoldOutDialog
+          result={soldOut.result}
+          onClose={() => setSoldOut(null)}
+          onPickBranch={(id) => {
+            if (returnBranchId === pickupBranchId) setReturnBranchId(id);
+            setPickupBranchId(id);
+            setSoldOut(null);
+          }}
+          onPickModel={(id) => {
+            // shortcut: backend 409 không trả model_id; tìm dòng hết xe theo tên trong message, mặc định dòng đầu.
+            const target =
+              resolvedLines.find((l) => soldOut.message.includes(l.model.model_name)) ?? resolvedLines[0];
+            if (target) {
+              setSelectedLines((prev) =>
+                prev.some((l) => l.modelId === id)
+                  ? prev.filter((l) => l.modelId !== target.modelId)
+                  : prev.map((l) => (l.modelId === target.modelId ? { ...l, modelId: id } : l)),
+              );
+            }
+            setSoldOut(null);
+          }}
+        />
+      )}
 
       <Footer />
     </div>

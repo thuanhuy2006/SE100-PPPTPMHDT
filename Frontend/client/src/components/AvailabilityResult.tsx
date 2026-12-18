@@ -2,6 +2,7 @@
 
 import type { AvailabilityCheckResponse } from '@shared/types';
 import { useLanguage } from '@/i18n/LanguageContext';
+import { Modal } from '@/components/RentalChangeModals';
 
 const fmt = (n: number) => Number(n).toLocaleString('vi-VN') + 'đ';
 
@@ -64,5 +65,29 @@ export default function AvailabilityResult({
         </div>
       )}
     </div>
+  );
+}
+
+/** [FE-CLIENT-01] Popup chặn đặt xe khi dòng xe đã hết suất; gợi ý đổi trạm / dòng xe. */
+export function SoldOutDialog({
+  result,
+  onClose,
+  onPickModel,
+  onPickBranch,
+}: {
+  result: AvailabilityCheckResponse;
+  onClose: () => void;
+  onPickModel: (modelId: string) => void;
+  onPickBranch: (branchId: string) => void;
+}) {
+  const { t } = useLanguage();
+  const ta = t.account.availability;
+  const hasAlt =
+    !!result.alternatives?.alternativeModels?.length || !!result.alternatives?.alternativeBranches?.length;
+  return (
+    <Modal title={ta.soldOutTitle} onClose={onClose}>
+      <p className="text-sm text-slate-700">{hasAlt ? ta.changeHint : ta.noAlternatives}</p>
+      <AvailabilityResult result={result} onPickModel={onPickModel} onPickBranch={onPickBranch} />
+    </Modal>
   );
 }
