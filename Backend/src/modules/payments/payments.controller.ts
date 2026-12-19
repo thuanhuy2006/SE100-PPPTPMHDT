@@ -28,8 +28,8 @@ export class PaymentsController {
   @Roles('ADMIN', 'MANAGER', 'STAFF')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Danh sách giao dịch thanh toán (lọc theo chi nhánh, phương thức, loại, trạng thái, ngày)' })
-  async findAll(@Query() query: QueryPaymentDto) {
-    return this.paymentsService.findAll(query);
+  async findAll(@Query() query: QueryPaymentDto, @CurrentUser() user: any) {
+    return this.paymentsService.findAll(query, user);
   }
 
   @Get('vnpay-callback')
@@ -43,8 +43,8 @@ export class PaymentsController {
   @Roles('ADMIN', 'MANAGER', 'STAFF')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Chi tiết giao dịch thanh toán' })
-  async findOne(@Param('id', ParseUUIDPipe) id: string) {
-    return this.paymentsService.findOne(id);
+  async findOne(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: any) {
+    return this.paymentsService.findOne(id, user);
   }
 
   @Post(':id/reverse')
@@ -58,6 +58,6 @@ export class PaymentsController {
     @CurrentUser() user: any,
   ) {
     const staffId = user?.type === 'STAFF' ? user?.profile?.id : null;
-    return this.paymentsService.reversePayment(id, dto.reason, staffId);
+    return this.paymentsService.reversePayment(id, dto.reason, staffId, user);
   }
 }

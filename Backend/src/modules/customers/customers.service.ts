@@ -6,6 +6,7 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+import { pgrstQuote } from '../../core/supabase/postgrest-filter';
 import { CreateCustomerDto } from './dto/create-customer.dto';
 import { UpdateCustomerDto } from './dto/update-customer.dto';
 import { isKycComplete } from '../rental-agreements/rental-domain.engine';
@@ -35,7 +36,8 @@ export class CustomersService {
       let query = client.from('customers').select('*');
 
       if (search) {
-        query = query.or(`full_name.ilike.%${search}%,phone.ilike.%${search}%,id_number.ilike.%${search}%`);
+        const pattern = pgrstQuote(`%${search}%`);
+        query = query.or(`full_name.ilike.${pattern},phone.ilike.${pattern},id_number.ilike.${pattern}`);
       }
 
       const { data, error } = await query.order('created_at', { ascending: false });

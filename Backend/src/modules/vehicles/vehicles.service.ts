@@ -182,13 +182,30 @@ export class VehiclesService {
     }
 
     const client = this.supabaseService.getClient();
-    const { data: rentalHistory } = await client
-      .from('rental_agreement_items')
-      .select('item_id')
-      .eq('vehicle_id', vehicleId)
-      .limit(1);
+    const [rentalRes, maintenanceRes, transferRes, incidentRes] = await Promise.all([
+      client.from('rental_agreement_items').select('item_id').eq('vehicle_id', vehicleId).limit(1),
+      client.from('maintenance_records').select('record_id').eq('vehicle_id', vehicleId).limit(1),
+      client
+        .from('transfer_order_items')
+        .select('transfer_item_id')
+        .eq('vehicle_id', vehicleId)
+        .limit(1),
+      client.from('incident_reports').select('incident_id').eq('vehicle_id', vehicleId).limit(1),
+    ]);
 
-    if (rentalHistory && rentalHistory.length > 0) {
+    const historyErr =
+      rentalRes.error || maintenanceRes.error || transferRes.error || incidentRes.error;
+    if (historyErr) {
+      throw new BadRequestException(`Không thể kiểm tra lịch sử xe: ${historyErr.message}`);
+    }
+
+    const hasHistory =
+      Boolean(rentalRes.data?.length) ||
+      Boolean(maintenanceRes.data?.length) ||
+      Boolean(transferRes.data?.length) ||
+      Boolean(incidentRes.data?.length);
+
+    if (hasHistory) {
       const { error } = await client
         .from('vehicles')
         .update({ status: 'DECOMMISSIONED', updated_at: new Date().toISOString() })
@@ -202,12 +219,26 @@ export class VehiclesService {
         success: true,
         softDeleted: true,
         status: 'DECOMMISSIONED',
-        message: `Xe '${vehicleId}' đã có lịch sử thuê nên được chuyển sang DECOMMISSIONED`,
+        message: `Xe '${vehicleId}' đã có lịch sử vận hành (thuê / bảo dưỡng / điều chuyển / sự cố) nên được chuyển sang DECOMMISSIONED`,
       };
     }
 
     const { error } = await client.from('vehicles').delete().eq('vehicle_id', vehicleId);
     if (error) {
+      if (error.code === '23503') {
+        const { error: decommErr } = await client
+          .from('vehicles')
+          .update({ status: 'DECOMMISSIONED', updated_at: new Date().toISOString() })
+          .eq('vehicle_id', vehicleId);
+        if (!decommErr) {
+          return {
+            success: true,
+            softDeleted: true,
+            status: 'DECOMMISSIONED',
+            message: `Xe '${vehicleId}' đang được tham chiếu trong dữ liệu lịch sử nên được chuyển sang DECOMMISSIONED`,
+          };
+        }
+      }
       throw new BadRequestException(`Không thể xóa xe vật lý: ${error.message}`);
     }
 

@@ -5,6 +5,8 @@ import type {
   KycStatus,
   CreateCustomerDto,
   UpdateCustomerDto,
+  OcrExtractRequestDto,
+  OcrExtractResponse,
 } from '@shared/types';
 
 export async function fetchCustomers(search?: string): Promise<Customer[]> {
@@ -113,4 +115,46 @@ export async function toggleCustomerRestriction(
   isRestricted: boolean,
 ): Promise<Customer> {
   return updateCustomer(customerId, { is_restricted: isRestricted });
+}
+
+// [FE-ADMIN-01] Xac nhan da doi chieu ban goc CCCD/Ho chieu + GPLX
+export async function verifyCustomerOriginal(customerId: string): Promise<Customer> {
+  if (IS_DEMO_MODE) {
+    const db = loadDemoDb();
+    const idx = db.customers.findIndex((c) => c.customer_id === customerId);
+    if (idx === -1) throw new Error('Không tìm thấy khách hàng');
+    if (!db.customers[idx].id_number) {
+      throw new Error('Hồ sơ khách hàng thiếu số CCCD/Hộ chiếu, chưa thể xác minh bản gốc');
+    }
+    db.customers[idx] = { ...db.customers[idx], kyc_status: 'ORIGINAL_VERIFIED' };
+    saveDemoDb(db);
+    return db.customers[idx];
+  }
+  return adminApiClient<Customer>(`/customers/${customerId}/verify-original`, {
+    method: 'PUT',
+  });
+}
+
+// [FE-ADMIN-02] Trich xuat OCR anh CCCD / Ho chieu / GPLX (khong ghi DB).
+// Gui anh dang multipart (field "file") de tranh gioi han kich thuoc JSON body.
+export async function extractCustomerOcr(
+  documentType: OcrExtractRequestDto['document_type'],
+  file: File,
+): Promise<OcrExtractResponse> {
+  if (IS_DEMO_MODE) {
+    return {
+      success: false,
+      document_type: documentType,
+      provider: 'demo',
+      confidence: 0,
+      warning: 'Chế độ demo không gọi dịch vụ OCR. Vui lòng nhập tay thông tin giấy tờ.',
+    };
+  }
+  const form = new FormData();
+  form.append('document_type', documentType);
+  form.append('file', file);
+  return adminApiClient<OcrExtractResponse>('/customers/ocr', {
+    method: 'POST',
+    body: form,
+  });
 }

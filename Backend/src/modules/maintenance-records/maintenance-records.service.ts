@@ -246,6 +246,7 @@ export class MaintenanceRecordsService {
         completed_at: completedAt,
       })
       .eq('record_id', recordId)
+      .eq('status', 'IN_PROGRESS')
       .select('*')
       .single();
 
@@ -263,8 +264,20 @@ export class MaintenanceRecordsService {
       .eq('vehicle_id', existing.vehicle_id);
 
     if (vehUpdateErr) {
+      await client
+        .from('maintenance_records')
+        .update({
+          status: 'IN_PROGRESS',
+          cost: existing.cost,
+          work_summary: existing.work_summary,
+          odo_at_maintenance: existing.odo_at_maintenance,
+          next_maintenance_odo: existing.next_maintenance_odo,
+          completed_at: null,
+        })
+        .eq('record_id', recordId);
+
       throw new BadRequestException(
-        `Đã hoàn tất bảo dưỡng nhưng không thể khôi phục trạng thái xe: ${vehUpdateErr.message}`,
+        `Không thể khôi phục trạng thái xe, đã hoàn tác việc hoàn tất bảo dưỡng: ${vehUpdateErr.message}`,
       );
     }
 
@@ -284,6 +297,7 @@ export class MaintenanceRecordsService {
       .from('maintenance_records')
       .update({ status: 'CANCELLED' })
       .eq('record_id', recordId)
+      .eq('status', 'IN_PROGRESS')
       .select('*')
       .single();
 
@@ -291,11 +305,22 @@ export class MaintenanceRecordsService {
       throw new BadRequestException(cancelErr?.message || 'Không thể hủy phiếu bảo dưỡng');
     }
 
-    await client
+    const { error: vehRestoreErr } = await client
       .from('vehicles')
       .update({ status: 'AVAILABLE' })
       .eq('vehicle_id', existing.vehicle_id)
       .eq('status', 'MAINTENANCE');
+
+    if (vehRestoreErr) {
+      await client
+        .from('maintenance_records')
+        .update({ status: 'IN_PROGRESS' })
+        .eq('record_id', recordId);
+
+      throw new BadRequestException(
+        `Failed to restore vehicle status; maintenance cancellation rolled back: ${vehRestoreErr.message}`,
+      );
+    }
 
     return cancelled as MaintenanceRecord;
   }

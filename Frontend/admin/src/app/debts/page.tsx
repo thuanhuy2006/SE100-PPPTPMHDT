@@ -12,6 +12,7 @@ import {
   Pencil,
   Trash2,
   X,
+  ExternalLink,
 } from 'lucide-react';
 import {
   fetchDebts,
@@ -20,7 +21,7 @@ import {
   createDebt,
   updateDebt,
   deleteDebt,
-  runAutoTrafficFineScan,
+  scanTrafficFines,
   type HydratedDebt,
 } from '@/services/debt.service';
 import { fetchCustomers } from '@/services/customer.service';
@@ -29,7 +30,8 @@ import ConfirmModal from '@/components/ConfirmModal';
 import Modal from '@/components/Modal';
 import RowActionMenu from '@/components/RowActionMenu';
 import { useToast } from '@/components/ToastProvider';
-import type { Customer, DebtType } from '@shared/types';
+import { getAdminUser } from '@/services/api-client';
+import type { Customer, DebtType, PaymentMethod, TrafficFineScanResult, UserRole } from '@shared/types';
 
 export default function DebtsAdminPage() {
   const toast = useToast();
@@ -41,6 +43,16 @@ export default function DebtsAdminPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [scanningFines, setScanningFines] = useState(false);
+  const [scanPlate, setScanPlate] = useState('');
+  const [scanResult, setScanResult] = useState<(TrafficFineScanResult & { at: string; plate?: string }) | null>(null);
+  const [settleMethod, setSettleMethod] = useState<PaymentMethod>('CASH');
+  const [settling, setSettling] = useState(false);
+  const [role, setRole] = useState<UserRole>('STAFF');
+  const isManagerUp = role === 'ADMIN' || role === 'MANAGER';
+
+  useEffect(() => {
+    setRole((getAdminUser()?.role as UserRole) || 'STAFF');
+  }, []);
 
   const [settleTarget, setSettleTarget] = useState<HydratedDebt | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<HydratedDebt | null>(null);
@@ -129,17 +141,19 @@ export default function DebtsAdminPage() {
     }
   };
 
+  // [FE-ADMIN-08] POST /debts/scan-traffic-fines (co the loc 1 bien so)
   const handleAutoScanFines = async () => {
     setScanningFines(true);
     try {
-      const res = await runAutoTrafficFineScan();
-      setActionSuccess(res.summary);
-      if (res.newViolations > 0) {
-        toast.warning('Phát hiện vi phạm phạt nguội mới', res.summary);
+      const plate = scanPlate.trim() || undefined;
+      const res = await scanTrafficFines(plate);
+      setScanResult({ ...res, at: new Date().toISOString(), plate });
+      const summaryText = `Đã quét ${res.scannedVehicles} xe, phát hiện ${res.violationsFound} vi phạm, tạo ${res.debtsCreated} công nợ mới.`;
+      if (res.debtsCreated > 0) {
+        toast.warning('Phát hiện vi phạm phạt nguội mới', summaryText);
       } else {
-        toast.info('Hoàn tất quét dữ liệu CSGT', res.summary);
+        toast.info('Hoàn tất quét phạt nguội', summaryText);
       }
-      setTimeout(() => setActionSuccess(null), 6000);
       loadData();
     } catch (err: any) {
       toast.error('Lỗi quét phạt nguội', err.message);
@@ -153,16 +167,18 @@ export default function DebtsAdminPage() {
     try {
       const custName = settleTarget.customer?.full_name || '';
       const formatted = Number(settleTarget.amount).toLocaleString('vi-VN');
-      await settleDebt(settleTarget.debt_id);
+      setSettling(true);
+      await settleDebt(settleTarget.debt_id, settleMethod, Number(settleTarget.amount));
       setSettleTarget(null);
       toast.success(
-        'Đã gạch nợ thành công',
-        `Đã thu ${formatted} đ từ ${custName} và tự động mở khóa quyền thuê xe.`,
+        'Đã thu nợ và gạch nợ',
+        `Đã thu ${formatted} đ từ ${custName}. Quyền thuê xe được mở lại khi khách hết nợ.`,
       );
       loadData();
     } catch (err: any) {
       toast.error('Không thể gạch nợ', err.message);
-      setSettleTarget(null);
+    } finally {
+      setSettling(false);
     }
   };
 
@@ -204,21 +220,31 @@ export default function DebtsAdminPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            onClick={openCreateModal}
-            className="h-10 px-3.5 rounded-md bg-canvas border border-hairline hover:bg-surface-soft text-ink text-xs font-medium inline-flex items-center gap-1.5"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Ghi nhận nợ</span>
-          </button>
-          <button
-            onClick={handleAutoScanFines}
-            disabled={scanningFines}
-            className="h-10 px-3.5 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
-          >
-            <Radar className={`w-4 h-4 ${scanningFines ? 'animate-spin' : ''}`} />
-            <span>{scanningFines ? 'Đang quét CSGT...' : 'Quét phạt nguội (CSGT)'}</span>
-          </button>
+          {isManagerUp && (
+            <>
+              <button
+                onClick={openCreateModal}
+                className="h-10 px-3.5 rounded-md bg-canvas border border-hairline hover:bg-surface-soft text-ink text-xs font-medium inline-flex items-center gap-1.5"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Ghi nhận nợ</span>
+              </button>
+              <input
+                value={scanPlate}
+                onChange={(e) => setScanPlate(e.target.value)}
+                placeholder="Biển số (bỏ trống = tất cả)"
+                className="h-10 w-48 px-3 rounded-md bg-canvas border border-hairline text-xs text-ink font-mono"
+              />
+              <button
+                onClick={handleAutoScanFines}
+                disabled={scanningFines}
+                className="h-10 px-3.5 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
+              >
+                <Radar className={`w-4 h-4 ${scanningFines ? 'animate-spin' : ''}`} />
+                <span>{scanningFines ? 'Đang quét...' : 'Quét phạt nguội tự động'}</span>
+              </button>
+            </>
+          )}
           <button
             onClick={loadData}
             disabled={loading}
@@ -229,6 +255,24 @@ export default function DebtsAdminPage() {
           </button>
         </div>
       </div>
+
+      {scanResult && (
+        <div className="p-3 rounded-sm bg-surface-soft border border-hairline text-xs flex flex-wrap items-center gap-x-5 gap-y-1">
+          <span className="font-medium text-ink inline-flex items-center gap-1.5">
+            <Radar className="w-4 h-4 text-info" />
+            Kết quả quét phạt nguội {scanResult.plate ? `(${scanResult.plate})` : '(toàn đội xe)'} lúc{' '}
+            {new Date(scanResult.at).toLocaleTimeString('vi-VN')}
+          </span>
+          <span>Xe đã quét: <b className="font-mono">{scanResult.scannedVehicles}</b></span>
+          <span>Vi phạm phát hiện: <b className="font-mono">{scanResult.violationsFound}</b></span>
+          <span className={scanResult.debtsCreated > 0 ? 'text-danger' : ''}>
+            Công nợ mới: <b className="font-mono">{scanResult.debtsCreated}</b>
+          </span>
+          <button onClick={() => setScanResult(null)} className="ml-auto text-subtle hover:text-ink" aria-label="Đóng">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {actionSuccess && (
         <div className="p-3 rounded-sm bg-success-bg border border-success-border text-success text-sm flex items-center gap-2">
@@ -364,6 +408,26 @@ export default function DebtsAdminPage() {
                       <div className="text-[11px] text-subtle leading-relaxed">
                         {d.description || 'Chưa có mô tả chi tiết'}
                       </div>
+                      {(d.violated_at || d.evidence_url) && (
+                        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                          {d.violated_at && (
+                            <span className="text-subtle">
+                              Vi phạm lúc {new Date(d.violated_at).toLocaleString('vi-VN')}
+                            </span>
+                          )}
+                          {d.evidence_url && (
+                            <a
+                              href={d.evidence_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 text-link hover:underline"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                              Ảnh bằng chứng
+                            </a>
+                          )}
+                        </div>
+                      )}
                     </td>
                     <td
                       className={`px-3 py-3 text-xs text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
@@ -402,22 +466,29 @@ export default function DebtsAdminPage() {
                               label: 'Thu nợ & Gạch nợ',
                               icon: <CheckCircle className="w-3.5 h-3.5 shrink-0" />,
                               variant: 'success',
-                              onClick: () => setSettleTarget(d),
+                              onClick: () => {
+                                setSettleMethod('CASH');
+                                setSettleTarget(d);
+                              },
                             },
-                            {
-                              key: 'edit',
-                              label: 'Sửa khoản nợ',
-                              icon: <Pencil className="w-3.5 h-3.5 shrink-0" />,
-                              onClick: () => openEditModal(d),
-                            },
-                            {
-                              key: 'delete',
-                              label: 'Xóa khoản nợ',
-                              icon: <Trash2 className="w-3.5 h-3.5 shrink-0" />,
-                              variant: 'danger',
-                              dividerBefore: true,
-                              onClick: () => setDeleteTarget(d),
-                            },
+                            ...(isManagerUp
+                              ? [
+                                  {
+                                    key: 'edit',
+                                    label: 'Sửa khoản nợ',
+                                    icon: <Pencil className="w-3.5 h-3.5 shrink-0" />,
+                                    onClick: () => openEditModal(d),
+                                  },
+                                  {
+                                    key: 'delete',
+                                    label: 'Xóa khoản nợ',
+                                    icon: <Trash2 className="w-3.5 h-3.5 shrink-0" />,
+                                    variant: 'danger' as const,
+                                    dividerBefore: true,
+                                    onClick: () => setDeleteTarget(d),
+                                  },
+                                ]
+                              : []),
                           ]}
                         />
                       ) : (
@@ -531,19 +602,52 @@ export default function DebtsAdminPage() {
         </form>
       </Modal>
 
-      <ConfirmModal
+      <Modal
         open={!!settleTarget}
-        variant="primary"
-        title="Xác nhận thu nợ & Gạch nợ tại quầy?"
-        description={
-          settleTarget
-            ? `Xác nhận đã thu đủ ${Number(settleTarget.amount).toLocaleString('vi-VN')} đ từ khách hàng ${settleTarget.customer?.full_name || ''}. Nếu không còn khoản nợ nào khác, tài khoản khách sẽ được tự động mở khóa.`
-            : ''
-        }
-        confirmLabel="Xác nhận gạch nợ"
-        onCancel={() => setSettleTarget(null)}
-        onConfirm={handleConfirmSettle}
-      />
+        onClose={() => setSettleTarget(null)}
+        closeDisabled={settling}
+        maxWidthClass="max-w-md"
+      >
+        {settleTarget && (
+          <div className="bg-canvas border border-hairline rounded-lg w-full p-6 space-y-4 shadow-overlay text-sm">
+            <h3 className="text-base font-medium text-ink">Thu nợ và gạch nợ tại quầy</h3>
+            <p className="text-body text-xs leading-relaxed">
+              Thu <b>{Number(settleTarget.amount).toLocaleString('vi-VN')} đ</b> từ{' '}
+              {settleTarget.customer?.full_name || 'khách hàng'}. Hệ thống ghi một giao dịch thanh toán công nợ và
+              tự mở khóa quyền thuê khi khách hết nợ.
+            </p>
+            <div className="space-y-1 text-xs">
+              <label className="block font-medium text-muted">Phương thức thu</label>
+              <select
+                value={settleMethod}
+                onChange={(e) => setSettleMethod(e.target.value as PaymentMethod)}
+                className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas"
+              >
+                <option value="CASH">Tiền mặt</option>
+                <option value="BANK_TRANSFER">Chuyển khoản</option>
+              </select>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-hairline">
+              <button
+                type="button"
+                onClick={() => setSettleTarget(null)}
+                disabled={settling}
+                className="h-9 px-3 rounded-md border border-hairline text-ink text-xs"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmSettle}
+                disabled={settling}
+                className="h-9 px-3 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium disabled:opacity-60"
+              >
+                {settling ? 'Đang ghi nhận...' : 'Xác nhận đã thu'}
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
 
       <ConfirmModal
         open={!!deleteTarget}

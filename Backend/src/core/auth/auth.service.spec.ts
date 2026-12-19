@@ -90,6 +90,12 @@ describe('AuthService (Supabase Cloud Authentication & RBAC Profiles)', () => {
       ).rejects.toThrow(UnauthorizedException);
     });
 
+    it('Không trả nguyên văn thông báo lỗi của Supabase khi đăng nhập sai', async () => {
+      await expect(
+        service.login({ identifier: 'admin@gmail.com', password: 'wrongpassword' }),
+      ).rejects.toThrow('Tài khoản hoặc mật khẩu không chính xác');
+    });
+
     it('Ném lỗi UnauthorizedException khi tài khoản không tồn tại trên Supabase', async () => {
       await expect(
         service.login({

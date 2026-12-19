@@ -3,7 +3,8 @@
 -- ============================================================================
 -- Dùng cho Supabase đã chạy migrations 001 -> 003 và đang trống dữ liệu.
 -- Chạy toàn bộ file này 1 lần trong Supabase Dashboard -> SQL Editor -> RUN.
--- Bao gồm: Migrations 004, 005, 006, 007, 008 (đã áp dụng bản vá RLS GPS của 010) + Seed dữ liệu mẫu (Đà Lạt).
+-- Bao gồm: Migrations 004 -> 011 (hai file 010: GPS revoke và trigger bảo dưỡng) + Seed dữ liệu mẫu (Đà Lạt).
+-- Chạy lại trên DB đã có các migration này cũng an toàn (idempotent).
 -- ============================================================================
 
 -- ----------------------------------------------------------------------------
@@ -133,6 +134,219 @@ ALTER TABLE "vehicle_gps" ENABLE ROW LEVEL SECURITY;
 
 -- [010] Không mở quyền đọc công khai: chỉ Backend (service role) truy cập vehicle_gps
 DROP POLICY IF EXISTS "Public read vehicle gps" ON "vehicle_gps";
+
+-- ----------------------------------------------------------------------------
+-- [009] MAINTENANCE RECORDS (BẢO DƯỠNG GARA NGOÀI)
+-- (sao chép nguyên văn từ Database/migrations/009_maintenance_records.sql)
+-- ----------------------------------------------------------------------------
+ALTER TABLE "vehicles"
+  ALTER COLUMN "maintenance_interval_km" SET DEFAULT 2000;
+
+UPDATE "vehicles"
+SET "maintenance_interval_km" = 2000
+WHERE "maintenance_interval_km" = 5000;
+
+CREATE TABLE IF NOT EXISTS "maintenance_records" (
+  "record_id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "vehicle_id" uuid NOT NULL REFERENCES "vehicles"("vehicle_id") ON DELETE RESTRICT,
+  "branch_id" uuid NOT NULL REFERENCES "branches"("branch_id") ON DELETE RESTRICT,
+  "garage_name" varchar(150) NOT NULL,
+  "work_summary" text NOT NULL,
+  "cost" numeric(12,2) NOT NULL DEFAULT 0 CHECK ("cost" >= 0),
+  "odo_at_maintenance" integer NOT NULL DEFAULT 0 CHECK ("odo_at_maintenance" >= 0),
+  "next_maintenance_odo" integer CHECK ("next_maintenance_odo" IS NULL OR "next_maintenance_odo" >= 0),
+  "status" varchar(20) NOT NULL DEFAULT 'IN_PROGRESS'
+      CHECK ("status" IN ('IN_PROGRESS', 'COMPLETED', 'CANCELLED')),
+  "created_by" uuid REFERENCES "staffs"("staff_id") ON DELETE SET NULL,
+  "started_at" timestamptz NOT NULL DEFAULT now(),
+  "completed_at" timestamptz,
+  "created_at" timestamptz NOT NULL DEFAULT now(),
+  "updated_at" timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_maintenance_records_vehicle ON "maintenance_records"("vehicle_id");
+CREATE INDEX IF NOT EXISTS idx_maintenance_records_branch ON "maintenance_records"("branch_id");
+CREATE INDEX IF NOT EXISTS idx_maintenance_records_status ON "maintenance_records"("status");
+CREATE INDEX IF NOT EXISTS idx_maintenance_records_started_at ON "maintenance_records"("started_at");
+
+DROP TRIGGER IF EXISTS trg_maintenance_records_updated_at ON "maintenance_records";
+CREATE TRIGGER trg_maintenance_records_updated_at
+  BEFORE UPDATE ON "maintenance_records"
+  FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+ALTER TABLE "maintenance_records" ENABLE ROW LEVEL SECURITY;
+
+-- ----------------------------------------------------------------------------
+-- [010] ĐỒNG BỘ PHIẾU BẢO DƯỠNG <-> TRẠNG THÁI XE (TRIGGER)
+-- (sao chép nguyên văn từ Database/migrations/010_maintenance_vehicle_sync_trigger.sql)
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION fn_sync_vehicle_on_maintenance_change()
+RETURNS TRIGGER AS $$
+BEGIN
+  IF TG_OP = 'INSERT' AND NEW.status = 'IN_PROGRESS' THEN
+    UPDATE "vehicles"
+    SET
+      "status" = 'MAINTENANCE',
+      "odometer" = GREATEST("odometer", COALESCE(NEW.odo_at_maintenance, "odometer"))
+    WHERE "vehicle_id" = NEW.vehicle_id;
+  ELSIF TG_OP = 'UPDATE' AND OLD.status = 'IN_PROGRESS' AND NEW.status = 'COMPLETED' THEN
+    UPDATE "vehicles"
+    SET
+      "status" = 'AVAILABLE',
+      "last_maintenance_odo" = COALESCE(NEW.odo_at_maintenance, "odometer"),
+      "odometer" = GREATEST("odometer", COALESCE(NEW.odo_at_maintenance, "odometer"))
+    WHERE "vehicle_id" = NEW.vehicle_id;
+  ELSIF TG_OP = 'UPDATE' AND OLD.status = 'IN_PROGRESS' AND NEW.status = 'CANCELLED' THEN
+    UPDATE "vehicles"
+    SET "status" = 'AVAILABLE'
+    WHERE "vehicle_id" = NEW.vehicle_id
+      AND "status" = 'MAINTENANCE';
+  END IF;
+
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_sync_vehicle_on_maintenance_change ON "maintenance_records";
+CREATE TRIGGER trg_sync_vehicle_on_maintenance_change
+  AFTER INSERT OR UPDATE OF status ON "maintenance_records"
+  FOR EACH ROW
+  EXECUTE FUNCTION fn_sync_vehicle_on_maintenance_change();
+
+-- ----------------------------------------------------------------------------
+-- [011] ATOMIC WRITE PLAN (fn_apply_write_plan)
+-- (sao chép nguyên văn từ Database/migrations/011_atomic_write_plan.sql)
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.fn_apply_write_plan(p_ops jsonb)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  c_allowed CONSTANT text[] := ARRAY[
+    'rental_agreements',
+    'rental_agreement_items',
+    'vehicles',
+    'receivable_debts',
+    'payment_transactions',
+    'customers',
+    'incident_reports',
+    'maintenance_records'
+  ];
+  v_op      jsonb;
+  v_kind    text;
+  v_table   text;
+  v_values  jsonb;
+  v_match   jsonb;
+  v_cols    text;
+  v_where   text;
+  v_key     text;
+  v_val     jsonb;
+  v_conds   text[];
+  v_sql     text;
+  v_rows    integer;
+  v_min     integer;
+  v_row     jsonb;
+  v_results jsonb := '[]'::jsonb;
+BEGIN
+  IF p_ops IS NULL OR jsonb_typeof(p_ops) <> 'array' THEN
+    RAISE EXCEPTION 'WRITE_PLAN_INVALID: p_ops must be a JSON array';
+  END IF;
+
+  FOR v_op IN SELECT value FROM jsonb_array_elements(p_ops) LOOP
+    v_kind := v_op->>'op';
+    v_table := v_op->>'table';
+    v_values := v_op->'values';
+
+    IF v_table IS NULL OR NOT (v_table = ANY (c_allowed)) THEN
+      RAISE EXCEPTION 'WRITE_PLAN_INVALID: table % is not allowed', v_table;
+    END IF;
+    IF v_values IS NULL OR jsonb_typeof(v_values) <> 'object' OR v_values = '{}'::jsonb THEN
+      RAISE EXCEPTION 'WRITE_PLAN_INVALID: values must be a non-empty object';
+    END IF;
+
+    -- Mọi cột trong values phải là cột thật của bảng
+    SELECT k INTO v_key
+    FROM jsonb_object_keys(v_values) AS k
+    WHERE NOT EXISTS (
+      SELECT 1 FROM information_schema.columns c
+      WHERE c.table_schema = 'public' AND c.table_name = v_table AND c.column_name = k
+    )
+    LIMIT 1;
+    IF v_key IS NOT NULL THEN
+      RAISE EXCEPTION 'WRITE_PLAN_INVALID: unknown column %.%', v_table, v_key;
+    END IF;
+
+    SELECT string_agg(quote_ident(k), ', ') INTO v_cols FROM jsonb_object_keys(v_values) AS k;
+
+    IF v_kind = 'insert' THEN
+      v_sql := format(
+        'INSERT INTO public.%I AS t (%s) SELECT %s FROM jsonb_populate_record(NULL::public.%I, $1) RETURNING to_jsonb(t.*)',
+        v_table, v_cols, v_cols, v_table
+      );
+      EXECUTE v_sql INTO v_row USING v_values;
+      v_results := v_results || jsonb_build_array(v_row);
+
+    ELSIF v_kind = 'update' THEN
+      v_match := v_op->'match';
+      IF v_match IS NULL OR jsonb_typeof(v_match) <> 'object' OR v_match = '{}'::jsonb THEN
+        RAISE EXCEPTION 'WRITE_PLAN_INVALID: update on % needs a non-empty match', v_table;
+      END IF;
+
+      v_conds := ARRAY[]::text[];
+      FOR v_key, v_val IN SELECT key, value FROM jsonb_each(v_match) LOOP
+        IF NOT EXISTS (
+          SELECT 1 FROM information_schema.columns c
+          WHERE c.table_schema = 'public' AND c.table_name = v_table AND c.column_name = v_key
+        ) THEN
+          RAISE EXCEPTION 'WRITE_PLAN_INVALID: unknown match column %.%', v_table, v_key;
+        END IF;
+
+        IF jsonb_typeof(v_val) = 'null' THEN
+          v_conds := v_conds || format('%I IS NULL', v_key);
+        ELSIF jsonb_typeof(v_val) = 'object' AND v_val ? 'in' THEN
+          v_conds := v_conds || format(
+            '%I::text = ANY (ARRAY(SELECT jsonb_array_elements_text(%L::jsonb)))',
+            v_key, v_val->'in'
+          );
+        ELSIF jsonb_typeof(v_val) = 'object' AND v_val ? 'neq' THEN
+          v_conds := v_conds || format('%I::text IS DISTINCT FROM %L', v_key, v_val->>'neq');
+        ELSE
+          v_conds := v_conds || format('%I::text = %L', v_key, v_val #>> '{}');
+        END IF;
+      END LOOP;
+      v_where := array_to_string(v_conds, ' AND ');
+
+      v_sql := format(
+        'UPDATE public.%I SET (%s) = (SELECT %s FROM jsonb_populate_record(NULL::public.%I, $1)) WHERE %s',
+        v_table, v_cols, v_cols, v_table, v_where
+      );
+      EXECUTE v_sql USING v_values;
+      GET DIAGNOSTICS v_rows = ROW_COUNT;
+
+      v_min := COALESCE((v_op->>'min_rows')::integer, 0);
+      IF v_rows < v_min THEN
+        RAISE EXCEPTION 'WRITE_PLAN_GUARD: % on % matched % row(s), expected at least %',
+          COALESCE(v_op->>'label', 'update'), v_table, v_rows, v_min;
+      END IF;
+      v_results := v_results || jsonb_build_array(jsonb_build_object('rows', v_rows));
+
+    ELSE
+      RAISE EXCEPTION 'WRITE_PLAN_INVALID: unsupported op %', v_kind;
+    END IF;
+  END LOOP;
+
+  RETURN v_results;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.fn_apply_write_plan(jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.fn_apply_write_plan(jsonb) FROM anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.fn_apply_write_plan(jsonb) TO service_role;
+
+-- PostgREST nạp lại schema để thấy hàm mới
+NOTIFY pgrst, 'reload schema';
 
 -- ----------------------------------------------------------------------------
 -- [SEED] DỮ LIỆU MẪU BAN ĐẦU (VALID RFC 4122 UUIDs - ĐÀ LẠT)

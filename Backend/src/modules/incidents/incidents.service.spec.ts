@@ -1,5 +1,10 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
 import { IncidentsService } from './incidents.service';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { RentalAgreementsService } from '../rental-agreements/rental-agreements.service';
@@ -21,13 +26,13 @@ function makeQueryChain(result: any, calls: any[] = []) {
 describe('IncidentsService (BE1-06)', () => {
   let service: IncidentsService;
   let mockSupabaseService: { getClient: jest.Mock };
-  let mockRentalService: { swapVehicle: jest.Mock };
+  let mockRentalService: { prepareSwapVehicle: jest.Mock };
   let mockDebtsService: { create: jest.Mock };
 
   beforeEach(async () => {
     mockSupabaseService = { getClient: jest.fn() };
     mockRentalService = {
-      swapVehicle: jest.fn().mockResolvedValue({ success: true }),
+      prepareSwapVehicle: jest.fn().mockResolvedValue({ ops: [], result: { success: true } }),
     };
     mockDebtsService = {
       create: jest.fn().mockResolvedValue({ debt_id: 'debt-1' }),
@@ -219,7 +224,64 @@ describe('IncidentsService (BE1-06)', () => {
     expect(agCalls.some((c) => c[0] === 'update' && c[1].status === 'CHECKED_OUT')).toBe(true);
   });
 
-  it('resolve SWAP_VEHICLE delegates to RentalAgreementsService.swapVehicle', async () => {
+  it('resolve gửi một kế hoạch ghi: đóng sự cố là bước chặn đầu tiên, xử lý trùng -> 409', async () => {
+    const rpc = jest.fn().mockResolvedValue({ data: [], error: null });
+    let incCall = 0;
+    mockSupabaseService.getClient.mockReturnValue({
+      rpc,
+      from: (table: string) => {
+        if (table === 'incident_reports') {
+          incCall++;
+          if (incCall === 1) {
+            return makeQueryChain({
+              data: {
+                incident_id: 'inc-1',
+                agreement_id: 'ag-1',
+                item_id: 'item-1',
+                vehicle_id: 'veh-1',
+                fault_party: 'CUSTOMER',
+                status: 'OPEN',
+              },
+              error: null,
+            });
+          }
+          return makeQueryChain({ data: { incident_id: 'inc-1', status: 'RESOLVED' }, error: null });
+        }
+        return makeQueryChain({
+          data: { agreement_id: 'ag-1', customer_id: 'cust-1', items: [{ item_id: 'item-1', vehicle_id: 'veh-1' }] },
+          error: null,
+        });
+      },
+    });
+
+    await service.resolve('inc-1', { resolution_type: 'VEHICLE_LOST', compensation_amount: 1000000 });
+
+    expect(rpc).toHaveBeenCalledTimes(1);
+    const ops = rpc.mock.calls[0][1].p_ops;
+    expect(ops[0]).toEqual(
+      expect.objectContaining({
+        table: 'incident_reports',
+        match: { incident_id: 'inc-1', status: { in: ['OPEN', 'IN_PROGRESS'] } },
+        min_rows: 1,
+      }),
+    );
+    expect(ops.map((o: any) => o.table)).toEqual([
+      'incident_reports',
+      'rental_agreements',
+      'rental_agreement_items',
+      'vehicles',
+      'customers',
+      'receivable_debts',
+    ]);
+
+    incCall = 0;
+    rpc.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'WRITE_PLAN_GUARD: resolve incident' } });
+    await expect(
+      service.resolve('inc-1', { resolution_type: 'VEHICLE_LOST', compensation_amount: 1000000 }),
+    ).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('resolve SWAP_VEHICLE reuses RentalAgreementsService swap checks', async () => {
     let incCall = 0;
     mockSupabaseService.getClient.mockReturnValue({
       from: (table: string) => {
@@ -261,7 +323,7 @@ describe('IncidentsService (BE1-06)', () => {
     });
 
     expect(res.resolution_type).toBe('SWAP_VEHICLE');
-    expect(mockRentalService.swapVehicle).toHaveBeenCalledWith(
+    expect(mockRentalService.prepareSwapVehicle).toHaveBeenCalledWith(
       'ag-1',
       {
         item_id: 'item-1',
@@ -271,6 +333,94 @@ describe('IncidentsService (BE1-06)', () => {
       },
       undefined,
     );
+  });
+
+  it('resolve SWAP_VEHICLE ghi đổi xe trong cùng kế hoạch với đóng sự cố và công nợ', async () => {
+    const swapOps = [
+      {
+        op: 'update',
+        table: 'vehicles',
+        label: 'reserve replacement vehicle',
+        match: { vehicle_id: 'veh-new', status: 'AVAILABLE' },
+        min_rows: 1,
+        values: { status: 'RENTED' },
+      },
+      {
+        op: 'update',
+        table: 'rental_agreement_items',
+        match: { item_id: 'item-1', agreement_id: 'ag-1' },
+        min_rows: 1,
+        values: { vehicle_id: 'veh-new', model_id: 'm-1' },
+      },
+    ];
+    mockRentalService.prepareSwapVehicle.mockResolvedValueOnce({ ops: swapOps, result: { success: true } });
+    const rpc = jest.fn().mockResolvedValue({ data: [], error: null });
+    const writes: any[] = [];
+    let incCall = 0;
+    mockSupabaseService.getClient.mockReturnValue({
+      rpc,
+      from: (table: string) => {
+        if (table === 'incident_reports') {
+          incCall++;
+          return makeQueryChain(
+            {
+              data:
+                incCall === 1
+                  ? { incident_id: 'inc-1', agreement_id: 'ag-1', item_id: 'item-1', vehicle_id: 'veh-old', status: 'OPEN' }
+                  : { incident_id: 'inc-1', status: 'RESOLVED', resolution_type: 'SWAP_VEHICLE' },
+              error: null,
+            },
+            writes,
+          );
+        }
+        return makeQueryChain(
+          { data: { agreement_id: 'ag-1', customer_id: 'cust-1', items: [{ item_id: 'item-1', vehicle_id: 'veh-old' }] }, error: null },
+          writes,
+        );
+      },
+    });
+
+    await service.resolve('inc-1', {
+      resolution_type: 'SWAP_VEHICLE',
+      new_vehicle_id: 'veh-new',
+      compensation_amount: 200000,
+    });
+
+    expect(rpc).toHaveBeenCalledTimes(1);
+    const ops = rpc.mock.calls[0][1].p_ops;
+    expect(ops.map((o: any) => o.table)).toEqual([
+      'incident_reports',
+      'vehicles',
+      'rental_agreement_items',
+      'receivable_debts',
+    ]);
+    expect(ops[1].match).toEqual({ vehicle_id: 'veh-new', status: 'AVAILABLE' });
+    // Không có lệnh ghi nào chạy ngoài kế hoạch
+    expect(writes.some((c) => ['update', 'insert', 'delete'].includes(c[0]))).toBe(false);
+  });
+
+  it('resolve SWAP_VEHICLE không ghi gì khi kiểm tra đổi xe thất bại', async () => {
+    mockRentalService.prepareSwapVehicle.mockRejectedValueOnce(
+      new BadRequestException("Replacement vehicle 'X' is not AVAILABLE"),
+    );
+    const rpc = jest.fn().mockResolvedValue({ data: [], error: null });
+    const writes: any[] = [];
+    mockSupabaseService.getClient.mockReturnValue({
+      rpc,
+      from: (table: string) =>
+        makeQueryChain(
+          table === 'incident_reports'
+            ? { data: { incident_id: 'inc-1', agreement_id: 'ag-1', item_id: 'item-1', status: 'OPEN' }, error: null }
+            : { data: { agreement_id: 'ag-1', customer_id: 'cust-1', items: [{ item_id: 'item-1', vehicle_id: 'veh-old' }] }, error: null },
+          writes,
+        ),
+    });
+
+    await expect(
+      service.resolve('inc-1', { resolution_type: 'SWAP_VEHICLE', new_vehicle_id: 'veh-new' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(rpc).not.toHaveBeenCalled();
+    expect(writes.some((c) => ['update', 'insert', 'delete'].includes(c[0]))).toBe(false);
   });
 
   it('resolve TERMINATE_TRIP for VEHICLE_TECHNICAL < 2h gives 100% refund, waives debt, and updates vehicle to MAINTENANCE after agreement COMPLETED', async () => {
@@ -438,9 +588,13 @@ describe('IncidentsService (BE1-06)', () => {
   });
 
   it('resolve TERMINATE_TRIP for CUSTOMER fault creates damage debt', async () => {
+    const debtCalls: any[] = [];
     let incCall = 0;
     mockSupabaseService.getClient.mockReturnValue({
       from: (table: string) => {
+        if (table === 'receivable_debts') {
+          return makeQueryChain({ data: { debt_id: 'debt-1' }, error: null }, debtCalls);
+        }
         if (table === 'incident_reports') {
           incCall++;
           if (incCall === 1) {
@@ -479,7 +633,7 @@ describe('IncidentsService (BE1-06)', () => {
 
     await service.resolve('inc-1', { resolution_type: 'TERMINATE_TRIP' });
 
-    expect(mockDebtsService.create).toHaveBeenCalledWith(
+    expect(debtCalls.find((c) => c[0] === 'insert')?.[1]).toEqual(
       expect.objectContaining({
         customer_id: 'cust-1',
         agreement_id: 'ag-1',
@@ -490,12 +644,16 @@ describe('IncidentsService (BE1-06)', () => {
   });
 
   it('resolve VEHICLE_LOST marks vehicle LOST, restricts customer, and creates debt', async () => {
+    const debtCalls: any[] = [];
     const orderLog: string[] = [];
     const custCalls: any[] = [];
     let incCall = 0;
 
     mockSupabaseService.getClient.mockReturnValue({
       from: (table: string) => {
+        if (table === 'receivable_debts') {
+          return makeQueryChain({ data: { debt_id: 'debt-1' }, error: null }, debtCalls);
+        }
         if (table === 'incident_reports') {
           incCall++;
           if (incCall === 1) {
@@ -555,7 +713,7 @@ describe('IncidentsService (BE1-06)', () => {
 
     expect(orderLog).toEqual(['AGREEMENT_COMPLETED', 'VEHICLE_LOST']);
     expect(custCalls.some((c) => c[0] === 'update' && c[1].is_restricted === true)).toBe(true);
-    expect(mockDebtsService.create).toHaveBeenCalledWith(
+    expect(debtCalls.find((c) => c[0] === 'insert')?.[1]).toEqual(
       expect.objectContaining({
         customer_id: 'cust-1',
         debt_type: 'DAMAGE_COMPENSATION',
@@ -645,7 +803,7 @@ describe('IncidentsService (BE1-06)', () => {
       ).rejects.toThrow(ForbiddenException);
       await expect(service.remove('inc-b', staffA)).rejects.toThrow(ForbiddenException);
 
-      expect(mockRentalService.swapVehicle).not.toHaveBeenCalled();
+      expect(mockRentalService.prepareSwapVehicle).not.toHaveBeenCalled();
       expect(writes.some((c) => ['update', 'delete', 'insert'].includes(c[0]))).toBe(false);
     });
 
@@ -677,7 +835,7 @@ describe('IncidentsService (BE1-06)', () => {
       expect(writes.some((c) => c[0] === 'insert')).toBe(false);
     });
 
-    it('resolve SWAP_VEHICLE passes the caller to swapVehicle so its branch check applies', async () => {
+    it('resolve SWAP_VEHICLE passes the caller to the swap checks so its branch check applies', async () => {
       const ownIncident = {
         ...foreignIncident,
         incident_id: 'inc-a',
@@ -716,7 +874,7 @@ describe('IncidentsService (BE1-06)', () => {
         { resolution_type: 'SWAP_VEHICLE', new_vehicle_id: 'veh-new' } as any,
         staffA,
       );
-      expect(mockRentalService.swapVehicle).toHaveBeenCalledWith(
+      expect(mockRentalService.prepareSwapVehicle).toHaveBeenCalledWith(
         'ag-a',
         expect.objectContaining({ new_vehicle_id: 'veh-new' }),
         staffA,

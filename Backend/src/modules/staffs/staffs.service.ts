@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { CreateStaffDto } from './dto/create-staff.dto';
 import { UpdateStaffDto } from './dto/update-staff.dto';
@@ -89,7 +89,17 @@ export class StaffsService {
     }
 
     if (callerUser && callerUser.role && ['MANAGER', 'STAFF'].includes(callerUser.role)) {
+      // Chỉ ADMIN được đổi vai trò hoặc tài khoản đăng nhập (user_id) của nhân viên,
+      // tránh MANAGER tự nâng quyền lên ADMIN hoặc gắn tài khoản khác vào hồ sơ.
+      if (dto.role !== undefined || dto.user_id !== undefined) {
+        throw new ForbiddenException('Chỉ ADMIN mới được đổi vai trò hoặc tài khoản đăng nhập của nhân viên');
+      }
       const existing = await this.findOne(staffId, callerUser);
+      // MANAGER không được sửa hồ sơ ADMIN hoặc MANAGER khác trong cùng chi nhánh
+      const ownStaffId = (callerUser as any).profile?.id;
+      if (existing.role !== 'STAFF' && existing.staff_id !== ownStaffId) {
+        throw new ForbiddenException('Bạn chỉ được sửa hồ sơ nhân viên (STAFF) trong chi nhánh của mình');
+      }
       assertBranchAccess(callerUser, [existing.branch_id]);
       if (dto.branch_id) {
         assertBranchAccess(callerUser, [dto.branch_id]);

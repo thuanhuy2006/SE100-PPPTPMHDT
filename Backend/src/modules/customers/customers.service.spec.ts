@@ -122,6 +122,25 @@ describe('CustomersService (UTC-01 to UTC-06 & Customer Eligibility)', () => {
       expect(customers.length).toBeGreaterThan(0);
     });
 
+    it('findAll đặt từ khoá tìm kiếm trong dấu nháy để không đổi được điều kiện lọc', async () => {
+      const or = jest.fn();
+      const chain: any = {
+        or: (f: string) => {
+          or(f);
+          return chain;
+        },
+        order: jest.fn().mockResolvedValue({ data: [], error: null }),
+      };
+      mockSupabaseService.getClient.mockReturnValue({
+        from: jest.fn().mockReturnValue({ select: jest.fn().mockReturnValue(chain) }),
+      });
+
+      await service.findAll('a,is_restricted.eq.true');
+      expect(or).toHaveBeenCalledWith(
+        'full_name.ilike."%a,is_restricted.eq.true%",phone.ilike."%a,is_restricted.eq.true%",id_number.ilike."%a,is_restricted.eq.true%"',
+      );
+    });
+
     it('Phải tạo được thông tin khách hàng mới từ create', async () => {
       const dto = {
         full_name: 'Trần Văn Test',

@@ -1,15 +1,55 @@
 import { adminApiClient } from './api-client';
 import { IS_DEMO_MODE, loadDemoDb, saveDemoDb, makeDemoId } from './demo-store';
 import type {
+  AgreementStatus,
   CheckoutAgreementDto,
   CheckinAgreementDto,
   CalculateSurchargeDto,
   SurchargeCalculationResult,
+  Vehicle,
 } from '@shared/types';
 
 export interface CheckinAgreementPayload extends CheckinAgreementDto {
+  /**
+   * Chỉ dùng ở chế độ demo. Backend hiện tự quyết định trạng thái xe theo damage_penalty > 0,
+   * nên giá trị này không được gửi lên API thật.
+   */
   has_new_damage?: boolean;
-  surcharge_paid_now?: boolean;
+}
+
+/** [FE-ADMIN-03] Một lần giao hoặc nhận xe trong biên bản (GET /operations/inspections/:agreementId) */
+export interface InspectionRecord {
+  odometer?: number | null;
+  condition?: string | null;
+  photos: string[];
+  staff_id?: string | null;
+  staff_name?: string | null;
+  at?: string | null;
+}
+
+export interface InspectionItem {
+  item_id: string;
+  status: string;
+  vehicle?: Partial<Vehicle> | null;
+  accessories: { name: string; quantity: number }[];
+  checkout: InspectionRecord;
+  checkin: InspectionRecord & { penalty_amount: number };
+}
+
+/**
+ * [FE-ADMIN-03] Dữ liệu backend trả về cho biên bản giao nhận.
+ * Khai báo tại admin vì issue #21 không sửa Shared; khi Shared/types cập nhật InspectionResponse
+ * cho đúng backend thì có thể chuyển sang dùng kiểu chung.
+ */
+export interface AgreementInspection {
+  agreement_id: string;
+  customer_id: string;
+  status: AgreementStatus;
+  pickup_branch_id: string;
+  return_branch_id: string;
+  expected_pickup_at: string;
+  expected_return_at: string;
+  items: InspectionItem[];
 }
 
 export async function calculateCheckinSurcharge(
@@ -146,7 +186,6 @@ export async function checkinRentalAgreement(dto: CheckinAgreementPayload): Prom
     const nowIso = new Date().toISOString();
     let totalPenalty = 0;
     const hasNewDamage = !!dto.has_new_damage;
-    const surchargePaidNow = dto.surcharge_paid_now ?? false;
 
     for (const item of dto.items) {
       const dbItem = (ag.items || []).find((i) => i.item_id === item.item_id);
@@ -179,53 +218,26 @@ export async function checkinRentalAgreement(dto: CheckinAgreementPayload): Prom
         }
       }
 
+      // Giống backend: phụ thu luôn ghi thành công nợ UNPAID, nhân viên xác nhận thu từng khoản sau
       if (penalty > 0) {
-        if (surchargePaidNow) {
-          db.transactions.unshift({
-            transaction_id: makeDemoId('tx'),
-            agreement_id: ag.agreement_id,
-            branch_id: ag.return_branch_id,
-            transaction_type: 'SURCHARGE',
-            payment_method: 'CASH',
-            amount: penalty,
-            status: 'SUCCESS',
-            created_at: nowIso,
-          });
-        } else {
-          db.debts.unshift({
-            debt_id: makeDemoId('debt'),
-            customer_id: ag.customer_id,
-            agreement_id: ag.agreement_id,
-            item_id: dbItem.item_id,
-            debt_type: hasNewDamage ? 'DAMAGE_COMPENSATION' : 'LATE_RETURN',
-            amount: penalty,
-            due_date: new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10),
-            description:
-              item.penalty_reason || 'Phụ thu hư hại / trễ hạn / thiếu phụ kiện khi trả xe',
-            status: 'UNPAID',
-            created_at: nowIso,
-          });
-          const cust = db.customers.find((c) => c.customer_id === ag.customer_id);
-          if (cust) cust.is_restricted = true;
-        }
+        db.debts.unshift({
+          debt_id: makeDemoId('debt'),
+          customer_id: ag.customer_id,
+          agreement_id: ag.agreement_id,
+          item_id: dbItem.item_id,
+          debt_type: hasNewDamage ? 'DAMAGE_COMPENSATION' : 'LATE_RETURN',
+          amount: penalty,
+          due_date: new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10),
+          description:
+            item.penalty_reason || 'Phụ thu hư hại / trễ hạn / thiếu phụ kiện khi trả xe',
+          status: 'UNPAID',
+          created_at: nowIso,
+        });
+        const cust = db.customers.find((c) => c.customer_id === ag.customer_id);
+        if (cust) cust.is_restricted = true;
       }
     }
 
-    if (ag.remaining_amount > 0) {
-      db.transactions.unshift({
-        transaction_id: makeDemoId('tx'),
-        agreement_id: ag.agreement_id,
-        branch_id: ag.return_branch_id,
-        transaction_type: 'RENTAL_PAYMENT',
-        payment_method: 'CASH',
-        amount: ag.remaining_amount,
-        status: 'SUCCESS',
-        created_at: nowIso,
-      });
-      ag.remaining_amount = 0;
-    }
-
-    ag.payment_status = 'FULLY_PAID';
     ag.status = 'COMPLETED';
     saveDemoDb(db);
 
@@ -235,13 +247,60 @@ export async function checkinRentalAgreement(dto: CheckinAgreementPayload): Prom
       agreement_id: ag.agreement_id,
       status: ag.status,
       totalPenalty,
-      surchargePaidNow,
       vehicleStatus: hasNewDamage ? 'MAINTENANCE' : 'CLEANING',
     };
   }
 
-  return adminApiClient('/operations/checkin', {
+  // Backend ghi phụ thu (trễ hạn / hư hại) thành công nợ UNPAID. Trang check-in cho nhân viên
+  // xác nhận thu từng khoản sau khi nhận xe thành công, không tự gạch nợ.
+  return adminApiClient<Record<string, unknown>>('/operations/checkin', {
     method: 'POST',
-    body: JSON.stringify(dto),
+    body: JSON.stringify({
+      agreement_id: dto.agreement_id,
+      items: dto.items,
+    }),
   });
+}
+
+/**
+ * [FE-ADMIN-03] Biên bản giao nhận (ảnh 4 góc, ODO, phụ kiện lúc giao / nhận) của hợp đồng.
+ */
+export async function fetchAgreementInspection(agreementId: string): Promise<AgreementInspection> {
+  if (IS_DEMO_MODE) {
+    const db = loadDemoDb();
+    const ag = db.agreements.find((a) => a.agreement_id === agreementId);
+    if (!ag) throw new Error('Không tìm thấy hợp đồng');
+    return {
+      agreement_id: ag.agreement_id,
+      customer_id: ag.customer_id,
+      status: ag.status,
+      pickup_branch_id: ag.pickup_branch_id,
+      return_branch_id: ag.return_branch_id,
+      expected_pickup_at: ag.expected_pickup_at,
+      expected_return_at: ag.expected_return_at,
+      items: (ag.items || []).map((i) => ({
+        item_id: i.item_id,
+        status: i.status,
+        vehicle: i.vehicle || null,
+        accessories: i.accessories || [],
+        checkout: {
+          odometer: i.checkout_odometer,
+          condition: i.checkout_condition,
+          photos: i.checkout_photos || [],
+          at: i.actual_pickup_at,
+        },
+        checkin: {
+          odometer: i.checkin_odometer,
+          condition: i.checkin_condition,
+          photos: i.checkin_photos || [],
+          at: i.actual_return_at,
+          penalty_amount: Number(i.penalty_amount || 0),
+        },
+      })),
+    };
+  }
+
+  return adminApiClient<AgreementInspection>(
+    `/operations/inspections/${encodeURIComponent(agreementId)}`,
+  );
 }

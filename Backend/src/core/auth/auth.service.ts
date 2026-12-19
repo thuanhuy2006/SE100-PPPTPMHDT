@@ -8,6 +8,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { createClient } from '@supabase/supabase-js';
 import { SupabaseService } from '../supabase/supabase.service';
+import { pgrstQuote } from '../supabase/postgrest-filter';
 import { LoginDto } from './dto/login.dto';
 import { RegisterCustomerDto } from './dto/register.dto';
 
@@ -94,7 +95,9 @@ export class AuthService {
     });
 
     if (authError || !authData.user || !authData.session) {
-      throw new UnauthorizedException(authError?.message || 'Tài khoản hoặc mật khẩu không chính xác');
+      // Không trả nguyên văn lỗi Supabase (vd. "Email not confirmed") để không lộ tài khoản nào tồn tại
+      if (authError?.message) console.warn('[AuthService.login] Supabase auth error:', authError.message);
+      throw new UnauthorizedException('Tài khoản hoặc mật khẩu không chính xác');
     }
 
     const authUser = authData.user;
@@ -147,14 +150,17 @@ export class AuthService {
     const cleanEmail = dto.email.trim().toLowerCase();
     const cleanPhone = dto.phone.trim();
 
-    // 1. Kiểm tra trùng lặp trên bảng customers
-    const { data: existingCust } = await client
+    // 1. Kiểm tra trùng lặp trên bảng customers (giá trị được quote, không ghép thẳng vào filter)
+    const { data: existingCust, error: existingErr } = await client
       .from('customers')
       .select('customer_id')
-      .or(`phone.eq.${cleanPhone},email.eq.${cleanEmail}`)
-      .maybeSingle();
+      .or(`phone.eq.${pgrstQuote(cleanPhone)},email.eq.${pgrstQuote(cleanEmail)}`)
+      .limit(1);
 
-    if (existingCust) {
+    if (existingErr) {
+      throw new BadRequestException(`Không kiểm tra được tài khoản trùng: ${existingErr.message}`);
+    }
+    if (existingCust && existingCust.length > 0) {
       throw new ConflictException('Số điện thoại hoặc Email này đã được đăng ký trong hệ thống');
     }
 
