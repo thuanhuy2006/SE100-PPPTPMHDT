@@ -34,7 +34,7 @@ export class BranchesService {
   async findOne(branchId: string): Promise<any> {
     const client = this.supabaseService.getClient();
     if (!client) {
-      throw new NotFoundException(`Branch with ID ${branchId} not found`);
+      throw new NotFoundException(`Không tìm thấy chi nhánh có ID ${branchId}`);
     }
 
     const { data, error } = await client
@@ -44,7 +44,7 @@ export class BranchesService {
       .single();
 
     if (error || !data) {
-      throw new NotFoundException(`Branch with ID ${branchId} not found in Supabase`);
+      throw new NotFoundException(`Không tìm thấy chi nhánh có ID ${branchId} trên Supabase`);
     }
 
     return data;

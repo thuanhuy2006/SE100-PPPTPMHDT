@@ -54,7 +54,7 @@ export class MaintenanceRecordsService {
 
     const { data, error } = await req.order('started_at', { ascending: false });
     if (error) {
-      throw new BadRequestException(`Failed to fetch maintenance records: ${error.message}`);
+      throw new BadRequestException(`Không thể lấy danh sách bảo dưỡng: ${error.message}`);
     }
 
     return (data || []) as MaintenanceRecord[];
@@ -69,7 +69,7 @@ export class MaintenanceRecordsService {
       .single();
 
     if (error || !data) {
-      throw new NotFoundException(`Maintenance record '${recordId}' not found`);
+      throw new NotFoundException(`Không tìm thấy phiếu bảo dưỡng '${recordId}'`);
     }
 
     assertBranchAccess(user, [data.branch_id]);
@@ -89,7 +89,7 @@ export class MaintenanceRecordsService {
       .single();
 
     if (vehicleErr || !vehicle) {
-      throw new NotFoundException(`Vehicle '${dto.vehicle_id}' not found`);
+      throw new NotFoundException(`Không tìm thấy xe '${dto.vehicle_id}'`);
     }
 
     const targetBranchId = dto.branch_id || vehicle.current_branch_id;
@@ -98,7 +98,7 @@ export class MaintenanceRecordsService {
 
     if (BLOCKED_VEHICLE_STATUSES.includes(vehicle.status)) {
       throw new ConflictException(
-        `Cannot send vehicle in status '${vehicle.status}' to external garage maintenance`,
+        `Không thể đưa xe ở trạng thái '${vehicle.status}' đi bảo dưỡng tại garage ngoài`,
       );
     }
 
@@ -110,7 +110,7 @@ export class MaintenanceRecordsService {
 
     if (activeRecords && activeRecords.length > 0) {
       throw new ConflictException(
-        `Vehicle '${dto.vehicle_id}' already has an IN_PROGRESS maintenance record`,
+        `Xe '${dto.vehicle_id}' đã có phiếu bảo dưỡng đang ở trạng thái IN_PROGRESS`,
       );
     }
 
@@ -137,7 +137,7 @@ export class MaintenanceRecordsService {
       .single();
 
     if (insertErr || !created) {
-      throw new BadRequestException(insertErr?.message || 'Failed to create maintenance record');
+      throw new BadRequestException(insertErr?.message || 'Không thể tạo phiếu bảo dưỡng');
     }
 
     // Lock vehicle into MAINTENANCE so real-time booking availability excludes it
@@ -153,7 +153,7 @@ export class MaintenanceRecordsService {
 
     if (lockErr) {
       await client.from('maintenance_records').delete().eq('record_id', created.record_id);
-      throw new BadRequestException(`Failed to lock vehicle for maintenance: ${lockErr.message}`);
+      throw new BadRequestException(`Không thể khóa xe để bảo dưỡng: ${lockErr.message}`);
     }
 
     return created as MaintenanceRecord;
@@ -167,7 +167,7 @@ export class MaintenanceRecordsService {
     const existing = await this.findOne(recordId, user);
     if (existing.status !== 'IN_PROGRESS') {
       throw new BadRequestException(
-        `Cannot update maintenance record in status '${existing.status}'`,
+        `Không thể cập nhật phiếu bảo dưỡng ở trạng thái '${existing.status}'`,
       );
     }
 
@@ -193,7 +193,7 @@ export class MaintenanceRecordsService {
       .single();
 
     if (error || !data) {
-      throw new BadRequestException(error?.message || 'Failed to update maintenance record');
+      throw new BadRequestException(error?.message || 'Không thể cập nhật phiếu bảo dưỡng');
     }
 
     return data as MaintenanceRecord;
@@ -207,7 +207,7 @@ export class MaintenanceRecordsService {
     const existing = await this.findOne(recordId, user);
     if (existing.status !== 'IN_PROGRESS') {
       throw new BadRequestException(
-        `Cannot complete maintenance record in status '${existing.status}'`,
+        `Không thể hoàn tất phiếu bảo dưỡng ở trạng thái '${existing.status}'`,
       );
     }
 
@@ -219,13 +219,13 @@ export class MaintenanceRecordsService {
       .single();
 
     if (vehicleErr || !vehicle) {
-      throw new NotFoundException(`Vehicle '${existing.vehicle_id}' not found`);
+      throw new NotFoundException(`Không tìm thấy xe '${existing.vehicle_id}'`);
     }
 
     const currentOdo = Number(vehicle.odometer ?? 0);
     if (dto.odo_at_maintenance !== undefined && dto.odo_at_maintenance < currentOdo) {
       throw new BadRequestException(
-        `Maintenance ODO (${dto.odo_at_maintenance}) cannot be less than current vehicle ODO (${currentOdo})`,
+        `ODO bảo dưỡng (${dto.odo_at_maintenance}) không được nhỏ hơn ODO hiện tại của xe (${currentOdo})`,
       );
     }
 
@@ -251,7 +251,7 @@ export class MaintenanceRecordsService {
       .single();
 
     if (updateErr || !updated) {
-      throw new BadRequestException(updateErr?.message || 'Failed to complete maintenance record');
+      throw new BadRequestException(updateErr?.message || 'Không thể hoàn tất phiếu bảo dưỡng');
     }
 
     const { error: vehUpdateErr } = await client
@@ -277,7 +277,7 @@ export class MaintenanceRecordsService {
         .eq('record_id', recordId);
 
       throw new BadRequestException(
-        `Failed to restore vehicle status; maintenance completion rolled back: ${vehUpdateErr.message}`,
+        `Không thể khôi phục trạng thái xe, đã hoàn tác việc hoàn tất bảo dưỡng: ${vehUpdateErr.message}`,
       );
     }
 
@@ -288,7 +288,7 @@ export class MaintenanceRecordsService {
     const existing = await this.findOne(recordId, user);
     if (existing.status !== 'IN_PROGRESS') {
       throw new BadRequestException(
-        `Cannot cancel maintenance record in status '${existing.status}'`,
+        `Không thể hủy phiếu bảo dưỡng ở trạng thái '${existing.status}'`,
       );
     }
 
@@ -302,7 +302,7 @@ export class MaintenanceRecordsService {
       .single();
 
     if (cancelErr || !cancelled) {
-      throw new BadRequestException(cancelErr?.message || 'Failed to cancel maintenance record');
+      throw new BadRequestException(cancelErr?.message || 'Không thể hủy phiếu bảo dưỡng');
     }
 
     const { error: vehRestoreErr } = await client

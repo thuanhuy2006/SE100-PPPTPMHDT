@@ -2,95 +2,159 @@
 
 import { useState, useEffect, useMemo, Suspense } from 'react';
 import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
-import { ArrowRight, CheckCircle2, MapPin, SlidersHorizontal } from 'lucide-react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { ArrowRight, CheckCircle2, MapPin, Search, SlidersHorizontal } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import DateTimeField from '@/components/DateTimeField';
-import { fetchBranches, fetchVehicleModels, Branch, VehicleModel } from '@/services/api';
-import { MOCK_BRANCHES, MOCK_VEHICLE_MODELS } from '../../../../mock-data';
+import ModelImage from '@/components/ModelImage';
+import AvailabilityResult, { SoldOutDialog } from '@/components/AvailabilityResult';
+import { checkAvailability, fetchBranches, fetchVehicleModels, Branch, VehicleModel } from '@/services/api';
+import type { AvailabilityCheckResponse } from '@shared/types';
+import { useLanguage } from '@/i18n/LanguageContext';
 
-const FALLBACK_MODELS: VehicleModel[] = MOCK_VEHICLE_MODELS;
-
-const TYPE_TABS = [
-  { key: 'ALL', label: 'Tất cả' },
-  { key: 'SCOOTER', label: 'Xe tay ga' },
-  { key: 'SEMI_AUTOMATIC', label: 'Xe số' },
-  { key: 'MANUAL_CLUTCH', label: 'Xe côn tay' },
-  { key: 'ELECTRIC', label: 'Xe máy điện' },
-];
-
-const TYPE_LABELS: Record<string, string> = {
-  SCOOTER: 'Xe tay ga',
-  SEMI_AUTOMATIC: 'Xe số',
-  MANUAL_CLUTCH: 'Xe côn tay',
-  ELECTRIC: 'Xe điện',
-};
+const TYPE_KEYS = ['ALL', 'SCOOTER', 'SEMI_AUTOMATIC', 'MANUAL_CLUTCH', 'ELECTRIC'];
 
 type SortOrder = 'DEFAULT' | 'PRICE_ASC' | 'PRICE_DESC';
 
-function VehiclesContent() {
-  const searchParams = useSearchParams();
+const pad = (n: number) => String(n).padStart(2, '0');
+/** "YYYY-MM-DDTHH:mm" theo giờ địa phương (định dạng của DateTimeField). */
+const toLocalInput = (d: Date) =>
+  `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const plusOneDay = (value: string) => {
+  const d = new Date(value);
+  return isNaN(d.getTime()) ? '' : toLocalInput(new Date(d.getTime() + 24 * 60 * 60 * 1000));
+};
 
-  const [branches, setBranches] = useState<Branch[]>(MOCK_BRANCHES);
+function VehiclesContent() {
+  const { t } = useLanguage();
+  const v = t.public.vehicles;
+  const searchParams = useSearchParams();
+  const router = useRouter();
+
+  const [branches, setBranches] = useState<Branch[]>([]);
+  // '' = "Tất cả" trạm
   const [pickupBranch, setPickupBranch] = useState<string>(searchParams.get('pickupBranch') || '');
   const [returnBranch, setReturnBranch] = useState<string>(
     searchParams.get('returnBranch') || searchParams.get('pickupBranch') || '',
   );
-  const [pickupAt, setPickupAt] = useState<string>(searchParams.get('pickupAt') || '');
-  const [returnAt, setReturnAt] = useState<string>(searchParams.get('returnAt') || '');
+  const initialPickup = searchParams.get('pickupAt') || toLocalInput(new Date());
+  const [pickupAt, setPickupAt] = useState<string>(initialPickup);
+  const [returnAt, setReturnAt] = useState<string>(searchParams.get('returnAt') || plusOneDay(initialPickup));
 
-  const [models, setModels] = useState<VehicleModel[]>(FALLBACK_MODELS);
+  const [models, setModels] = useState<VehicleModel[]>([]);
+  const [error, setError] = useState<string>('');
+  const [availability, setAvailability] = useState<Record<string, AvailabilityCheckResponse>>({});
+  const [searching, setSearching] = useState<boolean>(false);
+  const [soldOut, setSoldOut] = useState<{ modelId: string; result: AvailabilityCheckResponse } | null>(null);
   const [selectedType, setSelectedType] = useState<string>('ALL');
   const [sortOrder, setSortOrder] = useState<SortOrder>('DEFAULT');
   const [loading, setLoading] = useState<boolean>(true);
 
-  const minPickupDate = new Date(Date.now() + 60 * 60 * 1000);
-  const minPickup = new Date(minPickupDate.getTime() - minPickupDate.getTimezoneOffset() * 60000)
-    .toISOString()
-    .slice(0, 16);
+  const minPickup = toLocalInput(new Date());
 
   useEffect(() => {
     fetchBranches()
-      .then((data) => {
-        if (data && data.length > 0) setBranches(data);
-      })
-      .catch(() => setBranches(MOCK_BRANCHES));
-  }, []);
-
-  useEffect(() => {
-    setLoading(true);
-    fetchVehicleModels(selectedType === 'ALL' ? undefined : selectedType)
-      .then((data) => {
-        if (data && data.length > 0) {
-          setModels(data);
-        } else {
-          const filtered =
-            selectedType === 'ALL'
-              ? FALLBACK_MODELS
-              : FALLBACK_MODELS.filter((m) => m.vehicle_type === selectedType);
-          setModels(filtered);
-        }
-      })
-      .catch(() => {
-        const filtered =
-          selectedType === 'ALL'
-            ? FALLBACK_MODELS
-            : FALLBACK_MODELS.filter((m) => m.vehicle_type === selectedType);
-        setModels(filtered);
+      .then(setBranches)
+      .catch((e: Error) => setError(e.message));
+    // Tải toàn bộ dòng xe một lần; lọc theo loại ở client.
+    fetchVehicleModels()
+      .then(setModels)
+      .catch((e: Error) => {
+        setModels([]);
+        setError(e.message);
       })
       .finally(() => setLoading(false));
-  }, [selectedType]);
+  }, []);
 
-  const sortedModels = useMemo(() => {
-    const list = [...models];
-    if (sortOrder === 'PRICE_ASC') {
-      list.sort((a, b) => Number(a.daily_rent_price) - Number(b.daily_rent_price));
-    } else if (sortOrder === 'PRICE_DESC') {
-      list.sort((a, b) => Number(b.daily_rent_price) - Number(a.daily_rent_price));
+  // [FE-CLIENT-01] Chỉ tra suất trống khi người dùng bấm "Tra cứu" (không tự gửi request khi đổi bộ lọc).
+  const runSearch = async (branchId: string = pickupBranch) => {
+    setError('');
+    if (!pickupAt || !returnAt || new Date(returnAt) <= new Date(pickupAt)) {
+      setError(v.errInvalidTime);
+      return;
     }
-    return list;
-  }, [models, sortOrder]);
+    const branchIds = branchId ? [branchId] : branches.map((b) => b.branch_id);
+    if (branchIds.length === 0 || models.length === 0) return;
+    setSearching(true);
+    const pickupISO = new Date(pickupAt).toISOString();
+    const returnISO = new Date(returnAt).toISOString();
+    try {
+      const entries = await Promise.all(
+        models.map(async (m) => {
+          const results = (
+            await Promise.all(
+              branchIds.map((b) => checkAvailability(b, m.model_id, pickupISO, returnISO).catch(() => null)),
+            )
+          ).filter((r): r is AvailabilityCheckResponse => !!r);
+          if (results.length === 0) return null;
+          if (results.length === 1) return [m.model_id, results[0]] as const;
+          // "Tất cả" trạm: còn xe nếu có ít nhất một trạm còn; cộng dồn số suất.
+          const merged: AvailabilityCheckResponse = {
+            available: results.some((r) => r.available),
+            remainingSlots: results.reduce((sum, r) => sum + r.remainingSlots, 0),
+          };
+          return [m.model_id, merged] as const;
+        }),
+      );
+      setAvailability(
+        Object.fromEntries(entries.filter((e): e is NonNullable<typeof e> => !!e)),
+      );
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  // Đổi tiêu chí -> kết quả cũ không còn đúng, xóa đi (người dùng bấm Tra cứu lại).
+  const changePickupBranch = (id: string) => {
+    setPickupBranch(id);
+    setAvailability({});
+  };
+  const changePickupAt = (value: string) => {
+    setPickupAt(value);
+    setReturnAt(plusOneDay(value));
+    setAvailability({});
+  };
+  const changeReturnAt = (value: string) => {
+    setReturnAt(value);
+    setAvailability({});
+  };
+
+  const bookingHref = (modelId: string, branchId = pickupBranch) => {
+    const ret = !returnBranch || returnBranch === pickupBranch ? branchId : returnBranch;
+    const qs = new URLSearchParams({
+      modelId,
+      ...(branchId ? { pickupBranch: branchId } : {}),
+      ...(ret ? { returnBranch: ret } : {}),
+      ...(pickupAt ? { pickupAt } : {}),
+      ...(returnAt ? { returnAt } : {}),
+    });
+    return `/booking?${qs.toString()}`;
+  };
+
+  const pickModel = (modelId: string) => {
+    const qs = new URLSearchParams({
+      pickupBranch,
+      ...(returnBranch ? { returnBranch } : {}),
+      pickupAt,
+      returnAt,
+    });
+    router.push(`/vehicles/${modelId}?${qs.toString()}`);
+  };
+
+  // Còn xe trước, hết xe cuối; trong mỗi nhóm theo giá (nếu chọn) rồi theo tên A-Z.
+  const sortedModels = useMemo(() => {
+    const isSoldOut = (m: VehicleModel) => (availability[m.model_id]?.available === false ? 1 : 0);
+    const price = (m: VehicleModel) => Number(m.daily_rent_price);
+    return models
+      .filter((m) => selectedType === 'ALL' || m.vehicle_type === selectedType)
+      .sort(
+        (a, b) =>
+          isSoldOut(a) - isSoldOut(b) ||
+          (sortOrder === 'PRICE_ASC' ? price(a) - price(b) : sortOrder === 'PRICE_DESC' ? price(b) - price(a) : 0) ||
+          a.model_name.localeCompare(b.model_name, 'vi'),
+      );
+  }, [models, availability, selectedType, sortOrder]);
 
   const rentalDays = useMemo(() => {
     if (!pickupAt || !returnAt) return 0;
@@ -108,28 +172,28 @@ function VehiclesContent() {
         <div className="max-w-6xl mx-auto px-4 py-10 space-y-6">
           <div className="max-w-2xl space-y-2">
             <span className="inline-block text-xs font-bold uppercase tracking-wider text-[#ffc709]">
-              Bảng giá minh bạch
+              {v.kicker}
             </span>
             <h1 className="text-3xl md:text-4xl font-bold tracking-tight">
-              Danh mục xe máy đời mới
+              {v.title}
             </h1>
             <p className="text-white/75 text-sm">
-              100% xe bảo dưỡng định kỳ, tặng kèm 2 mũ bảo hiểm đạt chuẩn CR, áo mưa và giá đỡ điện thoại.
+              {v.desc}
             </p>
           </div>
 
           {/* Inline Itinerary Selector */}
-          <div className="bg-white text-zinc-900 p-4 rounded-2xl shadow-lg grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="bg-white text-zinc-900 p-4 rounded-2xl shadow-lg grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             <div className="border border-zinc-200 rounded-xl px-3 py-2 bg-zinc-50">
               <label className="flex items-center gap-1 text-[11px] font-bold uppercase text-zinc-500 mb-1">
-                <MapPin className="w-3 h-3 text-amber-600" /> Trạm nhận
+                <MapPin className="w-3 h-3 text-amber-600" /> {v.pickupStation}
               </label>
               <select
                 value={pickupBranch}
-                onChange={(e) => setPickupBranch(e.target.value)}
+                onChange={(e) => changePickupBranch(e.target.value)}
                 className="w-full text-xs font-bold bg-transparent focus:outline-none text-zinc-900"
               >
-                <option value="">-- Chọn trạm nhận --</option>
+                <option value="">{v.all}</option>
                 {branches.map((b) => (
                   <option key={b.branch_id} value={b.branch_id}>
                     {b.branch_name}
@@ -140,14 +204,14 @@ function VehiclesContent() {
 
             <div className="border border-zinc-200 rounded-xl px-3 py-2 bg-zinc-50">
               <label className="flex items-center gap-1 text-[11px] font-bold uppercase text-zinc-500 mb-1">
-                <MapPin className="w-3 h-3 text-amber-600" /> Trạm trả
+                <MapPin className="w-3 h-3 text-amber-600" /> {v.returnStation}
               </label>
               <select
                 value={returnBranch}
                 onChange={(e) => setReturnBranch(e.target.value)}
                 className="w-full text-xs font-bold bg-transparent focus:outline-none text-zinc-900"
               >
-                <option value="">-- Chọn trạm trả --</option>
+                <option value="">{v.all}</option>
                 {branches.map((b) => (
                   <option key={b.branch_id} value={b.branch_id}>
                     {b.branch_name}
@@ -158,29 +222,39 @@ function VehiclesContent() {
 
             <div className="border border-zinc-200 rounded-xl px-3 py-2 bg-zinc-50">
               <label className="block text-[11px] font-bold uppercase text-zinc-500 mb-1">
-                Thời gian nhận
+                {v.pickupTime}
               </label>
               <DateTimeField
-                label="Thời gian nhận"
+                label={v.pickupTime}
                 value={pickupAt}
                 min={minPickup}
-                onChange={setPickupAt}
+                onChange={changePickupAt}
                 controlClassName="text-xs font-bold bg-transparent focus:outline-none text-zinc-900"
               />
             </div>
 
             <div className="border border-zinc-200 rounded-xl px-3 py-2 bg-zinc-50">
               <label className="block text-[11px] font-bold uppercase text-zinc-500 mb-1">
-                Thời gian trả {rentalDays > 0 ? `(${rentalDays} ngày)` : ''}
+                {v.returnTime} {rentalDays > 0 ? v.daysSuffix(rentalDays) : ''}
               </label>
               <DateTimeField
-                label="Thời gian trả"
+                label={v.returnTime}
                 value={returnAt}
                 min={pickupAt || minPickup}
-                onChange={setReturnAt}
+                onChange={changeReturnAt}
                 controlClassName="text-xs font-bold bg-transparent focus:outline-none text-zinc-900"
               />
             </div>
+
+            <button
+              type="button"
+              onClick={() => runSearch()}
+              disabled={searching || loading}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#ffc709] hover:bg-[#f2ac00] disabled:bg-zinc-200 disabled:text-zinc-500 text-[#141419] text-sm font-bold px-4 py-3 transition"
+            >
+              <Search className="w-4 h-4" aria-hidden="true" />
+              {searching ? v.searching : v.searchBtn}
+            </button>
           </div>
         </div>
       </section>
@@ -189,18 +263,18 @@ function VehiclesContent() {
         {/* Filter & Sort Bar */}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-zinc-200">
           <div className="flex gap-2 overflow-x-auto pb-1">
-            {TYPE_TABS.map((tab) => (
+            {TYPE_KEYS.map((key) => (
               <button
-                key={tab.key}
+                key={key}
                 type="button"
-                onClick={() => setSelectedType(tab.key)}
+                onClick={() => setSelectedType(key)}
                 className={`px-4 py-2 text-sm font-bold rounded-xl transition whitespace-nowrap ${
-                  selectedType === tab.key
+                  selectedType === key
                     ? 'bg-[#141419] text-[#ffc709] shadow-sm'
                     : 'bg-white border border-[#ebebef] text-[#6a6a74] hover:border-[#ffc709] hover:text-[#141419]'
                 }`}
               >
-                {tab.label}
+                {key === 'ALL' ? v.all : t.public.typeLabels[key]}
               </button>
             ))}
           </div>
@@ -208,7 +282,7 @@ function VehiclesContent() {
           <div className="flex items-center gap-2 shrink-0">
             <SlidersHorizontal className="w-4 h-4 text-zinc-500" aria-hidden="true" />
             <label htmlFor="sort-vehicles" className="text-xs font-semibold text-zinc-500">
-              Sắp xếp:
+              {v.sortLabel}
             </label>
             <select
               id="sort-vehicles"
@@ -216,12 +290,18 @@ function VehiclesContent() {
               onChange={(e) => setSortOrder(e.target.value as SortOrder)}
               className="text-xs font-bold bg-white border border-zinc-200 rounded-xl px-3 py-2 text-zinc-800 focus:outline-none focus:border-amber-500"
             >
-              <option value="DEFAULT">Nổi bật</option>
-              <option value="PRICE_ASC">Giá thấp đến cao</option>
-              <option value="PRICE_DESC">Giá cao đến thấp</option>
+              <option value="DEFAULT">{v.sortDefault}</option>
+              <option value="PRICE_ASC">{v.sortAsc}</option>
+              <option value="PRICE_DESC">{v.sortDesc}</option>
             </select>
           </div>
         </div>
+
+        {error && (
+          <div role="alert" className="bg-rose-50 border border-rose-200 text-rose-800 text-sm font-semibold rounded-xl px-4 py-3">
+            {error}
+          </div>
+        )}
 
         {/* Vehicles Grid */}
         {loading ? (
@@ -240,13 +320,13 @@ function VehiclesContent() {
           </div>
         ) : sortedModels.length === 0 ? (
           <div className="bg-white border border-dashed border-zinc-300 rounded-3xl p-12 text-center space-y-3">
-            <p className="text-base font-bold text-zinc-800">Không tìm thấy dòng xe phù hợp.</p>
+            <p className="text-base font-bold text-zinc-800">{v.emptyTitle}</p>
             <button
               type="button"
               onClick={() => setSelectedType('ALL')}
               className="inline-flex items-center px-5 py-2.5 rounded-xl bg-zinc-950 text-amber-400 text-sm font-bold"
             >
-              Xem tất cả dòng xe
+              {v.emptyCta}
             </button>
           </div>
         ) : (
@@ -263,13 +343,6 @@ function VehiclesContent() {
               const detailHref = `/vehicles/${m.model_id}${
                 itineraryParams.toString() ? `?${itineraryParams.toString()}` : ''
               }`;
-              const bookingParams = new URLSearchParams({
-                modelId: m.model_id,
-                ...(pickupBranch ? { pickupBranch } : {}),
-                ...(returnBranch ? { returnBranch } : {}),
-                ...(pickupAt ? { pickupAt } : {}),
-                ...(returnAt ? { returnAt } : {}),
-              });
 
               return (
                 <div
@@ -285,18 +358,11 @@ function VehiclesContent() {
                       href={detailHref}
                       className="block relative aspect-[16/11] bg-gradient-to-b from-[#fafafa] to-white rounded-2xl overflow-hidden p-4 border border-[#ebebef]/80"
                     >
-                      {m.thumbnail_url ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={m.thumbnail_url}
-                          alt={m.model_name}
-                          className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300 drop-shadow-[0_12px_16px_rgba(0,0,0,0.10)]"
-                        />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center text-zinc-400 text-xs">
-                          Chưa có ảnh
-                        </div>
-                      )}
+                      <ModelImage
+                        src={m.thumbnail_url}
+                        alt={m.model_name}
+                        className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300 drop-shadow-[0_12px_16px_rgba(0,0,0,0.10)]"
+                      />
                       <span
                         className={`absolute top-3 left-3 text-[10px] font-bold px-2.5 py-1 rounded-full uppercase tracking-wider ${
                           isElectric
@@ -304,11 +370,11 @@ function VehiclesContent() {
                             : 'bg-[#141419] text-[#ffc709]'
                         }`}
                       >
-                        {TYPE_LABELS[m.vehicle_type] || m.vehicle_type}
+                        {t.public.typeLabelsShort[m.vehicle_type] || m.vehicle_type}
                         {m.displacement ? ` • ${m.displacement}cc` : ''}
                       </span>
                       <span className="absolute top-3 right-3 bg-white border border-[#ebebef] text-[#141419] text-[10px] font-bold px-2.5 py-1 rounded-full shadow-sm">
-                        Bằng {needsA ? 'A' : 'A1'}
+                        {v.licenseBadge(needsA ? 'A' : 'A1')}
                       </span>
                     </Link>
 
@@ -333,26 +399,37 @@ function VehiclesContent() {
                     <div className="p-3 bg-[#fafafa] rounded-xl space-y-1.5 border border-[#ebebef]">
                       <div className="text-xs font-medium text-[#6a6a74] flex items-center gap-1.5">
                         <CheckCircle2 className="w-3.5 h-3.5 text-[#12a05c] shrink-0" />
-                        <span>Miễn phí 2 mũ bảo hiểm + Áo mưa + Giá đỡ</span>
+                        <span>{v.freebies}</span>
                       </div>
                       <div className="text-xs font-medium text-[#6a6a74] flex items-center gap-1.5">
                         <CheckCircle2 className="w-3.5 h-3.5 text-[#12a05c] shrink-0" />
-                        <span>1 ngày thuê = 24h • Cứu hộ 24/7</span>
+                        <span>{v.dayRescue}</span>
                       </div>
                     </div>
                   </div>
 
                   <div className="pt-4 border-t border-[#ebebef] space-y-3">
+                    {availability[m.model_id] && (
+                      <AvailabilityResult
+                        result={availability[m.model_id]}
+                        onPickModel={pickModel}
+                        onPickBranch={(id) => {
+                          setPickupBranch(id);
+                          if (!returnBranch || returnBranch === pickupBranch) setReturnBranch(id);
+                          runSearch(id);
+                        }}
+                      />
+                    )}
                     <div className="flex items-baseline justify-between">
                       <div>
                         <span className="text-2xl font-bold text-[#141419]">
                           {Number(m.daily_rent_price).toLocaleString('vi-VN')}đ
                         </span>
-                        <span className="text-xs text-[#8a8a94]"> /ngày</span>
+                        <span className="text-xs text-[#8a8a94]"> {v.perDay}</span>
                       </div>
                       {rentalDays > 0 && (
                         <span className="text-xs font-bold text-[#7A5100] bg-[#ffc709]/20 px-2.5 py-1 rounded-lg">
-                          ~{(Number(m.daily_rent_price) * rentalDays).toLocaleString('vi-VN')}đ / {rentalDays} ngày
+                          {v.estimate((Number(m.daily_rent_price) * rentalDays).toLocaleString('vi-VN'), rentalDays)}
                         </span>
                       )}
                     </div>
@@ -362,19 +439,30 @@ function VehiclesContent() {
                         href={detailHref}
                         className="flex items-center justify-center py-2.5 px-3 border border-[#ced4da] hover:border-[#141419] text-[#141419] text-xs font-bold rounded-xl transition"
                       >
-                        Xem chi tiết
+                        {v.viewDetail}
                       </Link>
-                      <Link
-                        href={`/booking?${bookingParams.toString()}`}
-                        className={`flex items-center justify-center gap-1 py-2.5 px-3 text-xs font-bold rounded-xl shadow-sm transition ${
-                          isElectric
-                            ? 'bg-[#12a05c] hover:bg-[#0F884E] text-white'
-                            : 'bg-[#ffc709] hover:bg-[#f2ac00] text-[#141419]'
-                        }`}
-                      >
-                        Đặt ngay
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </Link>
+                      {availability[m.model_id]?.available === false ? (
+                        <button
+                          type="button"
+                          onClick={() => setSoldOut({ modelId: m.model_id, result: availability[m.model_id] })}
+                          className="flex items-center justify-center gap-1 py-2.5 px-3 text-xs font-bold rounded-xl bg-zinc-200 text-zinc-600 hover:bg-zinc-300 transition"
+                        >
+                          {v.bookNow}
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                      ) : (
+                        <Link
+                          href={bookingHref(m.model_id)}
+                          className={`flex items-center justify-center gap-1 py-2.5 px-3 text-xs font-bold rounded-xl shadow-sm transition ${
+                            isElectric
+                              ? 'bg-[#12a05c] hover:bg-[#0F884E] text-white'
+                              : 'bg-[#ffc709] hover:bg-[#f2ac00] text-[#141419]'
+                          }`}
+                        >
+                          {v.bookNow}
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </Link>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -384,14 +472,24 @@ function VehiclesContent() {
         )}
       </main>
 
+      {soldOut && (
+        <SoldOutDialog
+          result={soldOut.result}
+          onClose={() => setSoldOut(null)}
+          onPickModel={(id) => router.push(bookingHref(id))}
+          onPickBranch={(id) => router.push(bookingHref(soldOut.modelId, id))}
+        />
+      )}
+
       <Footer />
     </div>
   );
 }
 
 export default function VehiclesPage() {
+  const { t } = useLanguage();
   return (
-    <Suspense fallback={<div className="p-12 text-center text-zinc-400">Đang tải danh mục xe...</div>}>
+    <Suspense fallback={<div className="p-12 text-center text-zinc-400">{t.public.vehicles.loading}</div>}>
       <VehiclesContent />
     </Suspense>
   );

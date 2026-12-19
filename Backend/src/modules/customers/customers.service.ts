@@ -9,6 +9,20 @@ import { SupabaseService } from '../../core/supabase/supabase.service';
 import { pgrstQuote } from '../../core/supabase/postgrest-filter';
 import { CreateCustomerDto } from './dto/create-customer.dto';
 import { UpdateCustomerDto } from './dto/update-customer.dto';
+import { isKycComplete } from '../rental-agreements/rental-domain.engine';
+
+const KYC_DOC_FIELDS = [
+  'id_type',
+  'id_number',
+  'id_front_image_url',
+  'id_back_image_url',
+  'date_of_birth',
+  'license_number',
+  'license_class',
+  'license_issue_date',
+  'license_expiry_date',
+  'license_image_url',
+] as const;
 
 @Injectable()
 export class CustomersService {
@@ -48,7 +62,7 @@ export class CustomersService {
     this.assertCustomerAccess(customerId, callerUser);
     const client = this.supabaseService.getClient();
     if (!client) {
-      throw new NotFoundException(`Customer with ID ${customerId} not found`);
+      throw new NotFoundException(`Không tìm thấy khách hàng ${customerId}`);
     }
 
     const { data, error } = await client
@@ -58,7 +72,7 @@ export class CustomersService {
       .single();
 
     if (error || !data) {
-      throw new NotFoundException(`Customer with ID ${customerId} not found in Supabase`);
+      throw new NotFoundException(`Không tìm thấy khách hàng ${customerId}`);
     }
 
     return data;
@@ -122,6 +136,14 @@ export class CustomersService {
     // Authorization check: If caller is CUSTOMER, strip is_restricted to prevent self-unblocking
     if (callerUser && callerUser.role === 'CUSTOMER') {
       delete updatePayload.is_restricted;
+      // Khách tự khai: đủ giấy tờ -> PRE_VERIFIED, thiếu -> PENDING. Giữ ORIGINAL_VERIFIED nếu không đổi giấy tờ.
+      const existing = await this.findOne(customerId);
+      const docChanged = KYC_DOC_FIELDS.some(
+        (f) => f in dto && (dto as any)[f] !== undefined && (dto as any)[f] !== existing[f],
+      );
+      if (existing.kyc_status !== 'ORIGINAL_VERIFIED' || docChanged) {
+        updatePayload.kyc_status = isKycComplete({ ...existing, ...dto }) ? 'PRE_VERIFIED' : 'PENDING';
+      }
     }
     updatePayload.updated_at = new Date().toISOString();
 
@@ -264,11 +286,11 @@ export class CustomersService {
     displacementCc: number,
   ): { eligible: boolean; reasons: string[] } {
     if (customerAge < 18) {
-      throw new BadRequestException('Customer must be at least 18 years old');
+      throw new BadRequestException('Khách hàng phải đủ 18 tuổi');
     }
     if (licenseClass === 'A1' && displacementCc > 125) {
       throw new BadRequestException(
-        'Class A1 is only eligible for motorbikes <= 125cc; > 125cc requires Class A',
+        'GPLX hạng A1 chỉ được lái xe tối đa 125cc; xe trên 125cc cần GPLX hạng A',
       );
     }
     return { eligible: true, reasons: [] };

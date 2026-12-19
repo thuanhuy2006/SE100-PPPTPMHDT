@@ -188,7 +188,7 @@ export async function recordAgreementPayment(params: {
       ag.payment_status = ag.remaining_amount <= 0 ? 'FULLY_PAID' : 'DEPOSITED';
     }
     saveDemoDb(db);
-    return { transaction: tx } as PaymentResponse;
+    return { ...tx, paymentUrl: null };
   }
   return adminApiClient<PaymentResponse>('/payments', {
     method: 'POST',

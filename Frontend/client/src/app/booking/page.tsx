@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo, Suspense } from 'react';
+import { useState, useEffect, useMemo, useRef, Suspense } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -21,27 +21,26 @@ import Footer from '@/components/Footer';
 import DateTimeField from '@/components/DateTimeField';
 import { formatFullDateTime } from '@/lib/rental-format';
 import { useAuth } from '@/context/auth-context';
+import { useLanguage } from '@/i18n/LanguageContext';
 import { useToast } from '@/components/ToastProvider';
 import {
   fetchBranches,
   fetchVehicleModels,
   fetchCustomerProfile,
   createBooking,
-  updateCustomerKyc,
+  fetchActivePromotions,
+  validatePromotion,
   Branch,
   VehicleModel,
 } from '@/services/api';
-import type { LicenseClass } from '@shared/types';
-import { MOCK_BRANCHES, MOCK_PROMOTIONS, MOCK_VEHICLE_MODELS } from '../../../../mock-data';
+import type { ApplyPromotionDto, AvailabilityCheckResponse, CreateBookingDto, Customer, Promotion } from '@shared/types';
+import { isKycReady } from '@/lib/kyc';
+import { ApiError } from '@/services/api-client';
+import { SoldOutDialog } from '@/components/AvailabilityResult';
 
-const FALLBACK_BRANCHES: Branch[] = MOCK_BRANCHES;
-
-const TYPE_LABELS: Record<string, string> = {
-  SCOOTER: 'Xe tay ga',
-  SEMI_AUTOMATIC: 'Xe số',
-  MANUAL_CLUTCH: 'Xe côn tay',
-  ELECTRIC: 'Xe điện',
-};
+// Backend rejection messages about KYC / license class / age / debt / restriction -> CTA to /profile/kyc
+const PROFILE_ISSUE_RE =
+  /restricted|debt|nợ|tạm khóa|18 years|tuổi|licen[sc]e|bằng|GPLX|A1|CCCD|passport|document|giấy tờ|KYC|profile|hồ sơ/i;
 
 interface SelectedBikeLine {
   modelId: string;
@@ -60,8 +59,10 @@ function parseOptionalInput(val: string | null): string {
 function BookingContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { user, isAuthenticated, isLoading, updateUser } = useAuth();
+  const { user, isAuthenticated, isLoading } = useAuth();
   const toast = useToast();
+  const { t } = useLanguage();
+  const tb = t.account.booking;
 
   const paramModelId = searchParams.get('modelId') || '';
   const initialPickupBranch = searchParams.get('pickupBranch') || '';
@@ -69,8 +70,8 @@ function BookingContent() {
   const initialPickupAt = parseOptionalInput(searchParams.get('pickupAt'));
   const initialReturnAt = parseOptionalInput(searchParams.get('returnAt'));
 
-  const [branches, setBranches] = useState<Branch[]>(FALLBACK_BRANCHES);
-  const [allModels, setAllModels] = useState<VehicleModel[]>(MOCK_VEHICLE_MODELS);
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [allModels, setAllModels] = useState<VehicleModel[]>([]);
   const [selectedLines, setSelectedLines] = useState<SelectedBikeLine[]>(
     paramModelId ? [{ modelId: paramModelId, quantity: 1 }] : [],
   );
@@ -89,15 +90,11 @@ function BookingContent() {
   // Customer Info
   const [fullName, setFullName] = useState<string>('');
   const [phone, setPhone] = useState<string>('');
-  const [idNumber, setIdNumber] = useState<string>('');
-  const [driverLicense, setDriverLicense] = useState<string>('');
 
   useEffect(() => {
     if (user) {
       if (user.fullName) setFullName(user.fullName);
       if (user.phone) setPhone(user.phone);
-      if (user.idNumber) setIdNumber(user.idNumber);
-      setDriverLicense(user.licenseClass || '');
     }
   }, [user]);
 
@@ -110,33 +107,44 @@ function BookingContent() {
   const [voucherCode, setVoucherCode] = useState<string>('');
   const [discountAmount, setDiscountAmount] = useState<number>(0);
   const [voucherStatus, setVoucherStatus] = useState<string>('');
+  const [promotions, setPromotions] = useState<Promotion[]>([]);
+  const codeTouched = useRef<boolean>(false);
 
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
-  const [isRestrictedAccount, setIsRestrictedAccount] = useState<boolean>(false);
+  const [profileIssue, setProfileIssue] = useState<boolean>(false);
+  // 409 hết xe khi đặt: popup gợi ý đổi trạm / dòng xe (kèm message để biết dòng xe nào).
+  const [soldOut, setSoldOut] = useState<{ message: string; result: AvailabilityCheckResponse } | null>(null);
+  // CCCD / GPLX chỉ lấy từ hồ sơ KYC (không cho khai tại trang đặt xe).
+  const [profile, setProfile] = useState<Customer | null>(null);
+  const [profileLoaded, setProfileLoaded] = useState<boolean>(false);
 
   useEffect(() => {
     if (user?.type === 'CUSTOMER' && user.id) {
       fetchCustomerProfile(user.id)
-        .then((profile) => setIsRestrictedAccount(!!profile?.is_restricted))
-        .catch(() => setIsRestrictedAccount(false));
+        .then((p) => setProfile(p ?? null))
+        .catch(() => setProfile(null))
+        .finally(() => setProfileLoaded(true));
     } else {
-      setIsRestrictedAccount(false);
+      setProfile(null);
+      setProfileLoaded(true);
     }
   }, [user]);
+  const isRestrictedAccount = !!profile?.is_restricted;
+  const kycReady = isKycReady(profile);
+  const idNumber = profile?.id_number ?? '';
+  const driverLicense = profile?.license_class ?? '';
 
   useEffect(() => {
     fetchBranches()
-      .then((data) => {
-        if (data && data.length > 0) setBranches(data);
-      })
-      .catch(() => setBranches(FALLBACK_BRANCHES));
-
+      .then(setBranches)
+      .catch((err: Error) => setErrorMsg(err.message));
     fetchVehicleModels()
-      .then((models) => {
-        if (models && models.length > 0) setAllModels(models);
-      })
-      .catch(() => setAllModels(MOCK_VEHICLE_MODELS));
+      .then(setAllModels)
+      .catch((err: Error) => setErrorMsg(err.message));
+    fetchActivePromotions()
+      .then(setPromotions)
+      .catch(() => setPromotions([]));
   }, []);
 
   const resolvedLines = useMemo(
@@ -219,6 +227,36 @@ function BookingContent() {
 
   const totalRentalAmount = hasValidSchedule ? dailySubtotal * rentalDays : 0;
 
+  const modelIdsKey = resolvedLines.map((l) => l.modelId).join(',');
+  const promoDto = (code: string): ApplyPromotionDto => ({
+    code,
+    total_rental_amount: totalRentalAmount,
+    rental_days: rentalDays,
+    branch_id: pickupBranchId || undefined,
+    model_ids: modelIdsKey ? modelIdsKey.split(',') : undefined,
+  });
+
+  // Auto-apply: preselect the promotion with the highest discount (unless the user typed/picked a code)
+  useEffect(() => {
+    if (codeTouched.current || !hasValidSchedule || totalRentalAmount <= 0 || promotions.length === 0) return;
+    let cancelled = false;
+    Promise.all(
+      promotions.map((p) =>
+        validatePromotion(promoDto(p.code)).catch(() => null),
+      ),
+    ).then((results) => {
+      if (cancelled || codeTouched.current) return;
+      const best = results
+        .filter((r): r is NonNullable<typeof r> => !!r && r.discount_amount > 0)
+        .sort((x, y) => y.discount_amount - x.discount_amount)[0];
+      setVoucherCode(best ? best.code : '');
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [promotions, totalRentalAmount, rentalDays, hasValidSchedule, pickupBranchId, modelIdsKey]);
+
   useEffect(() => {
     const code = voucherCode.trim().toUpperCase();
     if (!code) {
@@ -228,46 +266,26 @@ function BookingContent() {
     }
     if (!hasValidSchedule || totalRentalAmount <= 0) {
       setDiscountAmount(0);
-      setVoucherStatus('Chọn dòng xe và thời gian thuê để áp dụng mã ưu đãi.');
+      setVoucherStatus(tb.voucherNeedSchedule);
       return;
     }
-
-    const promo = MOCK_PROMOTIONS.find((p) => p.code.toUpperCase() === code && p.status === 'ACTIVE');
-    if (!promo) {
-      setDiscountAmount(0);
-      setVoucherStatus('Mã ưu đãi không hợp lệ hoặc đã hết hạn.');
-      return;
-    }
-
-    if (promo.min_rental_days && rentalDays < promo.min_rental_days) {
-      setDiscountAmount(0);
-      setVoucherStatus(`Mã ${promo.code} áp dụng cho đơn thuê từ ${promo.min_rental_days} ngày trở lên.`);
-      return;
-    }
-
-    if (promo.min_rental_amount && totalRentalAmount < promo.min_rental_amount) {
-      setDiscountAmount(0);
-      setVoucherStatus(
-        `Mã ${promo.code} áp dụng cho đơn tối thiểu ${promo.min_rental_amount.toLocaleString('vi-VN')}đ.`,
-      );
-      return;
-    }
-
-    const rawDiscount =
-      promo.discount_type === 'PERCENTAGE'
-        ? Math.round((totalRentalAmount * promo.discount_value) / 100)
-        : promo.discount_value;
-    const capped = promo.max_discount_amount
-      ? Math.min(promo.max_discount_amount, rawDiscount)
-      : rawDiscount;
-
-    setDiscountAmount(capped);
-    setVoucherStatus(
-      promo.discount_type === 'PERCENTAGE'
-        ? `Đã áp dụng ${promo.code}: Giảm ${promo.discount_value}% (tối đa ${(promo.max_discount_amount || capped).toLocaleString('vi-VN')}đ)`
-        : `Đã áp dụng ${promo.code}: Giảm trực tiếp ${capped.toLocaleString('vi-VN')}đ`,
-    );
-  }, [voucherCode, totalRentalAmount, rentalDays, hasValidSchedule]);
+    let cancelled = false;
+    validatePromotion(promoDto(code))
+      .then((res) => {
+        if (cancelled) return;
+        setDiscountAmount(res.discount_amount);
+        setVoucherStatus(tb.voucherApplied(res.code, res.discount_amount.toLocaleString('vi-VN')));
+      })
+      .catch((err: Error) => {
+        if (cancelled) return;
+        setDiscountAmount(0);
+        setVoucherStatus(err.message || tb.voucherInvalid);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [voucherCode, totalRentalAmount, rentalDays, hasValidSchedule, pickupBranchId, modelIdsKey]);
 
   const netAmount = Math.max(0, totalRentalAmount - discountAmount);
   const depositAmount = Math.round(netAmount * 0.3);
@@ -276,21 +294,22 @@ function BookingContent() {
   const handleSubmitBooking = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isAuthenticated || !user) {
-      setErrorMsg('Vui lòng đăng nhập tài khoản khách hàng trước khi đặt xe.');
+      setErrorMsg(tb.errLogin);
       return;
     }
     setErrorMsg('');
+    setProfileIssue(false);
 
     if (resolvedLines.length === 0) {
-      setErrorMsg('Vui lòng chọn ít nhất 1 dòng xe để đặt.');
+      setErrorMsg(tb.errNoModel);
       return;
     }
     if (!pickupBranchId || !returnBranchId) {
-      setErrorMsg('Vui lòng chọn đầy đủ trạm nhận xe và trạm trả xe.');
+      setErrorMsg(tb.errNoBranch);
       return;
     }
     if (!pickupAt || !returnAt) {
-      setErrorMsg('Vui lòng chọn đầy đủ thời gian nhận xe và thời gian trả xe.');
+      setErrorMsg(tb.errNoTime);
       return;
     }
 
@@ -299,65 +318,44 @@ function BookingContent() {
     const now = new Date();
 
     if (pickupDate.getTime() < now.getTime()) {
-      setErrorMsg('Thời gian nhận xe không thể ở trong quá khứ.');
+      setErrorMsg(tb.errPast);
       return;
     }
     if (pickupDate.getTime() < now.getTime() + 55 * 60 * 1000) {
-      setErrorMsg('Vui lòng đặt trước tối thiểu 1 tiếng để trạm chuẩn bị và kiểm tra xe.');
+      setErrorMsg(tb.errLead);
       return;
     }
     if (returnDate.getTime() <= pickupDate.getTime()) {
-      setErrorMsg('Thời gian trả xe dự kiến phải sau thời gian nhận xe.');
+      setErrorMsg(tb.errReturnAfter);
       return;
     }
     if (!fullName.trim() || !phone.trim()) {
-      setErrorMsg('Vui lòng nhập đầy đủ họ tên và số điện thoại liên hệ.');
-      return;
-    }
-    if (!idNumber.trim()) {
-      setErrorMsg('Vui lòng nhập số CCCD / Hộ chiếu để tiếp tục đặt xe.');
+      setErrorMsg(tb.errNamePhone);
       return;
     }
     if (isRestrictedAccount) {
-      const msg =
-        'Tài khoản của bạn đang bị tạm khóa quyền đặt xe do còn công nợ chưa thanh toán. Vui lòng xem mục Đơn thuê của tôi hoặc liên hệ trạm để tất toán.';
+      const msg = tb.restrictedMsg;
       setErrorMsg(msg);
-      toast.error('Không thể đặt xe', msg);
+      setProfileIssue(true);
+      toast.error(tb.restrictedToast, msg);
       return;
     }
-    if (!driverLicense) {
-      const msg = 'Vui lòng chọn hạng giấy phép lái xe để tiếp tục đặt xe.';
+    if (!kycReady) {
+      const msg = tb.kycRequired;
       setErrorMsg(msg);
-      toast.warning('Thiếu thông tin bằng lái', msg);
+      setProfileIssue(true);
+      toast.warning(tb.kycRequiredToast, msg);
       return;
     }
     if (hasOver125cc && driverLicense === 'A1') {
-      const msg =
-        'Xe phân khối trên 125cc yêu cầu giấy phép lái xe hạng A, A2 hoặc Bằng quốc tế (IDP). Bằng A1 không đủ điều kiện thuê mẫu xe này.';
+      const msg = tb.a1Msg;
       setErrorMsg(msg);
-      toast.warning('Chưa đủ điều kiện bằng lái', msg);
+      setProfileIssue(true);
+      toast.warning(tb.a1Toast, msg);
       return;
     }
 
     setIsSubmitting(true);
-
-    // Sync missing CCCD / GPLX back to account so future bookings auto-fill
-    if (!user.idNumber || !user.licenseClass) {
-      updateUser({
-        fullName: fullName.trim(),
-        phone: phone.trim(),
-        idNumber: idNumber.trim(),
-        licenseClass: driverLicense,
-      });
-      if (user.type === 'CUSTOMER') {
-        updateCustomerKyc(user.id, {
-          full_name: fullName.trim(),
-          phone: phone.trim(),
-          id_number: idNumber.trim(),
-          license_class: driverLicense as LicenseClass,
-        }).catch(() => {});
-      }
-    }
 
     // Expand multi-model & multi-quantity lines into individual vehicle items
     const items = resolvedLines.flatMap((line) =>
@@ -371,7 +369,7 @@ function BookingContent() {
       })),
     );
 
-    const payload = {
+    const payload: CreateBookingDto = {
       customer_id: user.id,
       pickup_branch_id: pickupBranchId,
       return_branch_id: returnBranchId,
@@ -382,33 +380,23 @@ function BookingContent() {
       note: `Khách hàng: ${fullName} - SĐT: ${phone} - CCCD: ${idNumber} - GPLX: ${driverLicense} (${totalBikes} xe)`,
     };
 
-    const summaryNames = resolvedLines
-      .map((l) => (l.quantity > 1 ? `${l.model.model_name} ×${l.quantity}` : l.model.model_name))
-      .join(', ');
-
-    const paymentQueryParams = new URLSearchParams({
-      deposit: String(depositAmount),
-      total: String(totalRentalAmount),
-      discount: String(discountAmount),
-      pickupBranchId,
-      returnBranchId,
-      pickupAt,
-      returnAt,
-      modelName: summaryNames,
-    });
-
     try {
       const response = await createBooking(payload);
-      const agId =
-        response && response.agreement_id
-          ? response.agreement_id
-          : `agr-${Date.now().toString(36)}`;
-      toast.success('Đã tạo đơn giữ chỗ 15 phút', 'Vui lòng hoàn tất cọc 30% để xác nhận xe.');
-      router.push(`/booking/${agId}/payment?${paymentQueryParams.toString()}`);
-    } catch (err: any) {
-      const msg = err?.message || 'Không thể tạo đơn đặt xe. Vui lòng kiểm tra lại thông tin.';
+      toast.success(tb.holdCreatedTitle, tb.holdCreatedDesc);
+      router.push(`/booking/${response.agreement_id}/payment`);
+    } catch (err) {
+      const msg = (err instanceof Error && err.message) || tb.createFailedFallback;
+      const body = err instanceof ApiError && err.status === 409 ? (err.body as Partial<AvailabilityCheckResponse> | null) : null;
+      if (body && typeof body.remainingSlots === 'number') {
+        setSoldOut({
+          message: msg,
+          result: { available: false, remainingSlots: body.remainingSlots, alternatives: body.alternatives },
+        });
+        return;
+      }
       setErrorMsg(msg);
-      toast.error('Đặt xe không thành công', msg);
+      setProfileIssue(PROFILE_ISSUE_RE.test(msg));
+      toast.error(tb.createFailedToast, msg);
     } finally {
       setIsSubmitting(false);
     }
@@ -442,10 +430,10 @@ function BookingContent() {
 
             <div className="space-y-2">
               <h1 className="text-2xl sm:text-3xl font-bold text-[#141419]">
-                Đăng nhập để tiếp tục đặt xe
+                {tb.loginTitle}
               </h1>
               <p className="text-sm text-[#6a6a74] max-w-md mx-auto leading-relaxed">
-                Để bảo vệ quyền lợi hợp đồng và lưu giữ lịch trình thuê xe của bạn, vui lòng đăng nhập hoặc tạo tài khoản MotoRental.
+                {tb.loginDesc}
               </p>
             </div>
 
@@ -459,15 +447,15 @@ function BookingContent() {
                 />
                 <div className="min-w-0">
                   <p className="text-[11px] font-bold uppercase tracking-wider text-[#ff8800]">
-                    Xe bạn đang chọn
+                    {tb.selectedBike}
                   </p>
                   <p className="text-base font-bold text-[#141419] truncate">
                     {previewModel.model_name}
                   </p>
                   <p className="text-xs text-[#6a6a74]">
-                    {Number(previewModel.daily_rent_price).toLocaleString('vi-VN')}đ/ngày
+                    {Number(previewModel.daily_rent_price).toLocaleString('vi-VN')}{tb.perDay}
                     {hasValidSchedule
-                      ? ` · ${rentalDays} ngày (${formatFullDateTime(pickupAt)} → ${formatFullDateTime(returnAt)})`
+                      ? tb.daysRange(rentalDays, formatFullDateTime(pickupAt), formatFullDateTime(returnAt))
                       : ''}
                   </p>
                 </div>
@@ -479,14 +467,14 @@ function BookingContent() {
                 href={`/login?redirect=${encodeURIComponent(currentBookingUrl)}`}
                 className="h-12 rounded-xl bg-[#ffc709] hover:bg-[#f2ac00] text-[#141419] font-bold text-sm inline-flex items-center justify-center gap-2 transition shadow-sm"
               >
-                Đăng nhập ngay
+                {tb.loginNow}
                 <ArrowRight className="w-4 h-4" />
               </Link>
               <Link
                 href={`/register?redirect=${encodeURIComponent(currentBookingUrl)}`}
                 className="h-12 rounded-xl border border-[#ced4da] hover:border-[#141419] text-[#141419] font-bold text-sm inline-flex items-center justify-center transition"
               >
-                Tạo tài khoản mới
+                {tb.createAccount}
               </Link>
             </div>
 
@@ -494,7 +482,7 @@ function BookingContent() {
               href="/vehicles"
               className="inline-block text-xs font-semibold text-[#6a6a74] hover:text-[#141419] transition"
             >
-              &larr; Quay lại danh mục xe
+              {tb.backToCatalog}
             </Link>
           </div>
         </main>
@@ -516,9 +504,9 @@ function BookingContent() {
                 <Check className="w-4 h-4 stroke-[2.5]" />
               </span>
               <div className="min-w-0">
-                <p className="font-bold text-[#141419] truncate">Chọn dòng xe</p>
+                <p className="font-bold text-[#141419] truncate">{tb.stepSelect}</p>
                 <p className="hidden sm:block text-[11px] text-[#6a6a74]">
-                  {totalBikes > 0 ? `${totalBikes} xe đã chọn` : 'Chưa chọn xe'}
+                  {totalBikes > 0 ? tb.bikesSelected(totalBikes) : tb.noBikeSelected}
                 </p>
               </div>
             </li>
@@ -528,9 +516,9 @@ function BookingContent() {
                 2
               </span>
               <div className="min-w-0">
-                <p className="font-bold text-[#141419] truncate">Thông tin đặt xe</p>
+                <p className="font-bold text-[#141419] truncate">{tb.stepInfo}</p>
                 <p className="hidden sm:block text-[11px] text-[#ff8800] font-semibold">
-                  Đang thực hiện
+                  {tb.inProgress}
                 </p>
               </div>
             </li>
@@ -540,8 +528,8 @@ function BookingContent() {
                 3
               </span>
               <div className="min-w-0">
-                <p className="font-bold text-[#6a6a74] truncate">Đặt cọc 30%</p>
-                <p className="hidden sm:block text-[11px] text-[#8a8a94]">Giữ chỗ 15 phút</p>
+                <p className="font-bold text-[#6a6a74] truncate">{tb.stepDeposit}</p>
+                <p className="hidden sm:block text-[11px] text-[#8a8a94]">{tb.holdMinutes}</p>
               </div>
             </li>
           </ol>
@@ -549,30 +537,38 @@ function BookingContent() {
 
         <div className="space-y-1">
           <h1 className="text-2xl sm:text-3xl font-bold text-[#141419] tracking-tight">
-            Xác nhận thông tin đặt xe
+            {tb.title}
           </h1>
           <p className="text-[#6a6a74] text-sm">
-            Hỗ trợ đặt nhiều xe, nhiều dòng xe khác nhau trong cùng một đơn cho cá nhân hoặc hội nhóm đi chung.
+            {tb.subtitle}
           </p>
         </div>
 
         {isRestrictedAccount && (
           <div className="p-4 bg-rose-50 border border-rose-200 text-rose-800 rounded-2xl text-sm flex flex-wrap items-center justify-between gap-3">
             <span className="font-semibold">
-              Tài khoản của bạn đang bị tạm khóa đặt xe do còn công nợ chưa tất toán.
+              {tb.restrictedBanner}
             </span>
             <Link
-              href="/my-rentals"
+              href="/profile/kyc"
               className="text-xs font-bold underline text-rose-700 hover:text-rose-900"
             >
-              Xem công nợ tại Đơn thuê của tôi &rarr;
+              {tb.viewDebtsProfile}
             </Link>
           </div>
         )}
 
         {errorMsg && (
-          <div className="p-4 bg-rose-50 border border-rose-200 text-rose-700 rounded-2xl text-sm font-semibold">
-            {errorMsg}
+          <div className="p-4 bg-rose-50 border border-rose-200 text-rose-700 rounded-2xl text-sm font-semibold flex flex-wrap items-center justify-between gap-3">
+            <span>{errorMsg}</span>
+            {profileIssue && (
+              <Link
+                href="/profile/kyc"
+                className="text-xs font-bold underline text-rose-700 hover:text-rose-900"
+              >
+                {tb.updateProfileLink}
+              </Link>
+            )}
           </div>
         )}
 
@@ -586,16 +582,16 @@ function BookingContent() {
                   <span className="w-6 h-6 rounded-lg bg-[#141419] text-[#ffc709] text-xs font-extrabold flex items-center justify-center">
                     1
                   </span>
-                  Danh sách xe thuê ({totalBikes} xe)
+                  {tb.bikeList(totalBikes)}
                 </h2>
                 <span className="text-xs text-[#6a6a74]">
-                  Có thể chọn nhiều dòng xe &amp; số lượng cho nhóm
+                  {tb.multiHint}
                 </span>
               </div>
 
               {resolvedLines.length === 0 ? (
                 <div className="p-6 rounded-2xl border border-dashed border-[#ced4da] bg-[#fafafa] text-center text-sm text-[#6a6a74]">
-                  Chưa có mẫu xe nào được chọn. Hãy chọn dòng xe bên dưới để thêm vào đơn.
+                  {tb.emptyList}
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -617,11 +613,11 @@ function BookingContent() {
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="text-[11px] font-bold text-[#ff8800] uppercase">
-                                {model.brand} • {TYPE_LABELS[model.vehicle_type] || model.vehicle_type}
+                                {model.brand} • {tb.types[model.vehicle_type] || model.vehicle_type}
                               </span>
                               {needsA && (
                                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-[#7A5100]">
-                                  Yêu cầu bằng A
+                                  {tb.needsA}
                                 </span>
                               )}
                             </div>
@@ -629,7 +625,7 @@ function BookingContent() {
                               {model.model_name}
                             </h3>
                             <p className="text-xs font-semibold text-[#6a6a74]">
-                              {Number(model.daily_rent_price).toLocaleString('vi-VN')}đ / ngày / xe
+                              {Number(model.daily_rent_price).toLocaleString('vi-VN')}{tb.perDayPerBike}
                             </p>
                           </div>
                         </div>
@@ -638,7 +634,7 @@ function BookingContent() {
                           <div className="inline-flex items-center rounded-xl border border-[#ced4da] bg-white overflow-hidden">
                             <button
                               type="button"
-                              aria-label={`Giảm số lượng ${model.model_name}`}
+                              aria-label={tb.decQty(model.model_name)}
                               onClick={() => handleUpdateQty(model.model_id, -1)}
                               className="w-9 h-9 flex items-center justify-center hover:bg-[#fafafa] text-[#141419] transition"
                             >
@@ -649,7 +645,7 @@ function BookingContent() {
                             </span>
                             <button
                               type="button"
-                              aria-label={`Tăng số lượng ${model.model_name}`}
+                              aria-label={tb.incQty(model.model_name)}
                               onClick={() => handleUpdateQty(model.model_id, 1)}
                               className="w-9 h-9 flex items-center justify-center hover:bg-[#fafafa] text-[#141419] transition"
                             >
@@ -659,7 +655,7 @@ function BookingContent() {
 
                           <button
                             type="button"
-                            aria-label={`Xóa ${model.model_name}`}
+                            aria-label={tb.remove(model.model_name)}
                             onClick={() => handleRemoveLine(model.model_id)}
                             className="p-2 rounded-xl border border-[#ebebef] text-[#8a8a94] hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 transition"
                           >
@@ -679,10 +675,10 @@ function BookingContent() {
                   onChange={(e) => setAddModelId(e.target.value)}
                   className="flex-1 h-11 px-3.5 rounded-xl border border-[#ced4da] bg-[#fafafa] focus:bg-white text-sm font-medium text-[#141419] focus:outline-none focus:border-[#ffc709]"
                 >
-                  <option value="">-- Chọn thêm dòng xe vào đơn --</option>
+                  <option value="">{tb.addPlaceholder}</option>
                   {allModels.map((m) => (
                     <option key={m.model_id} value={m.model_id}>
-                      {m.model_name} — {Number(m.daily_rent_price).toLocaleString('vi-VN')}đ/ngày
+                      {m.model_name} — {Number(m.daily_rent_price).toLocaleString('vi-VN')}{tb.perDay}
                     </option>
                   ))}
                 </select>
@@ -693,7 +689,7 @@ function BookingContent() {
                   className="h-11 px-5 rounded-xl bg-[#141419] hover:bg-black disabled:opacity-40 text-[#ffc709] font-bold text-xs uppercase tracking-wide inline-flex items-center justify-center gap-1.5 transition shrink-0"
                 >
                   <Plus className="w-4 h-4" />
-                  Thêm xe
+                  {tb.addBike}
                 </button>
               </div>
             </div>
@@ -704,13 +700,13 @@ function BookingContent() {
                 <span className="w-6 h-6 rounded-lg bg-[#141419] text-[#ffc709] text-xs font-extrabold flex items-center justify-center">
                   2
                 </span>
-                Trạm nhận, trạm trả &amp; thời gian thuê
+                {tb.itinerary}
               </h2>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-[#6a6a74] mb-1.5">
-                    Trạm nhận xe <span className="text-rose-500">*</span>
+                    {tb.pickupBranch} <span className="text-rose-500">*</span>
                   </label>
                   <select
                     required
@@ -721,7 +717,7 @@ function BookingContent() {
                     }}
                     className="w-full p-3 rounded-xl border border-[#ced4da] text-sm font-semibold bg-[#fafafa] focus:bg-white focus:outline-none focus:border-[#ffc709] focus:ring-2 focus:ring-[#ffc709]/30"
                   >
-                    <option value="">-- Chọn trạm nhận xe --</option>
+                    <option value="">{tb.pickupBranchPlaceholder}</option>
                     {branches.map((b) => (
                       <option key={b.branch_id} value={b.branch_id}>
                         {b.branch_name}
@@ -732,7 +728,7 @@ function BookingContent() {
 
                 <div>
                   <label className="block text-xs font-bold text-[#6a6a74] mb-1.5">
-                    Trạm trả xe <span className="text-rose-500">*</span>
+                    {tb.returnBranch} <span className="text-rose-500">*</span>
                   </label>
                   <select
                     required
@@ -743,7 +739,7 @@ function BookingContent() {
                     }}
                     className="w-full p-3 rounded-xl border border-[#ced4da] text-sm font-semibold bg-[#fafafa] focus:bg-white focus:outline-none focus:border-[#ffc709] focus:ring-2 focus:ring-[#ffc709]/30"
                   >
-                    <option value="">-- Chọn trạm trả xe --</option>
+                    <option value="">{tb.returnBranchPlaceholder}</option>
                     {branches.map((b) => (
                       <option key={b.branch_id} value={b.branch_id}>
                         {b.branch_name}
@@ -754,10 +750,10 @@ function BookingContent() {
 
                 <div>
                   <label className="block text-xs font-bold text-[#6a6a74] mb-1.5">
-                    Thời gian nhận xe <span className="text-rose-500">*</span>
+                    {tb.pickupTime} <span className="text-rose-500">*</span>
                   </label>
                   <DateTimeField
-                    label="Thời gian nhận xe"
+                    label={tb.pickupTime}
                     min={minPickup}
                     value={pickupAt}
                     onChange={(v) => {
@@ -767,16 +763,16 @@ function BookingContent() {
                     controlClassName="p-3 rounded-xl border border-[#ced4da] text-sm font-semibold bg-[#fafafa] focus:bg-white focus:outline-none focus:border-[#ffc709]"
                   />
                   <span className="text-[11px] text-[#8a8a94] mt-1 block">
-                    Đặt trước tối thiểu 1 tiếng • 1 ngày thuê = 24 giờ
+                    {tb.leadHint}
                   </span>
                 </div>
 
                 <div>
                   <label className="block text-xs font-bold text-[#6a6a74] mb-1.5">
-                    Thời gian trả xe dự kiến <span className="text-rose-500">*</span>
+                    {tb.returnTime} <span className="text-rose-500">*</span>
                   </label>
                   <DateTimeField
-                    label="Thời gian trả xe dự kiến"
+                    label={tb.returnTime}
                     min={pickupAt || minPickup}
                     value={returnAt}
                     onChange={(v) => {
@@ -796,40 +792,39 @@ function BookingContent() {
                   <span className="w-6 h-6 rounded-lg bg-[#141419] text-[#ffc709] text-xs font-extrabold flex items-center justify-center">
                     3
                   </span>
-                  Thông tin người đặt xe
+                  {tb.customerInfo}
                 </h2>
-                {user.idNumber && user.licenseClass ? (
+                {kycReady ? (
                   <span className="inline-flex items-center gap-1 text-xs bg-[#12a05c]/10 text-[#0F884E] font-bold px-3 py-1 rounded-full">
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    Đã điền từ tài khoản
+                    {tb.prefilled}
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 text-xs bg-[#ffc709]/25 text-[#7A5100] font-bold px-3 py-1 rounded-full">
                     <AlertTriangle className="w-3.5 h-3.5" />
-                    Cần bổ sung thông tin giấy tờ
+                    {tb.needDocs}
                   </span>
                 )}
               </div>
 
-              {(!user.idNumber || !user.licenseClass) && (
-                <div className="p-3.5 rounded-2xl bg-[#fafafa] border border-[#ebebef] text-xs text-[#6a6a74] leading-relaxed">
-                  Tài khoản của bạn chưa cập nhật đầy đủ số CCCD/Hộ chiếu hoặc hạng GPLX. Vui lòng điền bên dưới để tiếp tục đặt xe (thông tin sẽ tự động lưu vào{' '}
-                  <Link href="/profile/kyc" className="font-bold text-[#141419] underline hover:text-[#ff8800]">
-                    Hồ sơ tài khoản
+              {profileLoaded && !kycReady && (
+                <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-sm text-rose-800 flex flex-wrap items-center justify-between gap-3">
+                  <span className="font-semibold">{tb.kycRequired}</span>
+                  <Link href="/profile/kyc" className="text-xs font-bold underline hover:text-rose-950">
+                    {tb.updateProfileLink}
                   </Link>
-                  ).
                 </div>
               )}
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-[#6a6a74] mb-1.5">
-                    Họ và tên người đại diện <span className="text-rose-500">*</span>
+                    {tb.fullName} <span className="text-rose-500">*</span>
                   </label>
                   <input
                     type="text"
                     required
-                    placeholder="Nhập họ và tên"
+                    placeholder={tb.fullNamePlaceholder}
                     value={fullName}
                     onChange={(e) => {
                       setFullName(e.target.value);
@@ -841,12 +836,12 @@ function BookingContent() {
 
                 <div>
                   <label className="block text-xs font-bold text-[#6a6a74] mb-1.5">
-                    Số điện thoại liên hệ <span className="text-rose-500">*</span>
+                    {tb.phone} <span className="text-rose-500">*</span>
                   </label>
                   <input
                     type="tel"
                     required
-                    placeholder="VD: 0912 345 678"
+                    placeholder={tb.phonePlaceholder}
                     value={phone}
                     onChange={(e) => {
                       setPhone(e.target.value);
@@ -857,41 +852,17 @@ function BookingContent() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-[#6a6a74] mb-1.5">
-                    Số CCCD / Hộ chiếu <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Nhập số CCCD 12 số hoặc Hộ chiếu"
-                    value={idNumber}
-                    onChange={(e) => {
-                      setIdNumber(e.target.value);
-                      setErrorMsg('');
-                    }}
-                    className="w-full p-3 rounded-xl border border-[#ced4da] text-sm font-medium bg-[#fafafa] focus:bg-white focus:outline-none focus:border-[#ffc709]"
-                  />
+                  <p className="block text-xs font-bold text-[#6a6a74] mb-1.5">{tb.idNumber}</p>
+                  <p className="w-full p-3 rounded-xl border border-[#ebebef] text-sm font-semibold bg-[#f4f4f6] text-[#141419]">
+                    {idNumber || '—'}
+                  </p>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-[#6a6a74] mb-1.5">
-                    Hạng giấy phép lái xe <span className="text-rose-500">*</span>
-                  </label>
-                  <select
-                    required
-                    value={driverLicense}
-                    onChange={(e) => {
-                      setDriverLicense(e.target.value);
-                      setErrorMsg('');
-                    }}
-                    className="w-full p-3 rounded-xl border border-[#ced4da] text-sm font-semibold bg-[#fafafa] focus:bg-white focus:outline-none focus:border-[#ffc709]"
-                  >
-                    <option value="">-- Chọn hạng giấy phép lái xe --</option>
-                    <option value="A1">Hạng A1 (Xe đến 125cc / Xe điện)</option>
-                    <option value="A">Hạng A (Tất cả phân khối)</option>
-                    <option value="A2">Hạng A2 (Mô tô phân khối lớn)</option>
-                    <option value="INTERNATIONAL">Bằng lái quốc tế (IDP 1968)</option>
-                  </select>
+                  <p className="block text-xs font-bold text-[#6a6a74] mb-1.5">{tb.licenseClass}</p>
+                  <p className="w-full p-3 rounded-xl border border-[#ebebef] text-sm font-semibold bg-[#f4f4f6] text-[#141419]">
+                    {driverLicense || '—'}
+                  </p>
                 </div>
               </div>
 
@@ -900,9 +871,9 @@ function BookingContent() {
                 <div className="p-4 rounded-2xl bg-[#ffc709]/15 border border-[#ffc709] flex items-start gap-3 text-xs sm:text-sm text-[#141419]">
                   <AlertTriangle className="w-5 h-5 text-[#ff8800] shrink-0 mt-0.5" />
                   <div className="space-y-1">
-                    <p className="font-bold">Lưu ý về hạng giấy phép lái xe</p>
+                    <p className="font-bold">{tb.licenseNoteTitle}</p>
                     <p className="text-xs text-[#6a6a74] leading-relaxed">
-                      Đơn thuê có dòng xe dung tích trên 125cc yêu cầu <strong>GPLX hạng A / A2</strong>. Nếu bạn đặt cho nhóm đi chung, vui lòng đảm bảo người điều khiển xe này xuất trình bằng A / A2 hợp lệ khi nhận xe tại trạm.
+                      {tb.licenseNotePre}<strong>{tb.licenseNoteStrong}</strong>{tb.licenseNotePost}
                     </p>
                   </div>
                 </div>
@@ -915,7 +886,7 @@ function BookingContent() {
                 <span className="w-6 h-6 rounded-lg bg-[#141419] text-[#ffc709] text-xs font-extrabold flex items-center justify-center">
                   4
                 </span>
-                Phụ kiện đi kèm miễn phí
+                {tb.accessories}
               </h2>
 
               <div className="space-y-3 text-sm">
@@ -928,14 +899,14 @@ function BookingContent() {
                   />
                   <div className="flex-1">
                     <span className="font-bold text-[#141419]">
-                      Mũ bảo hiểm đạt chuẩn ({Math.max(1, totalBikes) * 2} chiếc — 2 mũ/xe)
+                      {tb.helmets(Math.max(1, totalBikes) * 2)}
                     </span>
                     <p className="text-xs text-[#6a6a74]">
-                      Mũ nửa đầu có kính chắn gió, vệ sinh khử khuẩn trước khi giao
+                      {tb.helmetsDesc}
                     </p>
                   </div>
                   <span className="text-xs font-bold text-[#0F884E] bg-[#12a05c]/10 px-2.5 py-1 rounded-full">
-                    Miễn phí
+                    {tb.free}
                   </span>
                 </label>
 
@@ -948,14 +919,14 @@ function BookingContent() {
                   />
                   <div className="flex-1">
                     <span className="font-bold text-[#141419]">
-                      Áo mưa cánh dơi ({Math.max(1, totalBikes)} bộ)
+                      {tb.raincoat(Math.max(1, totalBikes))}
                     </span>
                     <p className="text-xs text-[#6a6a74]">
-                      Chất liệu dày dặn, chống thấm tốt cho thời tiết cao nguyên
+                      {tb.raincoatDesc}
                     </p>
                   </div>
                   <span className="text-xs font-bold text-[#0F884E] bg-[#12a05c]/10 px-2.5 py-1 rounded-full">
-                    Miễn phí
+                    {tb.free}
                   </span>
                 </label>
 
@@ -968,14 +939,14 @@ function BookingContent() {
                   />
                   <div className="flex-1">
                     <span className="font-bold text-[#141419]">
-                      Giá đỡ điện thoại chống rung ({Math.max(1, totalBikes)} chiếc)
+                      {tb.phoneHolder(Math.max(1, totalBikes))}
                     </span>
                     <p className="text-xs text-[#6a6a74]">
-                      Gắn chân gương chắc chắn, tiện xem bản đồ khi di chuyển
+                      {tb.phoneHolderDesc}
                     </p>
                   </div>
                   <span className="text-xs font-bold text-[#0F884E] bg-[#12a05c]/10 px-2.5 py-1 rounded-full">
-                    Miễn phí
+                    {tb.free}
                   </span>
                 </label>
               </div>
@@ -986,29 +957,29 @@ function BookingContent() {
           <aside className="lg:sticky lg:top-24 space-y-4">
             <div className="bg-white p-6 rounded-3xl border border-[#ebebef] shadow-lg shadow-black/[0.04] space-y-5">
               <h3 className="text-lg font-bold text-[#141419] border-b border-[#ebebef] pb-4">
-                Tóm tắt thanh toán
+                {tb.summary}
               </h3>
 
               {/* Itinerary Summary */}
               <div className="p-3.5 bg-[#fafafa] rounded-2xl border border-[#ebebef] space-y-2 text-xs">
                 <div className="flex justify-between gap-2">
-                  <span className="text-[#8a8a94] shrink-0">Nhận xe:</span>
+                  <span className="text-[#8a8a94] shrink-0">{tb.pickupLabel}</span>
                   <span className="font-bold text-[#141419] text-right">
-                    {branches.find((b) => b.branch_id === pickupBranchId)?.branch_name || 'Chưa chọn'}
+                    {branches.find((b) => b.branch_id === pickupBranchId)?.branch_name || tb.notChosen}
                   </span>
                 </div>
                 <div className="flex justify-between gap-2">
-                  <span className="text-[#8a8a94] shrink-0">Trả xe:</span>
+                  <span className="text-[#8a8a94] shrink-0">{tb.returnLabel}</span>
                   <span className="font-bold text-[#141419] text-right">
-                    {branches.find((b) => b.branch_id === returnBranchId)?.branch_name || 'Chưa chọn'}
+                    {branches.find((b) => b.branch_id === returnBranchId)?.branch_name || tb.notChosen}
                   </span>
                 </div>
                 <div className="flex justify-between gap-2 pt-2 border-t border-[#ebebef]">
-                  <span className="text-[#8a8a94] shrink-0">Lịch trình:</span>
+                  <span className="text-[#8a8a94] shrink-0">{tb.schedule}</span>
                   <span className="font-semibold text-[#141419] text-right">
                     {hasValidSchedule
                       ? `${formatFullDateTime(pickupAt)} → ${formatFullDateTime(returnAt)}`
-                      : 'Chưa chọn ngày giờ'}
+                      : tb.noSchedule}
                   </span>
                 </div>
               </div>
@@ -1017,9 +988,9 @@ function BookingContent() {
               {hasValidSchedule && totalBikes > 0 ? (
                 <div className="space-y-3 text-sm">
                   <div className="flex justify-between text-[#6a6a74]">
-                    <span>Thời gian thuê:</span>
+                    <span>{tb.duration}</span>
                     <span className="font-bold text-[#141419]">
-                      {rentalDays} ngày ({diffHours.toFixed(0)}h)
+                      {tb.durationValue(rentalDays, diffHours.toFixed(0))}
                     </span>
                   </div>
 
@@ -1038,21 +1009,27 @@ function BookingContent() {
                   <div className="pt-3 border-t border-[#ebebef] space-y-2">
                     <label className="flex items-center gap-1.5 text-xs font-bold text-[#6a6a74]">
                       <Tag className="w-3.5 h-3.5 text-[#ff8800]" />
-                      Mã ưu đãi
+                      {tb.promo}
                     </label>
                     <input
                       type="text"
                       value={voucherCode}
-                      onChange={(e) => setVoucherCode(e.target.value)}
-                      placeholder="Nhập mã giảm giá (nếu có)"
+                      onChange={(e) => {
+                        codeTouched.current = true;
+                        setVoucherCode(e.target.value);
+                      }}
+                      placeholder={tb.promoPlaceholder}
                       className="w-full p-2.5 rounded-xl border border-[#ced4da] text-xs font-bold uppercase bg-[#fafafa] focus:bg-white focus:outline-none focus:border-[#ffc709]"
                     />
                     <div className="flex flex-wrap gap-1.5">
-                      {MOCK_PROMOTIONS.map((promo) => (
+                      {promotions.map((promo) => (
                         <button
                           key={promo.promotion_id}
                           type="button"
-                          onClick={() => setVoucherCode(promo.code)}
+                          onClick={() => {
+                            codeTouched.current = true;
+                            setVoucherCode(promo.code);
+                          }}
                           className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border transition ${
                             voucherCode.trim().toUpperCase() === promo.code
                               ? 'bg-[#141419] text-[#ffc709] border-[#141419]'
@@ -1076,20 +1053,20 @@ function BookingContent() {
 
                   {discountAmount > 0 && (
                     <div className="flex justify-between text-[#0F884E] font-bold">
-                      <span>Giảm giá ưu đãi:</span>
+                      <span>{tb.discount}</span>
                       <span>-{discountAmount.toLocaleString('vi-VN')}đ</span>
                     </div>
                   )}
 
                   <div className="pt-3 border-t border-[#ebebef] flex justify-between font-bold text-base text-[#141419]">
-                    <span>Tổng tiền thuê:</span>
+                    <span>{tb.total}</span>
                     <span>{netAmount.toLocaleString('vi-VN')}đ</span>
                   </div>
 
                   {/* Deposit Callout */}
                   <div className="p-4 bg-[#ffc709]/15 border border-[#ffc709] rounded-2xl space-y-1.5">
                     <div className="flex justify-between text-[#141419] font-bold">
-                      <span>Cọc giữ xe (30%):</span>
+                      <span>{tb.depositLabel}</span>
                       <span className="text-[#141419] font-extrabold">
                         {depositAmount.toLocaleString('vi-VN')}đ
                       </span>
@@ -1097,38 +1074,63 @@ function BookingContent() {
                     <p className="text-[11px] text-[#6a6a74] leading-relaxed flex items-start gap-1.5">
                       <Clock className="w-3.5 h-3.5 text-[#ff8800] shrink-0 mt-0.5" />
                       <span>
-                        Hoàn tất cọc trong 15 phút để giữ xe. Thanh toán{' '}
+                        {tb.depositNotePre}
                         <strong className="text-[#141419]">
                           {remainingAmount.toLocaleString('vi-VN')}đ
-                        </strong>{' '}
-                        còn lại khi nhận xe.
+                        </strong>
+                        {tb.depositNotePost}
                       </span>
                     </p>
                   </div>
                 </div>
               ) : (
                 <div className="p-4 rounded-2xl bg-[#fafafa] border border-dashed border-[#ced4da] text-xs text-[#6a6a74] text-center leading-relaxed">
-                  Vui lòng chọn ít nhất 1 dòng xe cùng thời gian nhận &amp; trả xe để xem chi tiết tạm tính và mức cọc 30%.
+                  {tb.summaryEmpty}
                 </div>
               )}
 
               <button
                 type="submit"
-                disabled={isSubmitting || !hasValidSchedule || totalBikes === 0 || !pickupBranchId || !returnBranchId}
+                disabled={isSubmitting || !hasValidSchedule || totalBikes === 0 || !pickupBranchId || !returnBranchId || (profileLoaded && !kycReady)}
                 className="w-full py-4 bg-[#ffc709] hover:bg-[#f2ac00] disabled:bg-zinc-200 disabled:text-zinc-500 text-[#141419] font-bold text-sm uppercase tracking-wide rounded-2xl shadow-sm transition inline-flex items-center justify-center gap-2"
               >
-                <span>{isSubmitting ? 'Đang tạo đơn đặt xe...' : 'Tiến hành đặt cọc 30%'}</span>
+                <span>{isSubmitting ? tb.submitting : tb.submit}</span>
                 {!isSubmitting && <ArrowRight className="w-4 h-4" />}
               </button>
 
               <p className="text-[11px] text-[#8a8a94] flex items-center justify-center gap-1.5">
                 <ShieldCheck className="w-3.5 h-3.5 text-[#12a05c]" />
-                Hỗ trợ hủy đơn linh hoạt trước giờ nhận xe
+                {tb.flexCancel}
               </p>
             </div>
           </aside>
         </form>
       </main>
+
+      {soldOut && (
+        <SoldOutDialog
+          result={soldOut.result}
+          onClose={() => setSoldOut(null)}
+          onPickBranch={(id) => {
+            if (returnBranchId === pickupBranchId) setReturnBranchId(id);
+            setPickupBranchId(id);
+            setSoldOut(null);
+          }}
+          onPickModel={(id) => {
+            // shortcut: backend 409 không trả model_id; tìm dòng hết xe theo tên trong message, mặc định dòng đầu.
+            const target =
+              resolvedLines.find((l) => soldOut.message.includes(l.model.model_name)) ?? resolvedLines[0];
+            if (target) {
+              setSelectedLines((prev) =>
+                prev.some((l) => l.modelId === id)
+                  ? prev.filter((l) => l.modelId !== target.modelId)
+                  : prev.map((l) => (l.modelId === target.modelId ? { ...l, modelId: id } : l)),
+              );
+            }
+            setSoldOut(null);
+          }}
+        />
+      )}
 
       <Footer />
     </div>
@@ -1136,8 +1138,9 @@ function BookingContent() {
 }
 
 export default function BookingPage() {
+  const { t } = useLanguage();
   return (
-    <Suspense fallback={<div className="p-12 text-center text-[#8a8a94]">Đang tải biểu mẫu đặt xe...</div>}>
+    <Suspense fallback={<div className="p-12 text-center text-[#8a8a94]">{t.account.booking.loadingForm}</div>}>
       <BookingContent />
     </Suspense>
   );

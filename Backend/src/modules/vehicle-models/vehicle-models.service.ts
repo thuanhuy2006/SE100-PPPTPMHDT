@@ -36,7 +36,7 @@ export class VehicleModelsService {
   async findOne(modelId: string): Promise<any> {
     const client = this.supabaseService.getClient();
     if (!client) {
-      throw new NotFoundException(`Vehicle model with ID ${modelId} not found`);
+      throw new NotFoundException(`Không tìm thấy dòng xe có ID ${modelId}`);
     }
 
     const { data, error } = await client
@@ -46,7 +46,7 @@ export class VehicleModelsService {
       .single();
 
     if (error || !data) {
-      throw new NotFoundException(`Vehicle model with ID ${modelId} not found in Supabase`);
+      throw new NotFoundException(`Không tìm thấy dòng xe có ID ${modelId} trên Supabase`);
     }
 
     return data;

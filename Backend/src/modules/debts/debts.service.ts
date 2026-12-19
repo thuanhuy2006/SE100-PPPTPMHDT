@@ -33,7 +33,7 @@ export class DebtsService {
     const { data, error } = await query.order('created_at', { ascending: false });
 
     if (error) {
-      throw new BadRequestException(`Failed to retrieve debts: ${error.message}`);
+      throw new BadRequestException(`Không thể lấy danh sách công nợ: ${error.message}`);
     }
 
     return (data || []) as ReceivableDebt[];
@@ -78,7 +78,7 @@ export class DebtsService {
     const { data, error } = await query;
 
     if (error) {
-      throw new BadRequestException(`Failed to summarize debts: ${error.message}`);
+      throw new BadRequestException(`Không thể tổng hợp công nợ: ${error.message}`);
     }
 
     const rows = data || [];
@@ -101,7 +101,7 @@ export class DebtsService {
       .single();
 
     if (error || !data) {
-      throw new NotFoundException(`Debt with ID ${debtId} not found`);
+      throw new NotFoundException(`Không tìm thấy công nợ có ID ${debtId}`);
     }
 
     return data as ReceivableDebt;
@@ -138,7 +138,7 @@ export class DebtsService {
       .single();
 
     if (error) {
-      throw new BadRequestException(`Failed to create debt: ${error.message}`);
+      throw new BadRequestException(`Không thể tạo công nợ: ${error.message}`);
     }
 
     return data as ReceivableDebt;
@@ -184,7 +184,7 @@ export class DebtsService {
       .single();
 
     if (error) {
-      throw new BadRequestException(`Failed to update debt: ${error.message}`);
+      throw new BadRequestException(`Không thể cập nhật công nợ: ${error.message}`);
     }
 
     // Release customer restriction if all debts are settled
@@ -216,7 +216,7 @@ export class DebtsService {
       .single();
 
     if (error) {
-      throw new BadRequestException(`Failed to cancel debt: ${error.message}`);
+      throw new BadRequestException(`Không thể hủy công nợ: ${error.message}`);
     }
 
     await this.releaseRestrictionIfCleared(existingDebt.customer_id);

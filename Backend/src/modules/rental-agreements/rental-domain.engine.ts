@@ -183,6 +183,22 @@ export function calculateModelSlotAvailability(params: {
   };
 }
 
+/** Hồ sơ KYC online đủ giấy tờ (số + ảnh CCCD/Hộ chiếu, GPLX, ngày sinh) để tự xác minh sơ bộ. */
+export function isKycComplete(c: any): boolean {
+  if (!c) return false;
+  const needBack = (c.id_type || 'CCCD') === 'CCCD';
+  return !!(
+    c.id_number &&
+    c.id_front_image_url &&
+    (!needBack || c.id_back_image_url) &&
+    c.date_of_birth &&
+    c.license_number &&
+    c.license_class &&
+    c.license_expiry_date &&
+    c.license_image_url
+  );
+}
+
 /**
  * Validates customer legal profile, unpaid debts, age >= 18, license expiry > returnAt,
  * and 2025 Driver License Class A1/A displacement rules (Section 7.3).
@@ -197,20 +213,32 @@ export function validateCustomerLegalAndLicenseEligibility(params: {
   const { customer, unpaidDebts, models, pickupAt, returnAt } = params;
 
   if (!customer) {
-    return { eligible: false, reason: 'Customer profile not found' };
+    return { eligible: false, reason: 'Không tìm thấy hồ sơ khách hàng' };
   }
 
   if (customer.is_restricted) {
     return {
       eligible: false,
-      reason: 'Customer account is restricted due to previous violations or overdue debts',
+      reason: 'Tài khoản đang bị hạn chế do vi phạm hoặc còn công nợ quá hạn',
     };
   }
 
   if (unpaidDebts && unpaidDebts.length > 0) {
     return {
       eligible: false,
-      reason: 'Customer has unresolved receivable debts that must be settled before booking',
+      reason: 'Bạn còn công nợ chưa thanh toán, vui lòng tất toán trước khi đặt xe',
+    };
+  }
+
+  // ORIGINAL_VERIFIED: nhân viên đã đối chiếu bản gốc. PRE_VERIFIED chỉ hợp lệ khi đủ giấy tờ online.
+  const kycOk =
+    customer.kyc_status === 'ORIGINAL_VERIFIED' ||
+    (customer.kyc_status === 'PRE_VERIFIED' && isKycComplete(customer));
+  if (!kycOk) {
+    return {
+      eligible: false,
+      reason:
+        'Hồ sơ KYC chưa hoàn tất: vui lòng cập nhật CCCD/Hộ chiếu và GPLX (kèm ảnh) trước khi đặt xe',
     };
   }
 
@@ -224,7 +252,7 @@ export function validateCustomerLegalAndLicenseEligibility(params: {
       age -= 1;
     }
     if (age < 18) {
-      return { eligible: false, reason: 'Customer must be at least 18 years old to rent a vehicle' };
+      return { eligible: false, reason: 'Bạn phải đủ 18 tuổi tại ngày nhận xe' };
     }
   }
 
@@ -235,7 +263,7 @@ export function validateCustomerLegalAndLicenseEligibility(params: {
     if (licenseExpiryMs <= returnMs) {
       return {
         eligible: false,
-        reason: 'Driver license expires before the expected rental return date',
+        reason: 'GPLX hết hạn trước ngày trả xe dự kiến',
       };
     }
   }
@@ -260,14 +288,14 @@ export function validateCustomerLegalAndLicenseEligibility(params: {
         if (displacement >= 175) {
           return {
             eligible: false,
-            reason: `Driver license class A1 (issued before 2025-01-01) only permits vehicles under 175cc (requested ${model.model_name || 'model'}: ${displacement}cc)`,
+            reason: `GPLX hạng A1 (cấp trước 01/01/2025) chỉ được lái xe dưới 175cc (${model.model_name || 'xe đã chọn'}: ${displacement}cc)`,
           };
         }
       } else {
         if (displacement > 125) {
           return {
             eligible: false,
-            reason: `Driver license class A1 (issued from 2025-01-01) only permits vehicles up to 125cc (requested ${model.model_name || 'model'}: ${displacement}cc)`,
+            reason: `GPLX hạng A1 (cấp từ 01/01/2025) chỉ được lái xe tối đa 125cc (${model.model_name || 'xe đã chọn'}: ${displacement}cc)`,
           };
         }
       }
@@ -388,7 +416,7 @@ export function selectBestPromotion(params: {
       : null;
 
     if (!evaluated) {
-      throw new Error(`Promotion code '${requestedCode}' is invalid or not applicable`);
+      throw new Error(`Mã khuyến mãi '${requestedCode}' không hợp lệ hoặc không áp dụng được`);
     }
     return evaluated;
   }

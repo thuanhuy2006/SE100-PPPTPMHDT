@@ -57,7 +57,7 @@ export class OperationsService {
       .single();
 
     if (agError || !agreement) {
-      throw new NotFoundException(`Rental agreement with ID ${dto.agreement_id} not found`);
+      throw new NotFoundException(`Không tìm thấy hợp đồng thuê có ID ${dto.agreement_id}`);
     }
 
     // Branch isolation: STAFF/MANAGER can only check out agreements assigned to their pickup branch
@@ -68,7 +68,7 @@ export class OperationsService {
     );
 
     if (agreement.status !== 'CONFIRMED') {
-      throw new BadRequestException('Agreement must be in CONFIRMED status to checkout');
+      throw new BadRequestException('Hợp đồng phải ở trạng thái CONFIRMED để giao xe');
     }
 
     // Resolve actual staff_id for database foreign key relation
@@ -82,12 +82,12 @@ export class OperationsService {
       );
 
       if (!dbItem) {
-        throw new NotFoundException(`Item with ID ${item.item_id} not found in this agreement`);
+        throw new NotFoundException(`Không tìm thấy hạng mục có ID ${item.item_id} trong hợp đồng này`);
       }
 
       const vehicleId = item.vehicle_id !== undefined ? item.vehicle_id : dbItem.vehicle_id;
       if (!vehicleId) {
-        throw new BadRequestException(`No physical vehicle assigned for item ${item.item_id}`);
+        throw new BadRequestException(`Chưa gán xe thực tế cho hạng mục ${item.item_id}`);
       }
 
       // Verify current vehicle odometer and availability
@@ -99,18 +99,18 @@ export class OperationsService {
         .single();
 
       if (vError || !vehicle) {
-        throw new NotFoundException(`Vehicle with ID ${vehicleId} not found`);
+        throw new NotFoundException(`Không tìm thấy xe có ID ${vehicleId}`);
       }
 
       if (!['AVAILABLE', 'RESERVED'].includes(vehicle.status)) {
         throw new BadRequestException(
-          `Vehicle with ID ${vehicleId} is currently in '${vehicle.status}' status and cannot be checked out`,
+          `Xe có ID ${vehicleId} đang ở trạng thái '${vehicle.status}' nên không thể giao xe`,
         );
       }
 
       if (item.checkout_odometer < vehicle.odometer) {
         throw new BadRequestException(
-          `Checkout odometer (${item.checkout_odometer}) cannot be less than vehicle current odometer (${vehicle.odometer})`,
+          `Số ODO lúc giao xe (${item.checkout_odometer}) không được nhỏ hơn ODO hiện tại của xe (${vehicle.odometer})`,
         );
       }
 
@@ -132,7 +132,7 @@ export class OperationsService {
         .eq('item_id', item.item_id);
 
       if (updateItemError) {
-        throw new BadRequestException(`Failed to update item ${item.item_id}: ${updateItemError.message}`);
+        throw new BadRequestException(`Không thể cập nhật hạng mục ${item.item_id}: ${updateItemError.message}`);
       }
 
       // Update vehicles status and odometer
@@ -147,7 +147,7 @@ export class OperationsService {
         .eq('vehicle_id', vehicleId);
 
       if (updateVehicleError) {
-        throw new BadRequestException(`Failed to update vehicle ${vehicleId}: ${updateVehicleError.message}`);
+        throw new BadRequestException(`Không thể cập nhật xe ${vehicleId}: ${updateVehicleError.message}`);
       }
     }
 
@@ -164,12 +164,12 @@ export class OperationsService {
       .single();
 
     if (updateAgError) {
-      throw new BadRequestException(`Failed to update agreement status: ${updateAgError.message}`);
+      throw new BadRequestException(`Không thể cập nhật trạng thái hợp đồng: ${updateAgError.message}`);
     }
 
     return {
       success: true,
-      message: 'Vehicle checkout completed successfully',
+      message: 'Giao xe thành công',
       agreement_id: dto.agreement_id,
       agreement: updatedAgreement,
     };
@@ -200,7 +200,7 @@ export class OperationsService {
       .single();
 
     if (agError || !agreement) {
-      throw new NotFoundException(`Rental agreement with ID ${dto.agreement_id} not found`);
+      throw new NotFoundException(`Không tìm thấy hợp đồng thuê có ID ${dto.agreement_id}`);
     }
 
     // Branch isolation: STAFF/MANAGER chỉ nhận xe trả cho hợp đồng có trạm trả hoặc trạm nhận là chi nhánh mình
@@ -211,7 +211,7 @@ export class OperationsService {
     );
 
     if (!['CHECKED_OUT', 'INCIDENT_PROCESSING'].includes(agreement.status)) {
-      throw new BadRequestException('Rental agreement must be in CHECKED_OUT or INCIDENT_PROCESSING status to check in');
+      throw new BadRequestException('Hợp đồng thuê phải ở trạng thái CHECKED_OUT hoặc INCIDENT_PROCESSING để nhận xe trả');
     }
 
     const requestItems = dto.items || [];
@@ -245,7 +245,7 @@ export class OperationsService {
       const dbItem = dbItems.find((i: any) => i.item_id === item.item_id);
 
       if (!dbItem) {
-        throw new NotFoundException(`Item with ID ${item.item_id} not found in this agreement`);
+        throw new NotFoundException(`Không tìm thấy hạng mục có ID ${item.item_id} trong hợp đồng này`);
       }
 
       // Chỉ nhận lại xe đang ở ngoài: chặn nhận trả hai lần (sinh công nợ trùng)
@@ -258,7 +258,7 @@ export class OperationsService {
       const checkoutOdo = dbItem.checkout_odometer || 0;
       if (item.checkin_odometer < checkoutOdo) {
         throw new BadRequestException(
-          `Checkin odometer (${item.checkin_odometer}) cannot be less than checkout odometer (${checkoutOdo})`,
+          `Số ODO lúc nhận xe trả (${item.checkin_odometer}) không được nhỏ hơn ODO lúc giao xe (${checkoutOdo})`,
         );
       }
 
@@ -372,8 +372,8 @@ export class OperationsService {
     return {
       success: true,
       message: isCompleted
-        ? 'All vehicles checked in and agreement marked COMPLETED'
-        : 'Vehicle checked in successfully',
+        ? 'Đã nhận lại tất cả xe và hợp đồng chuyển sang COMPLETED'
+        : 'Nhận xe trả thành công',
       agreement_id: dto.agreement_id,
       status: isCompleted ? 'COMPLETED' : 'CHECKED_OUT',
       lateHours: Math.round(lateHours * 10) / 10,
@@ -423,7 +423,7 @@ export class OperationsService {
         Number(dto.garageRepairQuoteAmount) <= 0
       ) {
         throw new BadRequestException(
-          'New damage requires an approved Garage Repair Quote from repair workshop',
+          'Hư hỏng phát sinh cần có báo giá sửa chữa đã được duyệt từ xưởng sửa chữa',
         );
       }
     }
@@ -518,7 +518,7 @@ export class OperationsService {
       .single();
 
     if (error || !agreement) {
-      throw new NotFoundException(`Agreement with ID ${agreementId} not found`);
+      throw new NotFoundException(`Không tìm thấy hợp đồng có ID ${agreementId}`);
     }
 
     const ag = agreement as any;

@@ -2,8 +2,8 @@
  * ============================================================================
  * CLIENT DEMO STORE (STATEFUL IN-BROWSER MOCK DATABASE)
  * ============================================================================
- * Bat mac dinh (NEXT_PUBLIC_DEMO_MODE !== 'false') de Client chay duoc khi
- * Backend chua khoi dong. Du lieu khoi tao tu Frontend/mock-data.ts (dung
+ * Chi bat khi NEXT_PUBLIC_DEMO_MODE === 'true' (mac dinh goi Backend that) de Client
+ * chay duoc khi Backend chua khoi dong. Du lieu khoi tao tu Frontend/mock-data.ts (dung
  * chung voi Admin) va luu trong localStorage de giu trang thai giua cac trang.
  * ============================================================================
  */
@@ -24,7 +24,7 @@ import {
   MOCK_VEHICLE_MODELS,
 } from '../../../mock-data';
 
-export const IS_DEMO_MODE = process.env.NEXT_PUBLIC_DEMO_MODE !== 'false';
+export const IS_DEMO_MODE = process.env.NEXT_PUBLIC_DEMO_MODE === 'true';
 const STORAGE_KEY = 'motorental_client_demo_db_v2';
 
 export interface ClientDemoDb {

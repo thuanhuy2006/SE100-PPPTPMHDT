@@ -24,7 +24,7 @@ function createMockSupabase(initialState?: Partial<Record<string, any[]>>) {
       { vehicle_id: 'v-vis-bB', model_id: 'm-vision', current_branch_id: 'bB', license_plate: '49-B1 333.33', odometer: 800, last_maintenance_odo: 0, maintenance_interval_km: 5000, insurance_expiry_date: '2027-12-31', status: 'AVAILABLE' },
     ],
     customers: [
-      { customer_id: 'cust-1', full_name: 'Nguyễn Văn Thuận', phone: '0909123456', id_type: 'CCCD', id_number: '079200001234', date_of_birth: '2000-05-10', license_number: '79001122', license_class: 'A1', license_issue_date: '2025-02-01', license_expiry_date: '2035-01-01', is_restricted: false },
+      { customer_id: 'cust-1', full_name: 'Nguyễn Văn Thuận', phone: '0909123456', id_type: 'CCCD', id_number: '079200001234', date_of_birth: '2000-05-10', license_number: '79001122', license_class: 'A1', license_issue_date: '2025-02-01', license_expiry_date: '2035-01-01', kyc_status: 'ORIGINAL_VERIFIED', is_restricted: false },
     ],
     promotions: [
       { promotion_id: 'promo-10', code: 'FESTIVAL10', discount_type: 'PERCENTAGE', discount_value: 10, min_rental_amount: 100000, min_rental_days: 1, used_count: 0, usage_limit: 100, start_date: '2020-01-01', end_date: '2030-12-31', status: 'ACTIVE' },

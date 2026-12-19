@@ -424,6 +424,27 @@ export interface ExtendRentalDto {
   note?: string;
 }
 
+export interface ModifyBookingResponse {
+  message: string;
+  agreement_id: string;
+  total_rental_amount: number;
+  discount_amount: number;
+  deposit_amount: number;
+  additional_deposit_required: number;
+  remaining_amount: number;
+}
+
+export interface ExtendRentalResponse {
+  success: boolean;
+  message: string;
+  agreement_id: string;
+  extra_days: number;
+  additional_rental_amount: number;
+  total_rental_amount: number;
+  remaining_amount: number;
+  shortageWarning: boolean;
+}
+
 export interface SwapVehicleDto {
   item_id: string;
   new_vehicle_id: string;
@@ -523,6 +544,34 @@ export interface InspectionResponse {
   late_hours: number;
 }
 
+export interface InspectionSide {
+  odometer?: number | null;
+  condition?: string | null;
+  photos: string[];
+  staff_id?: string | null;
+  staff_name?: string | null;
+  at?: string | null;
+}
+
+/** GET /operations/inspections/:agreementId — biên bản giao/nhận theo từng xe. */
+export interface AgreementInspection {
+  agreement_id: string;
+  customer_id: string;
+  status: AgreementStatus;
+  pickup_branch_id: string;
+  return_branch_id: string;
+  expected_pickup_at: string;
+  expected_return_at: string;
+  items: {
+    item_id: string;
+    status: string;
+    vehicle: { vehicle_id: string; license_plate: string; model_id: string } | null;
+    accessories: { name: string; quantity: number }[];
+    checkout: InspectionSide;
+    checkin: InspectionSide & { penalty_amount: number };
+  }[];
+}
+
 // ----------------------------------------------------------------------------
 // PAYMENTS
 // ----------------------------------------------------------------------------
@@ -592,9 +641,14 @@ export interface VnPayCallbackDto {
   vnp_SecureHash?: string;
 }
 
-export interface PaymentResponse {
-  transaction: PaymentTransaction;
+/** Backend trả về bản ghi giao dịch (spread) kèm paymentUrl khi phương thức là VNPAY. */
+export interface PaymentResponse extends PaymentTransaction {
   paymentUrl?: string | null;
+}
+
+export interface VnPayCallbackResult {
+  success: boolean;
+  message: string;
 }
 
 // ----------------------------------------------------------------------------

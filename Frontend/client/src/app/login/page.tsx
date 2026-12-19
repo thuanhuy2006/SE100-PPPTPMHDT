@@ -9,17 +9,16 @@ import Footer from '@/components/Footer';
 import BrandLogo from '@/components/BrandLogo';
 import { useAuth } from '@/context/auth-context';
 import { useToast } from '@/components/ToastProvider';
-
-const MEMBER_PERKS = [
-  'Tự động điền thông tin KYC khi đặt xe, nhận xe tại trạm chỉ trong 5 phút',
-  'Theo dõi lịch sử đơn thuê, tiền cọc và biên bản bàn giao minh bạch',
-  'Nhận ưu đãi thành viên và mã giảm giá độc quyền cho các chuyến đi dài ngày',
-];
+import { useLanguage } from '@/i18n/LanguageContext';
 
 function LoginForm() {
+  const { t } = useLanguage();
+  const l = t.public.login;
   const router = useRouter();
   const searchParams = useSearchParams();
-  const redirectUrl = searchParams.get('redirect') || '/';
+  // `next` (from api-client 401) or `redirect`; only same-site paths are honoured.
+  const target = searchParams.get('next') || searchParams.get('redirect') || '/';
+  const redirectUrl = target.startsWith('/') && !target.startsWith('//') ? target : '/';
 
   const { login, isAuthenticated, user } = useAuth();
   const toast = useToast();
@@ -34,19 +33,19 @@ function LoginForm() {
     setError('');
 
     if (!identifier.trim() || !password) {
-      setError('Vui lòng nhập đầy đủ Email/Số điện thoại và Mật khẩu.');
+      setError(l.errRequired);
       return;
     }
 
     try {
       setIsSubmitting(true);
       await login(identifier, password);
-      toast.success('Đăng nhập thành công', 'Chào mừng bạn quay lại MotoRental.');
+      toast.success(l.successTitle, l.successDesc);
       router.push(redirectUrl);
     } catch (err: any) {
-      const msg = err?.message || 'Đăng nhập không thành công. Vui lòng kiểm tra lại thông tin.';
+      const msg = err?.message || l.errFallback;
       setError(msg);
-      toast.error('Đăng nhập thất bại', msg);
+      toast.error(l.errTitle, msg);
     } finally {
       setIsSubmitting(false);
     }
@@ -60,7 +59,7 @@ function LoginForm() {
         {isAuthenticated && user && (
           <div className="w-full mb-6 p-4 rounded-2xl bg-[#12a05c]/10 border border-[#12a05c]/30 text-[#0F884E] text-sm flex flex-wrap items-center justify-between gap-3">
             <div>
-              <p className="font-bold">Bạn đang đăng nhập với tài khoản {user.fullName}</p>
+              <p className="font-bold">{l.signedInAs(user.fullName)}</p>
               <p className="text-xs opacity-80">{user.phone || user.email}</p>
             </div>
             <button
@@ -68,7 +67,7 @@ function LoginForm() {
               onClick={() => router.push(redirectUrl)}
               className="inline-flex items-center gap-1.5 text-xs bg-[#12a05c] hover:bg-[#0F884E] text-white font-bold px-4 py-2 rounded-xl transition"
             >
-              Tiếp tục
+              {l.continue}
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -80,13 +79,13 @@ function LoginForm() {
             <div>
               <div className="mb-7 space-y-1.5">
                 <span className="inline-block text-xs font-bold uppercase tracking-wider text-[#ff8800]">
-                  Tài khoản thành viên
+                  {l.kicker}
                 </span>
                 <h1 className="text-2xl sm:text-3xl font-bold text-[#141419] tracking-tight">
-                  Đăng nhập MotoRental
+                  {l.title}
                 </h1>
                 <p className="text-sm text-[#6a6a74]">
-                  Quản lý đơn thuê xe, lịch nhận trả và hồ sơ bằng lái của bạn.
+                  {l.desc}
                 </p>
               </div>
 
@@ -99,7 +98,7 @@ function LoginForm() {
               <form onSubmit={handleSubmit} className="space-y-4">
                 <div>
                   <label className="block text-xs font-bold text-[#141419] mb-1.5">
-                    Email hoặc Số điện thoại
+                    {l.identifier}
                   </label>
                   <div className="relative">
                     <Mail
@@ -110,7 +109,7 @@ function LoginForm() {
                       type="text"
                       value={identifier}
                       onChange={(e) => setIdentifier(e.target.value)}
-                      placeholder="Nhập email hoặc số điện thoại"
+                      placeholder={l.identifierPlaceholder}
                       className="w-full text-sm pl-10 pr-4 py-3 rounded-xl border border-[#ced4da] bg-[#fafafa] focus:bg-white focus:outline-none focus:border-[#ffc709] focus:ring-2 focus:ring-[#ffc709]/30 transition"
                       required
                     />
@@ -119,7 +118,7 @@ function LoginForm() {
 
                 <div>
                   <label className="block text-xs font-bold text-[#141419] mb-1.5">
-                    Mật khẩu
+                    {l.password}
                   </label>
                   <div className="relative">
                     <Lock
@@ -130,7 +129,7 @@ function LoginForm() {
                       type="password"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Nhập mật khẩu của bạn"
+                      placeholder={l.passwordPlaceholder}
                       className="w-full text-sm pl-10 pr-4 py-3 rounded-xl border border-[#ced4da] bg-[#fafafa] focus:bg-white focus:outline-none focus:border-[#ffc709] focus:ring-2 focus:ring-[#ffc709]/30 transition"
                       required
                     />
@@ -142,19 +141,19 @@ function LoginForm() {
                   disabled={isSubmitting}
                   className="w-full py-3.5 bg-[#ffc709] hover:bg-[#f2ac00] text-[#141419] font-bold text-sm rounded-xl shadow-sm transition disabled:opacity-50 inline-flex items-center justify-center gap-2"
                 >
-                  <span>{isSubmitting ? 'Đang đăng nhập...' : 'Đăng nhập'}</span>
+                  <span>{isSubmitting ? l.submitting : l.submit}</span>
                   {!isSubmitting && <ArrowRight className="w-4 h-4" />}
                 </button>
               </form>
             </div>
 
             <div className="mt-8 pt-6 border-t border-[#ebebef] text-center text-sm text-[#6a6a74]">
-              Chưa có tài khoản?{' '}
+              {l.noAccount}{' '}
               <Link
                 href={`/register?redirect=${encodeURIComponent(redirectUrl)}`}
                 className="text-[#141419] font-bold border-b-2 border-[#ffc709] pb-0.5 hover:text-[#f2ac00] transition"
               >
-                Đăng ký ngay
+                {l.registerNow}
               </Link>
             </div>
           </div>
@@ -175,15 +174,15 @@ function LoginForm() {
               <BrandLogo variant="light" />
               <div className="space-y-2">
                 <h2 className="text-xl font-bold leading-snug">
-                  Sẵn sàng cho hành trình khám phá tiếp theo
+                  {l.panelTitle}
                 </h2>
                 <p className="text-xs text-white/75 leading-relaxed">
-                  Trải nghiệm dịch vụ thuê xe máy minh bạch, nhanh gọn và an tâm trên mọi cung đường.
+                  {l.panelDesc}
                 </p>
               </div>
 
               <ul className="space-y-3.5 pt-2">
-                {MEMBER_PERKS.map((perk) => (
+                {l.perks.map((perk) => (
                   <li key={perk} className="flex items-start gap-2.5 text-xs text-white/90 leading-relaxed">
                     <CheckCircle2 className="w-4 h-4 text-[#ffc709] shrink-0 mt-0.5" />
                     <span>{perk}</span>
@@ -193,7 +192,7 @@ function LoginForm() {
             </div>
 
             <div className="relative z-10 mt-8 pt-5 border-t border-white/15 text-xs text-white/70">
-              Cần hỗ trợ nhanh? Gọi{' '}
+              {l.needHelp}{' '}
               <a href="tel:02633821122" className="text-[#ffc709] font-bold hover:underline">
                 0263 382 1122
               </a>
@@ -208,11 +207,12 @@ function LoginForm() {
 }
 
 export default function LoginPage() {
+  const { t } = useLanguage();
   return (
     <Suspense
       fallback={
         <div className="min-h-screen bg-[#fafafa] flex items-center justify-center text-[#6a6a74]">
-          Đang tải...
+          {t.public.login.loading}
         </div>
       }
     >

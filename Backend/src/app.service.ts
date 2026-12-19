@@ -58,7 +58,7 @@ export class AppService {
         configured: true,
         connected: false,
         branchCount: null,
-        message: `Lỗi kết nối Supabase: ${err?.message || 'Unknown error'}`,
+        message: `Lỗi kết nối Supabase: ${err?.message || 'Lỗi không xác định'}`,
       };
     }
   }

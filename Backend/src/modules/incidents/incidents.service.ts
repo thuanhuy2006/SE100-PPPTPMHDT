@@ -56,7 +56,7 @@ export class IncidentsService {
 
     const { data, error } = await req.order('created_at', { ascending: false });
     if (error) {
-      throw new BadRequestException(`Failed to fetch incident reports: ${error.message}`);
+      throw new BadRequestException(`Không thể lấy danh sách báo cáo sự cố: ${error.message}`);
     }
 
     let rows = (data || []) as IncidentReport[];
@@ -78,7 +78,7 @@ export class IncidentsService {
       .single();
 
     if (error || !data) {
-      throw new NotFoundException(`Incident report '${incidentId}' not found`);
+      throw new NotFoundException(`Không tìm thấy báo cáo sự cố '${incidentId}'`);
     }
 
     assertBranchAccess(user, incidentBranchIds(data as IncidentReport), INCIDENT_BRANCH_DENIED);
@@ -95,7 +95,7 @@ export class IncidentsService {
       .single();
 
     if (agError || !agreement) {
-      throw new NotFoundException(`Rental agreement '${dto.agreement_id}' not found`);
+      throw new NotFoundException(`Không tìm thấy hợp đồng thuê '${dto.agreement_id}'`);
     }
 
     assertBranchAccess(
@@ -106,7 +106,7 @@ export class IncidentsService {
 
     if (!['CHECKED_OUT', 'INCIDENT_PROCESSING'].includes(agreement.status)) {
       throw new BadRequestException(
-        `Cannot report incident for agreement in status '${agreement.status}'. Agreement must be CHECKED_OUT or INCIDENT_PROCESSING.`,
+        `Không thể báo cáo sự cố cho hợp đồng ở trạng thái '${agreement.status}'. Hợp đồng phải ở trạng thái CHECKED_OUT hoặc INCIDENT_PROCESSING.`,
       );
     }
 
@@ -118,7 +118,7 @@ export class IncidentsService {
       const matchedItem = items.find((it) => it.item_id === resolvedItemId);
       if (!matchedItem) {
         throw new BadRequestException(
-          `Agreement item '${resolvedItemId}' does not belong to agreement '${dto.agreement_id}'`,
+          `Hạng mục '${resolvedItemId}' không thuộc hợp đồng '${dto.agreement_id}'`,
         );
       }
       resolvedVehicleId = resolvedVehicleId || matchedItem.vehicle_id || null;
@@ -152,7 +152,7 @@ export class IncidentsService {
       .single();
 
     if (insertError || !created) {
-      throw new BadRequestException(insertError?.message || 'Failed to create incident report');
+      throw new BadRequestException(insertError?.message || 'Không thể tạo báo cáo sự cố');
     }
 
     if (agreement.status === 'CHECKED_OUT') {
@@ -173,7 +173,7 @@ export class IncidentsService {
     const existing = await this.findOne(incidentId, user);
 
     if (['RESOLVED', 'CANCELLED'].includes(existing.status)) {
-      throw new BadRequestException(`Cannot update incident in status '${existing.status}'`);
+      throw new BadRequestException(`Không thể cập nhật sự cố ở trạng thái '${existing.status}'`);
     }
 
     const payload: Record<string, any> = {};
@@ -194,7 +194,7 @@ export class IncidentsService {
       .single();
 
     if (error || !data) {
-      throw new BadRequestException(error?.message || 'Failed to update incident report');
+      throw new BadRequestException(error?.message || 'Không thể cập nhật báo cáo sự cố');
     }
 
     return data as IncidentReport;
@@ -207,7 +207,7 @@ export class IncidentsService {
   ): Promise<IncidentReport> {
     const existing = await this.findOne(incidentId, user);
     if (['RESOLVED', 'CANCELLED'].includes(existing.status)) {
-      throw new BadRequestException(`Incident '${incidentId}' is already '${existing.status}'`);
+      throw new BadRequestException(`Sự cố '${incidentId}' đã ở trạng thái '${existing.status}'`);
     }
 
     const client = this.supabaseService.getClient();
@@ -218,7 +218,7 @@ export class IncidentsService {
       .single();
 
     if (!agreement) {
-      throw new NotFoundException(`Rental agreement '${existing.agreement_id}' not found`);
+      throw new NotFoundException(`Không tìm thấy hợp đồng thuê '${existing.agreement_id}'`);
     }
 
     const faultParty = dto.fault_party ?? existing.fault_party;
@@ -298,7 +298,7 @@ export class IncidentsService {
       const targetItemId = existing.item_id || matchedItem?.item_id;
       if (!dto.new_vehicle_id || !targetItemId) {
         throw new BadRequestException(
-          'new_vehicle_id and an agreement item are required for SWAP_VEHICLE resolution',
+          'Cần new_vehicle_id và hạng mục hợp đồng để xử lý SWAP_VEHICLE',
         );
       }
 
@@ -393,7 +393,7 @@ export class IncidentsService {
       compensationAmount = Number(dto.compensation_amount ?? existing.garage_quote_amount ?? 0);
       if (compensationAmount <= 0) {
         throw new BadRequestException(
-          'compensation_amount (> 0) is required when resolving VEHICLE_LOST',
+          'Cần compensation_amount (> 0) khi xử lý VEHICLE_LOST',
         );
       }
       refundAmount = 0;
@@ -441,7 +441,7 @@ export class IncidentsService {
       .single();
 
     if (updateErr || !updated) {
-      throw new BadRequestException(updateErr?.message || 'Failed to resolve incident report');
+      throw new BadRequestException(updateErr?.message || 'Không thể xử lý báo cáo sự cố');
     }
 
     return updated as IncidentReport;
@@ -453,7 +453,7 @@ export class IncidentsService {
   ): Promise<{ success: boolean; message: string }> {
     const existing = await this.findOne(incidentId, user);
     if (existing.status === 'RESOLVED') {
-      throw new BadRequestException('Cannot delete a resolved incident report');
+      throw new BadRequestException('Không thể xóa báo cáo sự cố đã được xử lý');
     }
 
     const client = this.supabaseService.getClient();
@@ -463,7 +463,7 @@ export class IncidentsService {
       .eq('incident_id', incidentId);
 
     if (error) {
-      throw new BadRequestException(`Failed to delete incident report: ${error.message}`);
+      throw new BadRequestException(`Không thể xóa báo cáo sự cố: ${error.message}`);
     }
 
     await this.revertAgreementToCheckedOutIfNoOtherOpenIncidents(
@@ -473,7 +473,7 @@ export class IncidentsService {
 
     return {
       success: true,
-      message: `Incident report '${incidentId}' deleted`,
+      message: `Đã xóa báo cáo sự cố '${incidentId}'`,
     };
   }
 

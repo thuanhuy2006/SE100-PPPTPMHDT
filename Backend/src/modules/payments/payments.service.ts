@@ -80,7 +80,7 @@ export class PaymentsService {
         .single();
 
       if (error) {
-        throw new BadRequestException(`Failed to record transaction: ${error.message}`);
+        throw new BadRequestException(`Không thể ghi nhận giao dịch: ${error.message}`);
       }
 
       // 2. Cascade state updates according to transaction type
@@ -140,7 +140,7 @@ export class PaymentsService {
         .single();
 
       if (error) {
-        throw new BadRequestException(`Failed to initiate VNPAY payment: ${error.message}`);
+        throw new BadRequestException(`Không thể khởi tạo thanh toán VNPAY: ${error.message}`);
       }
 
       // 2. Generate secure payment URL
@@ -153,7 +153,7 @@ export class PaymentsService {
       };
     }
 
-    throw new BadRequestException(`Unsupported payment method: ${dto.payment_method}`);
+    throw new BadRequestException(`Phương thức thanh toán không được hỗ trợ: ${dto.payment_method}`);
   }
 
   /**
@@ -180,7 +180,7 @@ export class PaymentsService {
     const { data, error } = await q.order('created_at', { ascending: false });
 
     if (error) {
-      throw new BadRequestException(`Failed to retrieve payments: ${error.message}`);
+      throw new BadRequestException(`Không thể lấy danh sách thanh toán: ${error.message}`);
     }
 
     return (data || []) as PaymentTransaction[];
@@ -198,7 +198,7 @@ export class PaymentsService {
       .single();
 
     if (error || !data) {
-      throw new NotFoundException(`Payment transaction ${transactionId} not found`);
+      throw new NotFoundException(`Không tìm thấy giao dịch thanh toán ${transactionId}`);
     }
 
     await this.assertTransactionBranchAccess(data as PaymentTransaction, callerUser);
@@ -237,7 +237,7 @@ export class PaymentsService {
       .eq('transaction_type', 'REVERSAL');
 
     if (countError) {
-      throw new BadRequestException(`Failed to check reversal history: ${countError.message}`);
+      throw new BadRequestException(`Không thể kiểm tra lịch sử đảo giao dịch: ${countError.message}`);
     }
     if ((count || 0) > 0) {
       throw new ConflictException('Giao dịch này đã bị đảo trước đó');
@@ -262,7 +262,7 @@ export class PaymentsService {
       .single();
 
     if (error) {
-      throw new BadRequestException(`Failed to create reversal: ${error.message}`);
+      throw new BadRequestException(`Không thể tạo giao dịch đảo: ${error.message}`);
     }
 
     await this.rollbackReversedEffects(original);
@@ -553,7 +553,7 @@ export class PaymentsService {
     const receivedHash = query.vnp_SecureHash;
 
     if (!receivedHash) {
-      throw new BadRequestException('Missing vnp_SecureHash in callback');
+      throw new BadRequestException('Thiếu vnp_SecureHash trong callback');
     }
 
     // Build signature payload excluding hash keys
@@ -576,12 +576,12 @@ export class PaymentsService {
     const calcBuf = Buffer.from(calculatedHash.toLowerCase(), 'utf-8');
     const recvBuf = Buffer.from(String(receivedHash).toLowerCase(), 'utf-8');
     if (calcBuf.length !== recvBuf.length || !crypto.timingSafeEqual(calcBuf, recvBuf)) {
-      throw new BadRequestException('Invalid VNPAY checksum signature');
+      throw new BadRequestException('Chữ ký checksum VNPAY không hợp lệ');
     }
 
     const transactionId = query.vnp_TxnRef;
     if (!transactionId) {
-      throw new BadRequestException('Missing vnp_TxnRef');
+      throw new BadRequestException('Thiếu vnp_TxnRef');
     }
 
     // Retrieve original transaction
@@ -593,7 +593,7 @@ export class PaymentsService {
       .single();
 
     if (txError || !transaction) {
-      throw new NotFoundException(`Transaction ${transactionId} not found`);
+      throw new NotFoundException(`Không tìm thấy giao dịch ${transactionId}`);
     }
 
     // Idempotent: chỉ xử lý giao dịch VNPAY còn PENDING. Tải lại trang return / IPN gửi lại
@@ -670,7 +670,7 @@ export class PaymentsService {
         await this.debtsService.update(transaction.debt_id, { status: 'PAID' });
       }
 
-      return { success: true, message: 'Payment confirmed successfully via VNPAY' };
+      return { success: true, message: 'Thanh toán VNPAY đã được xác nhận thành công' };
     }
 
     // If response code indicates failure
@@ -684,7 +684,7 @@ export class PaymentsService {
       .eq('transaction_id', transactionId)
       .eq('status', 'PENDING');
 
-    return { success: false, message: `Payment failed with VNPAY response code: ${query.vnp_ResponseCode}` };
+    return { success: false, message: `Thanh toán VNPAY thất bại, mã phản hồi: ${query.vnp_ResponseCode}` };
   }
 
   /**

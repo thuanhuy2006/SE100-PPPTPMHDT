@@ -2,6 +2,7 @@
 
 import React, { createContext, useCallback, useContext, useState } from 'react';
 import { CheckCircle2, AlertCircle, AlertTriangle, Info, X } from 'lucide-react';
+import { useLanguage } from '@/i18n/LanguageContext';
 
 export type ToastVariant = 'success' | 'error' | 'warning' | 'info';
 
@@ -24,6 +25,7 @@ const ToastContext = createContext<ToastContextValue | null>(null);
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const { t: dict } = useLanguage();
 
   const dismiss = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -107,7 +109,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
                 type="button"
                 onClick={() => dismiss(t.id)}
                 className="absolute top-3 right-3 text-[#8a8a94] hover:text-[#141419] p-1 rounded-lg transition"
-                aria-label="Đóng thông báo"
+                aria-label={dict.public.toast.close}
               >
                 <X className="w-4 h-4" />
               </button>

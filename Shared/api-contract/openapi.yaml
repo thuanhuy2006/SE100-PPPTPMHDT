@@ -1263,6 +1263,9 @@ paths:
       responses:
         '200':
           description: Checkout/checkin data per vehicle (ODO, 4 photos, accessories, staff)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgreementInspection' }
         '403':
           description: Customer does not own this agreement
         '404':
@@ -2270,6 +2273,56 @@ components:
             $ref: '#/components/schemas/ErrorResponse'
 
   schemas:
+    InspectionSide:
+      type: object
+      properties:
+        odometer: { type: integer, nullable: true }
+        condition: { type: string, nullable: true }
+        photos: { type: array, items: { type: string } }
+        staff_id: { type: string, format: uuid, nullable: true }
+        staff_name: { type: string, nullable: true }
+        at: { type: string, format: date-time, nullable: true }
+      required: [photos]
+
+    AgreementInspection:
+      type: object
+      properties:
+        agreement_id: { type: string, format: uuid }
+        customer_id: { type: string, format: uuid }
+        status: { type: string }
+        pickup_branch_id: { type: string, format: uuid }
+        return_branch_id: { type: string, format: uuid }
+        expected_pickup_at: { type: string, format: date-time }
+        expected_return_at: { type: string, format: date-time }
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              item_id: { type: string, format: uuid }
+              status: { type: string }
+              vehicle:
+                type: object
+                nullable: true
+                properties:
+                  vehicle_id: { type: string, format: uuid }
+                  license_plate: { type: string }
+                  model_id: { type: string, format: uuid }
+              accessories:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    name: { type: string }
+                    quantity: { type: integer }
+              checkout: { $ref: '#/components/schemas/InspectionSide' }
+              checkin:
+                allOf:
+                  - $ref: '#/components/schemas/InspectionSide'
+                  - type: object
+                    properties:
+                      penalty_amount: { type: number }
+
     # Common Responses
     StandardActionResponse:
       type: object
@@ -3238,14 +3291,14 @@ components:
       required: [transaction_type, payment_method, amount]
 
     PaymentResponse:
-      type: object
-      properties:
-        transaction:
-          $ref: '#/components/schemas/PaymentTransaction'
-        paymentUrl:
-          type: string
-          nullable: true
-          example: https://sandbox.vnpayment.vn/paymentv2/vpcpay.html?...
+      allOf:
+        - $ref: '#/components/schemas/PaymentTransaction'
+        - type: object
+          properties:
+            paymentUrl:
+              type: string
+              nullable: true
+              example: https://sandbox.vnpayment.vn/paymentv2/vpcpay.html?...
 
     PaymentTransaction:
       type: object
