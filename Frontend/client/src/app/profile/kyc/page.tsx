@@ -380,6 +380,15 @@ export default function KycPage() {
     return e;
   };
 
+  // Bắt buộc đủ mọi ô + ảnh giấy tờ (mặt sau chỉ với CCCD) mới cho gửi hồ sơ
+  const allFilled =
+    [fullName, phone, email, address, dob, nationality, idNumber, licenseNumber, licenseClass, issueDate, expiryDate].every(
+      (v) => v.trim() !== '',
+    ) &&
+    !!imgs.front.url &&
+    (idType !== 'CCCD' || !!imgs.back.url) &&
+    !!imgs.license.url;
+
   const onSubmit = async (ev: React.FormEvent) => {
     ev.preventDefault();
     if (!customerId) return;
@@ -395,7 +404,7 @@ export default function KycPage() {
       expiryDate: '',
       ...e,
     }));
-    if (Object.keys(e).length) return;
+    if (Object.keys(e).length || !allFilled) return;
     if (uploading > 0) {
       setSubmitError(tk.uploadingWait);
       return;
@@ -799,6 +808,7 @@ export default function KycPage() {
             </p>
           </fieldset>
 
+          {!allFilled && <p className="text-right text-xs font-semibold text-rose-600">{tk.fillAll}</p>}
           <div className="flex flex-wrap justify-end gap-3">
             <Link
               href="/my-rentals"
@@ -808,7 +818,7 @@ export default function KycPage() {
             </Link>
             <button
               type="submit"
-              disabled={submitting || uploading > 0}
+              disabled={submitting || uploading > 0 || !allFilled}
               className="h-12 px-7 rounded-xl bg-[#ffc709] hover:bg-[#f2ac00] disabled:opacity-60 text-[#141419] font-bold text-sm transition shadow-sm"
             >
               {submitting ? tk.submitting : tk.submit}
