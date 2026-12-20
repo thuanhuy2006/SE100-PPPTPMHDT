@@ -48,9 +48,13 @@ export interface SendOtpDto {
   email: string;
 }
 
-export interface ResetPasswordDto {
+/** POST /auth/verify-reset-otp: kiểm tra mã trước khi cho nhập mật khẩu mới */
+export interface VerifyOtpDto {
   email: string;
   otpCode: string;
+}
+
+export interface ResetPasswordDto extends VerifyOtpDto {
   newPassword: string;
 }
 

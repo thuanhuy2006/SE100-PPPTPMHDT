@@ -9,7 +9,7 @@ import { AuthService } from './auth.service';
 import { CurrentUser } from './decorators/current-user.decorator';
 import { LoginDto } from './dto/login.dto';
 import { RegisterCustomerDto } from './dto/register.dto';
-import { ResetPasswordDto, SendOtpDto } from './dto/otp.dto';
+import { ResetPasswordDto, SendOtpDto, VerifyOtpDto } from './dto/otp.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 
 @ApiTags('Auth (Xác thực & Đăng nhập)')
@@ -51,6 +51,15 @@ export class AuthController {
   @ApiResponse({ status: 200, description: 'Luôn trả 200 (không lộ email có tồn tại hay không)' })
   async forgotPassword(@Body() dto: SendOtpDto) {
     return this.authService.forgotPassword(dto.email);
+  }
+
+  @Post('verify-reset-otp')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Kiểm tra mã OTP quên mật khẩu trước khi nhập mật khẩu mới' })
+  @ApiResponse({ status: 200, description: 'Mã OTP hợp lệ' })
+  @ApiResponse({ status: 400, description: 'Mã OTP sai, hết hạn hoặc nhập sai quá 5 lần' })
+  async verifyResetOtp(@Body() dto: VerifyOtpDto) {
+    return this.authService.verifyResetOtp(dto);
   }
 
   @Post('reset-password')

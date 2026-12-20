@@ -49,6 +49,12 @@ describe('OtpService', () => {
     expect(updates[0].consumed_at).toBeDefined();
   });
 
+  it('verify(consume=false): mã đúng không đánh dấu đã dùng', async () => {
+    const { service, updates } = setup(validRow());
+    await service.verify('a@x.com', 'RESET_PASSWORD', '123456', false);
+    expect(updates).toHaveLength(0);
+  });
+
   it('verify: mã sai thì tăng attempts', async () => {
     const { service, updates } = setup(validRow({ attempts: 2 }));
     await expect(service.verify('a@x.com', 'REGISTER', '000000')).rejects.toThrow('không chính xác');

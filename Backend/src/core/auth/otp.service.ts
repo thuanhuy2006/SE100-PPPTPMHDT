@@ -57,8 +57,11 @@ export class OtpService {
     );
   }
 
-  /** Ném BadRequestException nếu mã sai/hết hạn; đúng thì đánh dấu đã dùng (dùng 1 lần). */
-  async verify(email: string, purpose: OtpPurpose, code: string): Promise<void> {
+  /**
+   * Ném BadRequestException nếu mã sai/hết hạn; đúng thì đánh dấu đã dùng (dùng 1 lần).
+   * consume=false: chỉ kiểm tra (mã sai vẫn tính vào giới hạn 5 lần), không đánh dấu đã dùng.
+   */
+  async verify(email: string, purpose: OtpPurpose, code: string, consume = true): Promise<void> {
     const db = this.supabaseService.getClient();
 
     const { data: otp } = await db
@@ -86,6 +89,7 @@ export class OtpService {
         .eq('otp_id', otp.otp_id);
       throw new BadRequestException('Mã OTP không chính xác');
     }
+    if (!consume) return;
 
     // Điều kiện consumed_at IS NULL chống dùng 1 mã cho 2 request đồng thời
     const { data: consumed } = await db

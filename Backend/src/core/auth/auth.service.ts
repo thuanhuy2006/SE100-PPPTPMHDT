@@ -12,7 +12,7 @@ import { pgrstQuote } from '../supabase/postgrest-filter';
 import { LoginDto } from './dto/login.dto';
 import { RegisterCustomerDto } from './dto/register.dto';
 import { OtpService } from './otp.service';
-import { ResetPasswordDto } from './dto/otp.dto';
+import { ResetPasswordDto, VerifyOtpDto } from './dto/otp.dto';
 
 export interface AuthUser {
   id: string;
@@ -289,6 +289,14 @@ export class AuthService {
       if (!(e instanceof BadRequestException)) throw e;
     }
     return { message };
+  }
+
+  /**
+   * Kiểm tra mã OTP quên mật khẩu (chưa tiêu mã) trước khi cho nhập mật khẩu mới
+   */
+  async verifyResetOtp(dto: VerifyOtpDto): Promise<{ message: string }> {
+    await this.otpService.verify(dto.email, 'RESET_PASSWORD', dto.otpCode, false);
+    return { message: 'Mã OTP hợp lệ' };
   }
 
   /**

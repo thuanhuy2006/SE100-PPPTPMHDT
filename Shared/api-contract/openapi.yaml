@@ -108,6 +108,24 @@ paths:
         '200':
           description: OTP sent if the account exists
 
+  /auth/verify-reset-otp:
+    post:
+      tags: [Auth & Identity]
+      summary: Check password reset OTP without using it up
+      description: Lets the client confirm the code before asking for the new password. Wrong codes count toward the 5-attempt limit.
+      operationId: verifyResetOtp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerifyOtpDto'
+      responses:
+        '200':
+          description: OTP is valid
+        '400':
+          description: OTP invalid, expired or too many attempts
+
   /auth/reset-password:
     post:
       tags: [Auth & Identity]
@@ -2426,6 +2444,17 @@ components:
         email:
           type: string
           format: email
+
+    VerifyOtpDto:
+      type: object
+      required: [email, otpCode]
+      properties:
+        email:
+          type: string
+          format: email
+        otpCode:
+          type: string
+          pattern: '^\d{6}$'
 
     ResetPasswordDto:
       type: object
