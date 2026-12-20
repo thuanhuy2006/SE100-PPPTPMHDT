@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, Suspense } from 'react';
+import { useEffect, useState, Suspense } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ArrowRight, CheckCircle2 } from 'lucide-react';
@@ -10,6 +10,7 @@ import BrandLogo from '@/components/BrandLogo';
 import { useAuth } from '@/context/auth-context';
 import { useToast } from '@/components/ToastProvider';
 import { useLanguage } from '@/i18n/LanguageContext';
+import { sendRegisterOtpApi } from '@/services/api';
 
 function RegisterForm() {
   const { t } = useLanguage();
@@ -36,6 +37,32 @@ function RegisterForm() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
+  const [cooldown, setCooldown] = useState(0);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = setTimeout(() => setCooldown((s) => s - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [cooldown]);
+
+  const sendOtp = async () => {
+    setError('');
+    try {
+      setIsSubmitting(true);
+      await sendRegisterOtpApi(formData.email.trim());
+      setOtpSent(true);
+      setCooldown(60);
+      toast.success(r.otpSentTitle, r.otpSentDesc(formData.email.trim()));
+    } catch (err: any) {
+      const msg = err?.message || r.errFallback;
+      setError(msg);
+      toast.error(r.errTitle, msg);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const { name, value } = e.target;
@@ -67,6 +94,14 @@ function RegisterForm() {
       setError(r.errConfirm);
       return;
     }
+    if (!otpSent) {
+      await sendOtp();
+      return;
+    }
+    if (!/^\d{6}$/.test(otpCode)) {
+      setError(r.errOtp);
+      return;
+    }
 
     try {
       setIsSubmitting(true);
@@ -75,6 +110,7 @@ function RegisterForm() {
         phone: formData.phone,
         email: formData.email,
         password: formData.password,
+        otpCode,
         idNumber: formData.idNumber || undefined,
         address: formData.address || undefined,
       });
@@ -176,6 +212,7 @@ function RegisterForm() {
             )}
 
             <form onSubmit={handleSubmit} className="space-y-4">
+              <fieldset disabled={otpSent} className="space-y-4 disabled:opacity-60">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-[#141419] mb-1.5">
@@ -282,6 +319,47 @@ function RegisterForm() {
                   className={inputClass}
                 />
               </div>
+              </fieldset>
+
+              {otpSent && (
+                <div className="p-4 rounded-xl bg-[#ffc709]/10 border border-[#ffc709]/40 space-y-3">
+                  <p className="text-xs text-[#141419]">{r.otpSentDesc(formData.email.trim())}</p>
+                  <label htmlFor="otpCode" className="block text-xs font-bold text-[#141419]">
+                    {r.otpLabel} <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    id="otpCode"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    value={otpCode}
+                    onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ''))}
+                    placeholder={r.otpPlaceholder}
+                    className={`${inputClass} tracking-[0.5em] font-bold text-center`}
+                    required
+                  />
+                  <div className="flex justify-between text-xs font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOtpSent(false);
+                        setOtpCode('');
+                      }}
+                      className="text-[#6a6a74] hover:underline"
+                    >
+                      {r.editInfo}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={sendOtp}
+                      disabled={cooldown > 0 || isSubmitting}
+                      className="text-[#ff8800] hover:underline disabled:text-[#6a6a74] disabled:no-underline"
+                    >
+                      {cooldown > 0 ? r.resendIn(cooldown) : r.resend}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <div className="pt-2">
                 <button
@@ -289,7 +367,11 @@ function RegisterForm() {
                   disabled={isSubmitting}
                   className="w-full py-3.5 bg-[#ffc709] hover:bg-[#f2ac00] text-[#141419] font-bold text-sm rounded-xl shadow-sm transition disabled:opacity-50 inline-flex items-center justify-center gap-2"
                 >
-                  <span>{isSubmitting ? r.submitting : r.submit}</span>
+                  <span>
+                    {otpSent
+                      ? isSubmitting ? r.submitting : r.submit
+                      : isSubmitting ? r.sendingOtp : r.sendOtp}
+                  </span>
                   {!isSubmitting && <ArrowRight className="w-4 h-4" />}
                 </button>
               </div>

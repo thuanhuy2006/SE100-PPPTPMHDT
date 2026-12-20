@@ -675,11 +675,22 @@ export async function quickLoginApi(
   };
 }
 
+/** Gửi mã OTP 6 số về email để xác thực trước khi đăng ký. */
+export async function sendRegisterOtpApi(email: string): Promise<void> {
+  try {
+    await apiClient<any>('/auth/otp/send', { method: 'POST', body: JSON.stringify({ email }) });
+  } catch (err) {
+    // Chế độ demo offline: bỏ qua, đăng ký demo không kiểm tra OTP
+    if (!IS_DEMO_MODE) throw err;
+  }
+}
+
 export async function registerCustomerApi(payload: {
   fullName: string;
   phone: string;
   email: string;
   password: string;
+  otpCode: string;
   idNumber?: string;
   licenseClass?: string;
   licenseNumber?: string;

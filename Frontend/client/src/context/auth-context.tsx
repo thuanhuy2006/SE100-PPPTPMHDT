@@ -16,6 +16,7 @@ interface AuthContextType {
     phone: string;
     email: string;
     password: string;
+    otpCode: string;
     idNumber?: string;
     licenseClass?: string;
     licenseNumber?: string;
@@ -94,6 +95,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     phone: string;
     email: string;
     password: string;
+    otpCode: string;
     idNumber?: string;
     licenseClass?: string;
     licenseNumber?: string;
