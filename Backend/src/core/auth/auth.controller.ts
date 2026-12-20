@@ -9,7 +9,7 @@ import { AuthService } from './auth.service';
 import { CurrentUser } from './decorators/current-user.decorator';
 import { LoginDto } from './dto/login.dto';
 import { RegisterCustomerDto } from './dto/register.dto';
-import { SendOtpDto } from './dto/otp.dto';
+import { ResetPasswordDto, SendOtpDto } from './dto/otp.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 
 @ApiTags('Auth (Xác thực & Đăng nhập)')
@@ -43,6 +43,23 @@ export class AuthController {
   @ApiResponse({ status: 409, description: 'Số điện thoại hoặc Email đã tồn tại' })
   async register(@Body() dto: RegisterCustomerDto) {
     return this.authService.registerCustomer(dto);
+  }
+
+  @Post('forgot-password')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Quên mật khẩu: gửi mã OTP đặt lại mật khẩu về email' })
+  @ApiResponse({ status: 200, description: 'Luôn trả 200 (không lộ email có tồn tại hay không)' })
+  async forgotPassword(@Body() dto: SendOtpDto) {
+    return this.authService.forgotPassword(dto.email);
+  }
+
+  @Post('reset-password')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Đặt lại mật khẩu bằng mã OTP email' })
+  @ApiResponse({ status: 200, description: 'Đổi mật khẩu thành công' })
+  @ApiResponse({ status: 400, description: 'Mã OTP sai, hết hạn hoặc nhập sai quá 5 lần' })
+  async resetPassword(@Body() dto: ResetPasswordDto) {
+    return this.authService.resetPassword(dto);
   }
 
   @Get('me')

@@ -12,6 +12,7 @@ import { pgrstQuote } from '../supabase/postgrest-filter';
 import { LoginDto } from './dto/login.dto';
 import { RegisterCustomerDto } from './dto/register.dto';
 import { OtpService } from './otp.service';
+import { ResetPasswordDto } from './dto/otp.dto';
 
 export interface AuthUser {
   id: string;
@@ -265,6 +266,55 @@ export class AuthService {
       access_token: signInData?.session?.access_token || '',
       user: userProfile,
     };
+  }
+
+  /**
+   * Quên mật khẩu: gửi OTP nếu email thuộc một khách hàng.
+   * Luôn trả cùng một thông báo để không lộ email nào đã đăng ký.
+   */
+  async forgotPassword(email: string): Promise<{ message: string }> {
+    const message = 'Nếu email đã đăng ký, mã OTP đặt lại mật khẩu đã được gửi tới email này';
+    const { data: cust } = await this.supabaseService
+      .getClient()
+      .from('customers')
+      .select('customer_id')
+      .eq('email', email)
+      .limit(1)
+      .maybeSingle();
+    if (!cust) return { message };
+    try {
+      await this.otpService.send(email, 'RESET_PASSWORD');
+    } catch (e) {
+      // Lỗi chờ 60 giây chỉ xảy ra với email có thật => nuốt để không lộ tài khoản
+      if (!(e instanceof BadRequestException)) throw e;
+    }
+    return { message };
+  }
+
+  /**
+   * Đặt lại mật khẩu bằng mã OTP gửi qua email
+   */
+  async resetPassword(dto: ResetPasswordDto): Promise<{ message: string }> {
+    await this.otpService.verify(dto.email, 'RESET_PASSWORD', dto.otpCode);
+
+    const client = this.supabaseService.getClient();
+    const { data: cust } = await client
+      .from('customers')
+      .select('user_id')
+      .eq('email', dto.email)
+      .limit(1)
+      .maybeSingle();
+    if (!cust?.user_id) {
+      throw new BadRequestException('Mã OTP không hợp lệ hoặc đã hết hạn, vui lòng gửi lại mã');
+    }
+
+    const { error } = await client.auth.admin.updateUserById(cust.user_id, {
+      password: dto.newPassword,
+    });
+    if (error) {
+      throw new BadRequestException(`Không đặt lại được mật khẩu: ${error.message}`);
+    }
+    return { message: 'Đặt lại mật khẩu thành công, vui lòng đăng nhập lại' };
   }
 
   /**
