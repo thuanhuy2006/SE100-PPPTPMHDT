@@ -72,6 +72,59 @@ paths:
         '401':
           $ref: '#/components/responses/UnauthorizedError'
 
+  /auth/otp/send:
+    post:
+      tags: [Auth & Identity]
+      summary: Send registration OTP to email
+      description: Sends a 6-digit code (valid 5 minutes, resend after 60s) to an email not yet registered. Pass it as `otpCode` to POST /auth/register.
+      operationId: sendRegisterOtp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendOtpDto'
+      responses:
+        '200':
+          description: OTP sent
+        '400':
+          description: Resend requested within 60s
+        '409':
+          description: Email already registered
+
+  /auth/forgot-password:
+    post:
+      tags: [Auth & Identity]
+      summary: Send password reset OTP to email
+      description: Always returns 200 so callers cannot tell whether the email exists.
+      operationId: forgotPassword
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendOtpDto'
+      responses:
+        '200':
+          description: OTP sent if the account exists
+
+  /auth/reset-password:
+    post:
+      tags: [Auth & Identity]
+      summary: Reset password with email OTP
+      operationId: resetPassword
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResetPasswordDto'
+      responses:
+        '200':
+          description: Password updated
+        '400':
+          description: OTP invalid, expired or too many attempts
+
   # ============================================================================
   # BRANCHES
   # ============================================================================
@@ -2365,6 +2418,28 @@ components:
           type: string
           format: uuid
           nullable: true
+
+    SendOtpDto:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
+
+    ResetPasswordDto:
+      type: object
+      required: [email, otpCode, newPassword]
+      properties:
+        email:
+          type: string
+          format: email
+        otpCode:
+          type: string
+          pattern: '^\d{6}$'
+        newPassword:
+          type: string
+          minLength: 6
 
     # Branches
     Branch:
