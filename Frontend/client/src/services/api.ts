@@ -18,6 +18,7 @@ import type {
   PromotionCalculationResponse,
   ReceivableDebt,
   ResetPasswordDto,
+  VerifyOtpDto,
   RentalAgreement,
   TransactionType,
   UpdateCustomerDto,
@@ -689,6 +690,10 @@ export async function sendRegisterOtpApi(email: string): Promise<void> {
 /** Quên mật khẩu: gửi OTP đặt lại mật khẩu về email (luôn thành công nếu email hợp lệ). */
 export async function forgotPasswordApi(email: string): Promise<void> {
   await apiClient<any>('/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) });
+}
+
+export async function verifyResetOtpApi(payload: VerifyOtpDto): Promise<void> {
+  await apiClient<any>('/auth/verify-reset-otp', { method: 'POST', body: JSON.stringify(payload) });
 }
 
 export async function resetPasswordApi(payload: ResetPasswordDto): Promise<void> {

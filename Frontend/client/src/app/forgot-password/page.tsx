@@ -8,10 +8,12 @@ import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import { useToast } from '@/components/ToastProvider';
 import { useLanguage } from '@/i18n/LanguageContext';
-import { forgotPasswordApi, resetPasswordApi } from '@/services/api';
+import { forgotPasswordApi, resetPasswordApi, verifyResetOtpApi } from '@/services/api';
 
 const inputClass =
   'w-full text-sm px-3.5 py-2.5 rounded-xl border border-[#ced4da] bg-[#fafafa] focus:bg-white focus:outline-none focus:border-[#ffc709] focus:ring-2 focus:ring-[#ffc709]/30 transition';
+
+type Step = 'email' | 'otp' | 'password';
 
 export default function ForgotPasswordPage() {
   const { t } = useLanguage();
@@ -19,8 +21,8 @@ export default function ForgotPasswordPage() {
   const router = useRouter();
   const toast = useToast();
 
+  const [step, setStep] = useState<Step>('email');
   const [email, setEmail] = useState('');
-  const [otpSent, setOtpSent] = useState(false);
   const [otpCode, setOtpCode] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -51,24 +53,44 @@ export default function ForgotPasswordPage() {
   const sendOtp = () =>
     run(async () => {
       await forgotPasswordApi(email.trim());
-      setOtpSent(true);
+      setOtpCode('');
+      setStep('otp');
       setCooldown(60);
     });
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!email.trim().includes('@')) return setError(f.errEmail);
-    if (!otpSent) return void sendOtp();
-    if (!/^\d{6}$/.test(otpCode)) return setError(f.errOtp);
+    setError('');
+
+    if (step === 'email') {
+      if (!email.trim().includes('@')) return setError(f.errEmail);
+      return void sendOtp();
+    }
+
+    if (step === 'otp') {
+      if (!/^\d{6}$/.test(otpCode)) return setError(f.errOtp);
+      return void run(async () => {
+        await verifyResetOtpApi({ email: email.trim(), otpCode });
+        setStep('password');
+      });
+    }
+
     if (newPassword.length < 6) return setError(f.errPassword);
     if (newPassword !== confirmPassword) return setError(f.errConfirm);
-
     void run(async () => {
       await resetPasswordApi({ email: email.trim(), otpCode, newPassword });
       toast.success(f.successTitle, f.successDesc);
       router.push('/login');
     });
   };
+
+  const description =
+    step === 'email' ? f.desc : step === 'otp' ? f.otpSentDesc(email.trim()) : f.newPasswordDesc;
+  const submitLabel = {
+    email: isSubmitting ? f.sendingOtp : f.sendOtp,
+    otp: isSubmitting ? f.verifyingOtp : f.verifyOtp,
+    password: isSubmitting ? f.submitting : f.submit,
+  }[step];
 
   return (
     <div className="min-h-screen bg-[#fafafa] text-[#141419] flex flex-col">
@@ -79,7 +101,7 @@ export default function ForgotPasswordPage() {
           <div className="mb-6 space-y-1.5">
             <span className="text-xs font-bold uppercase tracking-wider text-[#ff8800]">{f.kicker}</span>
             <h1 className="text-2xl sm:text-3xl font-bold">{f.title}</h1>
-            <p className="text-sm text-[#6a6a74]">{otpSent ? f.otpSentDesc(email.trim()) : f.desc}</p>
+            <p className="text-sm text-[#6a6a74]">{description}</p>
           </div>
 
           {error && (
@@ -89,23 +111,24 @@ export default function ForgotPasswordPage() {
           )}
 
           <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label htmlFor="email" className="block text-xs font-bold mb-1.5">
-                {f.email}
-              </label>
-              <input
-                id="email"
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder={f.emailPlaceholder}
-                className={inputClass}
-                disabled={otpSent}
-                required
-              />
-            </div>
+            {step === 'email' && (
+              <div>
+                <label htmlFor="email" className="block text-xs font-bold mb-1.5">
+                  {f.email}
+                </label>
+                <input
+                  id="email"
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder={f.emailPlaceholder}
+                  className={inputClass}
+                  required
+                />
+              </div>
+            )}
 
-            {otpSent && (
+            {step === 'otp' && (
               <>
                 <div>
                   <label htmlFor="otpCode" className="block text-xs font-bold mb-1.5">
@@ -115,6 +138,7 @@ export default function ForgotPasswordPage() {
                     id="otpCode"
                     inputMode="numeric"
                     autoComplete="one-time-code"
+                    autoFocus
                     maxLength={6}
                     value={otpCode}
                     onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ''))}
@@ -123,6 +147,31 @@ export default function ForgotPasswordPage() {
                     required
                   />
                 </div>
+                <div className="flex justify-between text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStep('email');
+                      setError('');
+                    }}
+                    className="text-[#6a6a74] hover:underline"
+                  >
+                    {f.changeEmail}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={sendOtp}
+                    disabled={cooldown > 0 || isSubmitting}
+                    className="text-[#ff8800] hover:underline disabled:text-[#6a6a74] disabled:no-underline"
+                  >
+                    {cooldown > 0 ? f.resendIn(cooldown) : f.resend}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {step === 'password' && (
+              <>
                 <div>
                   <label htmlFor="newPassword" className="block text-xs font-bold mb-1.5">
                     {f.newPassword}
@@ -131,6 +180,7 @@ export default function ForgotPasswordPage() {
                     id="newPassword"
                     type="password"
                     autoComplete="new-password"
+                    autoFocus
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
                     placeholder={f.newPasswordPlaceholder}
@@ -152,26 +202,6 @@ export default function ForgotPasswordPage() {
                     required
                   />
                 </div>
-                <div className="flex justify-between text-xs font-semibold">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOtpSent(false);
-                      setOtpCode('');
-                    }}
-                    className="text-[#6a6a74] hover:underline"
-                  >
-                    {f.changeEmail}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={sendOtp}
-                    disabled={cooldown > 0 || isSubmitting}
-                    className="text-[#ff8800] hover:underline disabled:text-[#6a6a74] disabled:no-underline"
-                  >
-                    {cooldown > 0 ? f.resendIn(cooldown) : f.resend}
-                  </button>
-                </div>
               </>
             )}
 
@@ -180,11 +210,7 @@ export default function ForgotPasswordPage() {
               disabled={isSubmitting}
               className="w-full py-3.5 bg-[#ffc709] hover:bg-[#f2ac00] text-[#141419] font-bold text-sm rounded-xl shadow-sm transition disabled:opacity-50 inline-flex items-center justify-center gap-2"
             >
-              <span>
-                {otpSent
-                  ? isSubmitting ? f.submitting : f.submit
-                  : isSubmitting ? f.sendingOtp : f.sendOtp}
-              </span>
+              <span>{submitLabel}</span>
               {!isSubmitting && <ArrowRight className="w-4 h-4" />}
             </button>
           </form>
