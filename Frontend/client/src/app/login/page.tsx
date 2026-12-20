@@ -117,12 +117,9 @@ function LoginForm() {
                 </div>
 
                 <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="block text-xs font-bold text-[#141419]">{l.password}</label>
-                    <Link href="/forgot-password" className="text-xs font-semibold text-[#ff8800] hover:underline">
-                      {l.forgotPassword}
-                    </Link>
-                  </div>
+                  <label className="block text-xs font-bold text-[#141419] mb-1.5">
+                    {l.password}
+                  </label>
                   <div className="relative">
                     <Lock
                       className="w-4 h-4 text-[#8a8a94] absolute left-3.5 top-1/2 -translate-y-1/2"
@@ -136,6 +133,11 @@ function LoginForm() {
                       className="w-full text-sm pl-10 pr-4 py-3 rounded-xl border border-[#ced4da] bg-[#fafafa] focus:bg-white focus:outline-none focus:border-[#ffc709] focus:ring-2 focus:ring-[#ffc709]/30 transition"
                       required
                     />
+                  </div>
+                  <div className="mt-2 text-right">
+                    <Link href="/forgot-password" className="text-xs font-semibold text-[#ff8800] hover:underline">
+                      {l.forgotPassword}
+                    </Link>
                   </div>
                 </div>
 
