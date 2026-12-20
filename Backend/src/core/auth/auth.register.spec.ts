@@ -1,7 +1,7 @@
-import { ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import { AuthService } from './auth.service';
 
-function makeService(existingRows: any[]) {
+function makeService(existingRows: any[], verify = jest.fn().mockResolvedValue(undefined)) {
   const orCalls: string[] = [];
   const createUser = jest.fn();
   const client = {
@@ -21,8 +21,9 @@ function makeService(existingRows: any[]) {
   const service = new AuthService(
     { getClient: () => client } as any,
     { get: () => null } as any,
+    { verify } as any,
   );
-  return { service, orCalls, createUser };
+  return { service, orCalls, createUser, verify };
 }
 
 describe('AuthService.registerCustomer duplicate check', () => {
@@ -42,6 +43,16 @@ describe('AuthService.registerCustomer duplicate check', () => {
   it('báo trùng khi SĐT và email khớp hai khách khác nhau (trước đây maybeSingle lỗi và bỏ qua)', async () => {
     const { service, createUser } = makeService([{ customer_id: 'c-1' }, { customer_id: 'c-2' }]);
     await expect(service.registerCustomer(dto as any)).rejects.toBeInstanceOf(ConflictException);
+    expect(createUser).not.toHaveBeenCalled();
+  });
+
+  it('kiểm tra OTP email trước khi tạo tài khoản; OTP sai thì không tạo', async () => {
+    const verify = jest.fn().mockRejectedValue(new BadRequestException('Mã OTP không chính xác'));
+    const { service, createUser } = makeService([], verify);
+    await expect(service.registerCustomer({ ...dto, otpCode: '000000' } as any)).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    expect(verify).toHaveBeenCalledWith('a@example.com', 'REGISTER', '000000');
     expect(createUser).not.toHaveBeenCalled();
   });
 });

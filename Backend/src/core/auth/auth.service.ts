@@ -11,6 +11,7 @@ import { SupabaseService } from '../supabase/supabase.service';
 import { pgrstQuote } from '../supabase/postgrest-filter';
 import { LoginDto } from './dto/login.dto';
 import { RegisterCustomerDto } from './dto/register.dto';
+import { OtpService } from './otp.service';
 
 export interface AuthUser {
   id: string;
@@ -42,7 +43,28 @@ export class AuthService {
   constructor(
     private supabaseService: SupabaseService,
     private configService: ConfigService,
+    private otpService: OtpService,
   ) {}
+
+  /**
+   * Gửi mã OTP xác thực email trước khi đăng ký (email chưa có tài khoản khách hàng)
+   */
+  async sendRegisterOtp(email: string): Promise<{ message: string }> {
+    const { data: existing, error } = await this.supabaseService
+      .getClient()
+      .from('customers')
+      .select('customer_id')
+      .eq('email', email)
+      .limit(1);
+    if (error) {
+      throw new BadRequestException(`Không kiểm tra được tài khoản trùng: ${error.message}`);
+    }
+    if (existing?.length) {
+      throw new ConflictException('Email này đã được đăng ký trong hệ thống');
+    }
+    await this.otpService.send(email, 'REGISTER');
+    return { message: 'Đã gửi mã OTP tới email của bạn' };
+  }
 
   /**
    * Đăng nhập người dùng bằng Email/Số điện thoại và Mật khẩu (100% Supabase Auth)
@@ -163,6 +185,9 @@ export class AuthService {
     if (existingCust && existingCust.length > 0) {
       throw new ConflictException('Số điện thoại hoặc Email này đã được đăng ký trong hệ thống');
     }
+
+    // 1b. Xác thực email bằng mã OTP (mã chỉ dùng được 1 lần)
+    await this.otpService.verify(cleanEmail, 'REGISTER', dto.otpCode);
 
     // 2. Tạo tài khoản người dùng trên Supabase Authentication
     const { data: authResult, error: authCreateError } = await client.auth.admin.createUser({

@@ -9,6 +9,7 @@ import { AuthService } from './auth.service';
 import { CurrentUser } from './decorators/current-user.decorator';
 import { LoginDto } from './dto/login.dto';
 import { RegisterCustomerDto } from './dto/register.dto';
+import { SendOtpDto } from './dto/otp.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 
 @ApiTags('Auth (Xác thực & Đăng nhập)')
@@ -25,9 +26,20 @@ export class AuthController {
     return this.authService.login(dto);
   }
 
+  @Post('otp/send')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Gửi mã OTP 6 số về email để xác thực khi đăng ký' })
+  @ApiResponse({ status: 200, description: 'Đã gửi mã OTP (hiệu lực 5 phút)' })
+  @ApiResponse({ status: 400, description: 'Gửi lại quá sớm (phải đợi 60 giây)' })
+  @ApiResponse({ status: 409, description: 'Email đã được đăng ký' })
+  async sendRegisterOtp(@Body() dto: SendOtpDto) {
+    return this.authService.sendRegisterOtp(dto.email);
+  }
+
   @Post('register')
   @ApiOperation({ summary: 'Đăng ký tài khoản Khách hàng mới trên Supabase' })
   @ApiResponse({ status: 201, description: 'Đăng ký thành công, tự động kích hoạt tài khoản' })
+  @ApiResponse({ status: 400, description: 'Mã OTP sai hoặc hết hạn' })
   @ApiResponse({ status: 409, description: 'Số điện thoại hoặc Email đã tồn tại' })
   async register(@Body() dto: RegisterCustomerDto) {
     return this.authService.registerCustomer(dto);
