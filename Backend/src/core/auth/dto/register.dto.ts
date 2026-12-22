@@ -36,6 +36,13 @@ export class RegisterCustomerDto {
   @MinLength(6, { message: 'Mật khẩu phải có ít nhất 6 ký tự' })
   password: string;
 
+  @ApiProperty({
+    description: 'Mã OTP 6 số gửi về email qua POST /auth/otp/send',
+    example: '123456',
+  })
+  @Matches(/^\d{6}$/, { message: 'Mã OTP gồm 6 chữ số' })
+  otpCode: string;
+
   @ApiPropertyOptional({
     description: 'Số CCCD / Hộ chiếu',
     example: '079201000123',

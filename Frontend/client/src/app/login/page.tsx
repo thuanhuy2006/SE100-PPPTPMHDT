@@ -134,6 +134,11 @@ function LoginForm() {
                       required
                     />
                   </div>
+                  <div className="mt-2 text-right">
+                    <Link href="/forgot-password" className="text-xs font-semibold text-[#ff8800] hover:underline">
+                      {l.forgotPassword}
+                    </Link>
+                  </div>
                 </div>
 
                 <button

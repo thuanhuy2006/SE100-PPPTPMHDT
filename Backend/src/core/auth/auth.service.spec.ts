@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AuthService } from './auth.service';
+import { OtpService } from './otp.service';
 import { SupabaseService } from '../supabase/supabase.service';
 
 describe('AuthService (Supabase Cloud Authentication & RBAC Profiles)', () => {
@@ -55,6 +56,7 @@ describe('AuthService (Supabase Cloud Authentication & RBAC Profiles)', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         AuthService,
+        { provide: OtpService, useValue: {} },
         { provide: SupabaseService, useValue: mockSupabase },
         {
           provide: ConfigService,

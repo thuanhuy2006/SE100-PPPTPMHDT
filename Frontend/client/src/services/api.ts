@@ -17,6 +17,8 @@ import type {
   Promotion,
   PromotionCalculationResponse,
   ReceivableDebt,
+  ResetPasswordDto,
+  VerifyOtpDto,
   RentalAgreement,
   TransactionType,
   UpdateCustomerDto,
@@ -675,11 +677,35 @@ export async function quickLoginApi(
   };
 }
 
+/** Gửi mã OTP 6 số về email để xác thực trước khi đăng ký. */
+export async function sendRegisterOtpApi(email: string): Promise<void> {
+  try {
+    await apiClient<any>('/auth/otp/send', { method: 'POST', body: JSON.stringify({ email }) });
+  } catch (err) {
+    // Chế độ demo offline: bỏ qua, đăng ký demo không kiểm tra OTP
+    if (!IS_DEMO_MODE) throw err;
+  }
+}
+
+/** Quên mật khẩu: gửi OTP đặt lại mật khẩu về email (luôn thành công nếu email hợp lệ). */
+export async function forgotPasswordApi(email: string): Promise<void> {
+  await apiClient<any>('/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) });
+}
+
+export async function verifyResetOtpApi(payload: VerifyOtpDto): Promise<void> {
+  await apiClient<any>('/auth/verify-reset-otp', { method: 'POST', body: JSON.stringify(payload) });
+}
+
+export async function resetPasswordApi(payload: ResetPasswordDto): Promise<void> {
+  await apiClient<any>('/auth/reset-password', { method: 'POST', body: JSON.stringify(payload) });
+}
+
 export async function registerCustomerApi(payload: {
   fullName: string;
   phone: string;
   email: string;
   password: string;
+  otpCode: string;
   idNumber?: string;
   licenseClass?: string;
   licenseNumber?: string;

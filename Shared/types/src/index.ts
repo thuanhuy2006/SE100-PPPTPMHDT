@@ -41,6 +41,23 @@ export interface UserProfileResponse {
   branch_id?: string | null;
 }
 
+export type OtpPurpose = 'REGISTER' | 'RESET_PASSWORD';
+
+/** POST /auth/otp/send (REGISTER) và POST /auth/forgot-password (RESET_PASSWORD) */
+export interface SendOtpDto {
+  email: string;
+}
+
+/** POST /auth/verify-reset-otp: kiểm tra mã trước khi cho nhập mật khẩu mới */
+export interface VerifyOtpDto {
+  email: string;
+  otpCode: string;
+}
+
+export interface ResetPasswordDto extends VerifyOtpDto {
+  newPassword: string;
+}
+
 // ----------------------------------------------------------------------------
 // BRANCHES
 // ----------------------------------------------------------------------------
