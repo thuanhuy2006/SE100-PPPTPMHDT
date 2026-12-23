@@ -147,7 +147,7 @@ export class TransferOrdersService {
             return_branch_id: ag.return_branch_id,
             expected_pickup_at: ag.expected_pickup_at,
             expected_return_at: ag.expected_return_at,
-            buffer_days: ag.buffer_days ?? 1,
+            buffer_days: 1, // [BE1-14] không có cột buffer_days trong DB
           });
         }
       }
@@ -242,7 +242,7 @@ export class TransferOrdersService {
             return_branch_id: ag.return_branch_id,
             expected_pickup_at: ag.expected_pickup_at,
             expected_return_at: ag.expected_return_at,
-            buffer_days: ag.buffer_days ?? 1,
+            buffer_days: 1, // [BE1-14] không có cột buffer_days trong DB
           });
         }
       }
