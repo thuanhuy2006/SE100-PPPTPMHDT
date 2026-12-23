@@ -219,12 +219,16 @@ export class IncidentsService {
     }
 
     const client = this.supabaseService.getClient();
-    const { data: agreement } = await client
+    const { data: agreement, error: agreementError } = await client
       .from('rental_agreements')
       .select('*, items:rental_agreement_items(*)')
       .eq('agreement_id', existing.agreement_id)
       .single();
 
+    // PGRST116 = không có dòng nào (xử lý ở dưới là 404); lỗi khác là lỗi database
+    if (agreementError && agreementError.code !== 'PGRST116') {
+      throw new BadRequestException(`Không đọc được hợp đồng thuê: ${agreementError.message}`);
+    }
     if (!agreement) {
       throw new NotFoundException(`Không tìm thấy hợp đồng thuê '${existing.agreement_id}'`);
     }
@@ -531,19 +535,28 @@ export class IncidentsService {
     excludingIncidentId: string,
   ): Promise<void> {
     const client = this.supabaseService.getClient();
-    const { data: openIncidents } = await client
+    const { data: openIncidents, error: readError } = await client
       .from('incident_reports')
       .select('incident_id')
       .eq('agreement_id', agreementId)
       .in('status', ['OPEN', 'IN_PROGRESS'])
       .neq('incident_id', excludingIncidentId);
+    // [BE1-13] Lỗi đọc thì báo lỗi, không coi như "không còn sự cố nào"
+    if (readError) {
+      throw new BadRequestException(`Không đọc được các sự cố của hợp đồng: ${readError.message}`);
+    }
 
     if (!openIncidents || openIncidents.length === 0) {
-      await client
+      const { error } = await client
         .from('rental_agreements')
         .update({ status: 'CHECKED_OUT' })
         .eq('agreement_id', agreementId)
         .eq('status', 'INCIDENT_PROCESSING');
+      if (error) {
+        throw new BadRequestException(
+          `Không đưa được hợp đồng về trạng thái đang thuê: ${error.message}`,
+        );
+      }
     }
   }
 }

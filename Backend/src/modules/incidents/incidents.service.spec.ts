@@ -752,6 +752,31 @@ describe('IncidentsService (BE1-06)', () => {
     );
   });
 
+  it('remove reports an error instead of silently skipping when the agreement status cannot be restored (BE1-13)', async () => {
+    let incCall = 0;
+    mockSupabaseService.getClient.mockReturnValue({
+      from: (table: string) => {
+        if (table === 'incident_reports') {
+          incCall++;
+          if (incCall === 1) {
+            return makeQueryChain({
+              data: { incident_id: 'inc-1', agreement_id: 'ag-1', status: 'OPEN' },
+              error: null,
+            });
+          }
+          if (incCall === 2) {
+            return makeQueryChain({ data: null, error: null }); // delete ok
+          }
+          return makeQueryChain({ data: [], error: null }); // no other open incidents
+        }
+        // Restoring the agreement to CHECKED_OUT fails
+        return makeQueryChain({ data: null, error: { message: 'db write failed' } });
+      },
+    });
+
+    await expect(service.remove('inc-1', undefined)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
   it('remove deletes OPEN incident and reverts agreement to CHECKED_OUT', async () => {
     const agCalls: any[] = [];
     let incCall = 0;
