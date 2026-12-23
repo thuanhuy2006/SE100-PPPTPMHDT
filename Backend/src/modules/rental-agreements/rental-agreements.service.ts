@@ -5,6 +5,7 @@ import {
   ForbiddenException,
   NotFoundException,
   NotImplementedException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import {
   AvailabilityCheckResponse,
@@ -37,6 +38,9 @@ import {
 } from '../../core/auth/branch-scope.helper';
 
 const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
+/** Giờ Việt Nam (Asia/Ho_Chi_Minh) là UTC+7, không có giờ mùa hè. */
+const VN_UTC_OFFSET_HOURS = 7;
 const STAFF_ROLES = ['ADMIN', 'MANAGER', 'STAFF'];
 
 type BookingCaller = BranchScopedUser & {
@@ -69,6 +73,18 @@ export class RentalAgreementsService {
     private customersService: CustomersService,
   ) {}
 
+  /**
+   * [BE1-11] Lỗi đọc DB phải báo lỗi rõ ràng, không được coi như "không có dữ liệu"
+   * (vd. sai khóa Supabase thì khách thấy "hết xe" thay vì báo lỗi).
+   */
+  private throwIfReadError(error: any, what: string): void {
+    if (error) {
+      throw new ServiceUnavailableException(
+        `Không đọc được ${what} từ cơ sở dữ liệu: ${error.message || error}`,
+      );
+    }
+  }
+
   private async loadSchedulingSnapshot(excludeAgreementId?: string): Promise<{
     vehicles: any[];
     intervals: ScheduleInterval[];
@@ -92,6 +108,12 @@ export class RentalAgreementsService {
       client.from('vehicle_models').select('*').eq('status', 'ACTIVE'),
       client.from('branches').select('*').eq('status', 'ACTIVE'),
     ]);
+
+    this.throwIfReadError(vehiclesRes.error, 'danh sách xe');
+    this.throwIfReadError(agreementsRes.error, 'danh sách hợp đồng');
+    this.throwIfReadError(transfersRes.error, 'danh sách lệnh điều chuyển');
+    this.throwIfReadError(modelsRes.error, 'danh sách dòng xe');
+    this.throwIfReadError(branchesRes.error, 'danh sách chi nhánh');
 
     const vehicles = vehiclesRes.data || [];
     const rawAgreements = agreementsRes.data || [];
@@ -414,10 +436,13 @@ export class RentalAgreementsService {
         promo.usage_limit != null && newCount >= Number(promo.usage_limit)
           ? 'EXPIRED'
           : promo.status;
-      await client
+      const { error } = await client
         .from('promotions')
         .update({ used_count: newCount, status: newStatus })
         .eq('promotion_id', promotionId);
+      if (error) {
+        throw new BadRequestException(`Không cập nhật được lượt dùng khuyến mãi: ${error.message}`);
+      }
     }
   }
 
@@ -656,10 +681,12 @@ export class RentalAgreementsService {
     const targetItems: { model_id: string; accessories?: any[] }[] =
       dto.items && dto.items.length > 0
         ? dto.items
-        : (agreement.items || []).map((it: any) => ({
-            model_id: it.model_id,
-            accessories: it.accessories,
-          }));
+        : (agreement.items || [])
+            .filter((it: any) => it.status !== 'CANCELLED')
+            .map((it: any) => ({
+              model_id: it.model_id,
+              accessories: it.accessories,
+            }));
 
     const modelCounts = new Map<string, number>();
     for (const item of targetItems) {
@@ -667,14 +694,20 @@ export class RentalAgreementsService {
     }
     const requestedModelIds = Array.from(modelCounts.keys());
 
-    const { data: models } = await client
+    const { data: models, error: modelsError } = await client
       .from('vehicle_models')
       .select('*')
       .in('model_id', requestedModelIds);
+    this.throwIfReadError(modelsError, 'dòng xe');
 
     const modelMap = new Map<string, any>();
     for (const m of models || []) {
       modelMap.set(m.model_id, m);
+    }
+    for (const modelId of requestedModelIds) {
+      if (!modelMap.has(modelId)) {
+        throw new NotFoundException(`Không tìm thấy dòng xe '${modelId}'`);
+      }
     }
 
     // Verify customer license class eligibility against updated models & dates
@@ -734,58 +767,101 @@ export class RentalAgreementsService {
       depositRate: 0.3,
     });
 
-    await client
-      .from('rental_agreements')
-      .update({
-        pickup_branch_id: newPickupBranchId,
-        return_branch_id: newReturnBranchId,
-        promotion_id: promoResult.promotion_id,
-        expected_pickup_at: newPickupAt,
-        expected_return_at: newReturnAt,
-        total_rental_amount: newTotalRentalAmount,
-        discount_amount: promoResult.discount_amount,
-        deposit_amount: depositCalc.deposit_amount,
-        remaining_amount: depositCalc.remaining_amount,
-        note: dto.note ?? agreement.note,
-      })
-      .eq('agreement_id', agreementId);
+    // [BE1-11] Mọi thay đổi ghi trong MỘT transaction. Bước đầu chặn: đơn phải còn
+    // PENDING_DEPOSIT / CONFIRMED lúc ghi (không sửa đơn vừa bị huỷ tự động).
+    // Danh sách xe mới ghi đè lên các hạng mục cũ (giữ item_id), thừa thì thêm, thiếu thì
+    // huỷ hạng mục cũ, nên lỗi giữa chừng không còn làm mất xe trong đơn.
+    const ops: WritePlanOp[] = [
+      {
+        op: 'update',
+        table: 'rental_agreements',
+        label: 'modify booking',
+        match: { agreement_id: agreementId, status: { in: ['PENDING_DEPOSIT', 'CONFIRMED'] } },
+        min_rows: 1,
+        values: {
+          pickup_branch_id: newPickupBranchId,
+          return_branch_id: newReturnBranchId,
+          promotion_id: promoResult.promotion_id,
+          expected_pickup_at: newPickupAt,
+          expected_return_at: newReturnAt,
+          total_rental_amount: newTotalRentalAmount,
+          discount_amount: promoResult.discount_amount,
+          deposit_amount: depositCalc.deposit_amount,
+          remaining_amount: depositCalc.remaining_amount,
+          note: dto.note ?? agreement.note,
+        },
+      },
+    ];
 
-    // Update or replace agreement items
+    const activeOldItems = (agreement.items || []).filter((it: any) => it.status !== 'CANCELLED');
+
     if (dto.items && dto.items.length > 0) {
-      for (const oldItem of agreement.items || []) {
+      // Nhả xe đã gán của các hạng mục cũ (chỉ khi xe còn đang giữ chỗ)
+      for (const oldItem of activeOldItems) {
         if (oldItem.vehicle_id) {
-          await client
-            .from('vehicles')
-            .update({ status: 'AVAILABLE' })
-            .eq('vehicle_id', oldItem.vehicle_id);
+          ops.push({
+            op: 'update',
+            table: 'vehicles',
+            match: { vehicle_id: oldItem.vehicle_id, status: { in: ['RESERVED', 'AVAILABLE'] } },
+            values: { status: 'AVAILABLE' },
+          });
         }
       }
-      await client.from('rental_agreement_items').delete().eq('agreement_id', agreementId);
 
       const perItemDiscount = Math.floor(promoResult.discount_amount / targetItems.length);
-      const newItemsPayload = targetItems.map((it, idx) => ({
-        agreement_id: agreementId,
-        model_id: it.model_id,
-        vehicle_id: null,
-        daily_price: Number(modelMap.get(it.model_id).daily_rent_price),
-        rental_days: rentalDays,
-        discount_amount:
-          idx === 0
-            ? promoResult.discount_amount - perItemDiscount * (targetItems.length - 1)
-            : perItemDiscount,
-        accessories: it.accessories,
-        status: 'RESERVED',
-        penalty_amount: 0,
-      }));
-      await client.from('rental_agreement_items').insert(newItemsPayload);
+      targetItems.forEach((it, idx) => {
+        const values = {
+          model_id: it.model_id,
+          vehicle_id: null,
+          daily_price: Number(modelMap.get(it.model_id).daily_rent_price),
+          rental_days: rentalDays,
+          discount_amount:
+            idx === 0
+              ? promoResult.discount_amount - perItemDiscount * (targetItems.length - 1)
+              : perItemDiscount,
+          accessories: it.accessories,
+          status: 'RESERVED',
+          penalty_amount: 0,
+        };
+        const reuse = activeOldItems[idx];
+        if (reuse) {
+          ops.push({
+            op: 'update',
+            table: 'rental_agreement_items',
+            label: 'replace booking item',
+            match: { item_id: reuse.item_id, agreement_id: agreementId },
+            min_rows: 1,
+            values,
+          });
+        } else {
+          ops.push({
+            op: 'insert',
+            table: 'rental_agreement_items',
+            values: { agreement_id: agreementId, ...values },
+          });
+        }
+      });
+
+      for (const extra of activeOldItems.slice(targetItems.length)) {
+        ops.push({
+          op: 'update',
+          table: 'rental_agreement_items',
+          match: { item_id: extra.item_id, agreement_id: agreementId },
+          values: { status: 'CANCELLED', vehicle_id: null },
+        });
+      }
     } else {
-      for (const oldItem of agreement.items || []) {
-        await client
-          .from('rental_agreement_items')
-          .update({ rental_days: rentalDays })
-          .eq('item_id', oldItem.item_id);
+      for (const oldItem of activeOldItems) {
+        ops.push({
+          op: 'update',
+          table: 'rental_agreement_items',
+          match: { item_id: oldItem.item_id },
+          values: { rental_days: rentalDays },
+        });
       }
     }
+
+    await applyWritePlan(client, ops);
 
     return {
       message: 'Chỉnh sửa đơn đặt thành công',
@@ -876,23 +952,54 @@ export class RentalAgreementsService {
       }
     }
 
-    // Release previously assigned vehicle if re-assigning
-    if (item.vehicle_id && item.vehicle_id !== dto.vehicle_id) {
-      await client
-        .from('vehicles')
-        .update({ status: 'AVAILABLE' })
-        .eq('vehicle_id', item.vehicle_id);
+    if (item.status === 'CANCELLED') {
+      throw new BadRequestException('Hạng mục này đã bị hủy, không thể gán xe');
     }
 
-    await client
-      .from('rental_agreement_items')
-      .update({ vehicle_id: dto.vehicle_id })
-      .eq('item_id', dto.item_id);
+    // [BE1-11] Ghi trong MỘT transaction, các bước chặn đặt đầu:
+    // 1. hợp đồng vẫn còn PENDING_DEPOSIT / CONFIRMED (không gán xe cho đơn vừa bị huỷ);
+    // 2. xe mới vẫn AVAILABLE lúc ghi (không bị đơn khác giành mất).
+    const ops: WritePlanOp[] = [
+      {
+        op: 'update',
+        table: 'rental_agreements',
+        label: 'agreement still open for assignment',
+        match: {
+          agreement_id: agreement.agreement_id,
+          status: { in: ['CONFIRMED', 'PENDING_DEPOSIT'] },
+        },
+        min_rows: 1,
+        values: { updated_at: new Date().toISOString() },
+      },
+      {
+        op: 'update',
+        table: 'vehicles',
+        label: 'reserve assigned vehicle',
+        match: { vehicle_id: dto.vehicle_id, status: 'AVAILABLE' },
+        min_rows: 1,
+        values: { status: 'RESERVED' },
+      },
+      {
+        op: 'update',
+        table: 'rental_agreement_items',
+        label: 'assign item vehicle',
+        match: { item_id: dto.item_id, agreement_id: agreement.agreement_id },
+        min_rows: 1,
+        values: { vehicle_id: dto.vehicle_id },
+      },
+    ];
 
-    await client
-      .from('vehicles')
-      .update({ status: 'RESERVED' })
-      .eq('vehicle_id', dto.vehicle_id);
+    // Release previously assigned vehicle if re-assigning (chỉ khi xe đó còn đang giữ chỗ)
+    if (item.vehicle_id && item.vehicle_id !== dto.vehicle_id) {
+      ops.push({
+        op: 'update',
+        table: 'vehicles',
+        match: { vehicle_id: item.vehicle_id, status: 'RESERVED' },
+        values: { status: 'AVAILABLE' },
+      });
+    }
+
+    await applyWritePlan(client, ops);
 
     return {
       success: true,
@@ -1071,16 +1178,17 @@ export class RentalAgreementsService {
     }
 
     const extraDays = Math.max(1, Math.ceil((newReturnMs - oldReturnMs) / DAY_MS));
-    const items = agreement.items || [];
+    const items = (agreement.items || []).filter((it: any) => it.status !== 'CANCELLED');
 
     // Check insurance and maintenance ODO thresholds on every currently rented vehicle
     for (const item of items) {
       if (!item.vehicle_id) continue;
-      const { data: vehicle } = await client
+      const { data: vehicle, error: vehicleError } = await client
         .from('vehicles')
         .select('*')
         .eq('vehicle_id', item.vehicle_id)
-        .single();
+        .maybeSingle();
+      this.throwIfReadError(vehicleError, 'thông tin xe');
 
       if (vehicle) {
         if (vehicle.insurance_expiry_date) {
@@ -1103,27 +1211,40 @@ export class RentalAgreementsService {
     }
 
     let additionalRentalAmount = 0;
+    const itemOps: WritePlanOp[] = [];
     for (const item of items) {
       additionalRentalAmount += Number(item.daily_price) * extraDays;
-      await client
-        .from('rental_agreement_items')
-        .update({ rental_days: Number(item.rental_days) + extraDays })
-        .eq('item_id', item.item_id);
+      itemOps.push({
+        op: 'update',
+        table: 'rental_agreement_items',
+        label: 'extend item',
+        match: { item_id: item.item_id, agreement_id: agreementId },
+        min_rows: 1,
+        values: { rental_days: Number(item.rental_days) + extraDays },
+      });
     }
 
     const newTotalRentalAmount = Number(agreement.total_rental_amount) + additionalRentalAmount;
     const newRemainingAmount = Number(agreement.remaining_amount) + additionalRentalAmount;
 
-    await client
-      .from('rental_agreements')
-      .update({
-        expected_return_at: dto.new_expected_return_at,
-        total_rental_amount: newTotalRentalAmount,
-        remaining_amount: newRemainingAmount,
-        payment_status: newRemainingAmount > 0 ? 'DEPOSITED' : agreement.payment_status,
-        note: dto.note || agreement.note,
-      })
-      .eq('agreement_id', agreementId);
+    // [BE1-11] Hợp đồng và các hạng mục ghi cùng một transaction; hợp đồng phải còn CHECKED_OUT lúc ghi
+    await applyWritePlan(client, [
+      {
+        op: 'update',
+        table: 'rental_agreements',
+        label: 'extend rental',
+        match: { agreement_id: agreementId, status: 'CHECKED_OUT' },
+        min_rows: 1,
+        values: {
+          expected_return_at: dto.new_expected_return_at,
+          total_rental_amount: newTotalRentalAmount,
+          remaining_amount: newRemainingAmount,
+          payment_status: newRemainingAmount > 0 ? 'DEPOSITED' : agreement.payment_status,
+          note: dto.note || agreement.note,
+        },
+      },
+      ...itemOps,
+    ]);
 
     // Check if extending causes an upcoming slot shortage at return_branch_id (Scenario 3 & 10 warning)
     let shortageWarning = false;
@@ -1191,14 +1312,22 @@ export class RentalAgreementsService {
       );
     }
 
-    await client
-      .from('rental_agreements')
-      .update({
-        status: 'CONFIRMED',
-        payment_status: 'DEPOSITED',
-        booking_expires_at: null,
-      })
-      .eq('agreement_id', agreementId);
+    // [BE1-11] Chỉ chuyển CONFIRMED khi đơn VẪN còn PENDING_DEPOSIT lúc ghi: nếu tác vụ
+    // định kỳ vừa huỷ đơn hết hạn giữ chỗ thì không được làm đơn đó "sống lại" (409).
+    await applyWritePlan(client, [
+      {
+        op: 'update',
+        table: 'rental_agreements',
+        label: 'confirm deposit',
+        match: { agreement_id: agreementId, status: 'PENDING_DEPOSIT' },
+        min_rows: 1,
+        values: {
+          status: 'CONFIRMED',
+          payment_status: 'DEPOSITED',
+          booking_expires_at: null,
+        },
+      },
+    ]);
 
     if (agreement.promotion_id) {
       await this.safeIncrementPromotionUsage(agreement.promotion_id);
@@ -1234,16 +1363,27 @@ export class RentalAgreementsService {
       throw new NotFoundException(`Không tìm thấy hợp đồng thuê '${agreementId}'`);
     }
 
+    if (agreement.status === 'CANCELLED') {
+      throw new ConflictException('Hợp đồng đã bị hủy, không thể ghi nhận thanh toán tiền thuê');
+    }
+
     const newRemaining = Math.max(0, Number(agreement.remaining_amount) - Number(amount));
     const paymentStatus = newRemaining === 0 ? 'FULLY_PAID' : 'DEPOSITED';
 
-    await client
-      .from('rental_agreements')
-      .update({
-        remaining_amount: newRemaining,
-        payment_status: paymentStatus,
-      })
-      .eq('agreement_id', agreementId);
+    // [BE1-11] Ghi có kiểm tra lỗi và chặn đơn vừa bị hủy trong lúc xử lý
+    await applyWritePlan(client, [
+      {
+        op: 'update',
+        table: 'rental_agreements',
+        label: 'record rental payment',
+        match: { agreement_id: agreementId, status: { neq: 'CANCELLED' } },
+        min_rows: 1,
+        values: {
+          remaining_amount: newRemaining,
+          payment_status: paymentStatus,
+        },
+      },
+    ]);
 
     return {
       success: true,
@@ -1417,6 +1557,14 @@ export class RentalAgreementsService {
   /**
    * [FR-17 / Section 6.7 & 6.11 / Scenario 12] Evaluate Overdue Agreements (Past 20:00 + Grace)
    * and Unrecovered Vehicles (>24h -> INCIDENT_PROCESSING & Vehicle LOST)
+   *
+   * [BE1-10]
+   * - Mốc 20:00 tính theo giờ Việt Nam (UTC+7) của ngày trả dự kiến, không phải giờ UTC.
+   *   Nếu giờ trả đã hẹn muộn hơn 20:00 thì lấy giờ đã hẹn làm mốc.
+   * - Hàm này KHÔNG ghi nợ LATE_RETURN. Nợ trễ hạn chỉ ghi một lần, lúc nhận xe trả
+   *   (OperationsService.processCheckin), nên trễ rồi trả xe không bị ghi nợ hai lần.
+   * - Chuyển sự cố ghi trong một transaction, chỉ khi hợp đồng vẫn còn CHECKED_OUT, và chỉ
+   *   đánh dấu LOST các xe còn ở ngoài (hạng mục CHECKED_OUT).
    */
   async evaluateOverdueAndIncidents(options?: {
     nowIso?: string;
@@ -1433,69 +1581,87 @@ export class RentalAgreementsService {
     const graceHours = options?.graceHours ?? 2;
     const lostThresholdHours = options?.lostThresholdHours ?? 24;
 
-    const { data: activeAgreements } = await client
+    const { data: activeAgreements, error } = await client
       .from('rental_agreements')
       .select('*, items:rental_agreement_items(*)')
       .eq('status', 'CHECKED_OUT');
+    this.throwIfReadError(error, 'danh sách hợp đồng đang thuê');
 
     const flaggedOverdue: string[] = [];
     const incidentAgreements: string[] = [];
 
     for (const ag of activeAgreements || []) {
-      const returnDateStr = String(ag.expected_return_at).slice(0, 10);
-      const standardDeadlineMs =
-        new Date(`${returnDateStr}T${String(standardReturnHour).padStart(2, '0')}:00:00Z`).getTime() +
-        graceHours * 3_600_000;
-
-      if (nowMs <= standardDeadlineMs) {
+      const deadlineMs = this.computeOverdueDeadlineMs(
+        ag.expected_return_at,
+        standardReturnHour,
+        graceHours,
+      );
+      if (isNaN(deadlineMs) || nowMs <= deadlineMs) {
         continue;
       }
 
-      const overdueHours = (nowMs - standardDeadlineMs) / 3_600_000;
-      const lateDays = Math.max(1, Math.ceil(overdueHours / 24));
-      const items = ag.items || [];
-      const dailySum = items.reduce((sum: number, it: any) => sum + Number(it.daily_price || 0), 0);
-      const overdueFee = dailySum * lateDays;
-
-      if (overdueHours >= lostThresholdHours) {
-        // Transition to INCIDENT_PROCESSING and mark vehicles as LOST (Scenario 12)
-        await client
-          .from('rental_agreements')
-          .update({
-            status: 'INCIDENT_PROCESSING',
-          })
-          .eq('agreement_id', ag.agreement_id);
-
-        for (const it of items) {
-          if (it.vehicle_id) {
-            await client
-              .from('vehicles')
-              .update({ status: 'LOST' })
-              .eq('vehicle_id', it.vehicle_id);
-          }
-        }
-
-        await client.from('receivable_debts').insert({
-          customer_id: ag.customer_id,
-          agreement_id: ag.agreement_id,
-          debt_type: 'LATE_RETURN',
-          amount: overdueFee,
-          description: `Overdue >24h unrecovered vehicle incident (${lateDays} late days)`,
-          status: 'UNPAID',
-        });
-
-        await client
-          .from('customers')
-          .update({ is_restricted: true })
-          .eq('customer_id', ag.customer_id);
-
-        incidentAgreements.push(ag.agreement_id);
-      } else {
+      const overdueHours = (nowMs - deadlineMs) / HOUR_MS;
+      if (overdueHours < lostThresholdHours) {
         flaggedOverdue.push(ag.agreement_id);
+        continue;
       }
+
+      // Transition to INCIDENT_PROCESSING and mark vehicles still out as LOST (Scenario 12)
+      const ops: WritePlanOp[] = [
+        {
+          op: 'update',
+          table: 'rental_agreements',
+          label: 'flag unrecovered vehicle incident',
+          match: { agreement_id: ag.agreement_id, status: 'CHECKED_OUT' },
+          min_rows: 1,
+          values: { status: 'INCIDENT_PROCESSING' },
+        },
+      ];
+      for (const it of ag.items || []) {
+        if (it.vehicle_id && it.status === 'CHECKED_OUT') {
+          ops.push({
+            op: 'update',
+            table: 'vehicles',
+            match: { vehicle_id: it.vehicle_id },
+            values: { status: 'LOST' },
+          });
+        }
+      }
+      ops.push({
+        op: 'update',
+        table: 'customers',
+        match: { customer_id: ag.customer_id },
+        values: { is_restricted: true },
+      });
+
+      try {
+        await applyWritePlan(client, ops);
+      } catch (err) {
+        // Hợp đồng vừa được trả / xử lý trong lúc quét: bỏ qua, lần quét sau sẽ xét lại
+        if (err instanceof ConflictException) continue;
+        throw err;
+      }
+      incidentAgreements.push(ag.agreement_id);
     }
 
     return { flaggedOverdue, incidentAgreements };
+  }
+
+  /**
+   * Mốc tính quá hạn: `standardReturnHour` giờ Việt Nam của ngày trả dự kiến (theo lịch
+   * Việt Nam), hoặc giờ trả đã hẹn nếu muộn hơn, cộng thời gian ân hạn.
+   */
+  private computeOverdueDeadlineMs(
+    expectedReturnAt: string,
+    standardReturnHour: number,
+    graceHours: number,
+  ): number {
+    const expectedMs = new Date(expectedReturnAt).getTime();
+    if (isNaN(expectedMs)) return NaN;
+    const offsetMs = VN_UTC_OFFSET_HOURS * HOUR_MS;
+    const vnDate = new Date(expectedMs + offsetMs).toISOString().slice(0, 10);
+    const standardMs = Date.parse(`${vnDate}T00:00:00Z`) + standardReturnHour * HOUR_MS - offsetMs;
+    return Math.max(expectedMs, standardMs) + graceHours * HOUR_MS;
   }
 
   /**
