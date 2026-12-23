@@ -7,7 +7,9 @@ import {
   NotImplementedException,
 } from '@nestjs/common';
 import { BranchAlertItem, BranchCapacityResponse } from '@shared/types';
+import { randomUUID } from 'node:crypto';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+import { applyWritePlan, WritePlanOp } from '../../core/supabase/write-plan';
 import {
   assertBranchAccess,
   BranchScopedUser,
@@ -369,42 +371,43 @@ export class TransferOrdersService {
       dto.expected_arrival_at,
     );
 
-    // 4. Persist transfer_orders & transfer_order_items
-    const { data: order, error: orderError } = await client
-      .from('transfer_orders')
-      .insert({
-        from_branch_id: dto.from_branch_id,
-        to_branch_id: dto.to_branch_id,
-        created_by: staffId,
-        truck_license_plate: dto.truck_license_plate || null,
-        driver_name: dto.driver_name || null,
-        driver_phone: dto.driver_phone || null,
-        expected_departure_at: dto.expected_departure_at || null,
-        expected_arrival_at: dto.expected_arrival_at || null,
-        status: 'PENDING',
-        note: dto.note || null,
-      })
-      .select('*')
-      .single();
-
-    if (orderError || !order) {
-      throw new BadRequestException(orderError?.message || 'Không thể tạo lệnh điều chuyển');
-    }
-
-    const itemsPayload = uniqueVehicleIds.map((vehicleId) => ({
-      transfer_order_id: order.transfer_order_id,
-      vehicle_id: vehicleId,
-      status: 'PLANNED',
-    }));
-
-    const { data: items } = await client
-      .from('transfer_order_items')
-      .insert(itemsPayload)
-      .select('*');
+    // 4. Persist transfer_orders & transfer_order_items in ONE transaction ([BE1-12]):
+    //    không còn lệnh điều chuyển không có xe khi ghi hạng mục bị lỗi.
+    const transferOrderId = randomUUID();
+    const [order, ...items] = await applyWritePlan(client, [
+      {
+        op: 'insert',
+        table: 'transfer_orders',
+        values: {
+          transfer_order_id: transferOrderId,
+          from_branch_id: dto.from_branch_id,
+          to_branch_id: dto.to_branch_id,
+          created_by: staffId,
+          truck_license_plate: dto.truck_license_plate || null,
+          driver_name: dto.driver_name || null,
+          driver_phone: dto.driver_phone || null,
+          expected_departure_at: dto.expected_departure_at || null,
+          expected_arrival_at: dto.expected_arrival_at || null,
+          status: 'PENDING',
+          note: dto.note || null,
+        },
+      },
+      ...uniqueVehicleIds.map(
+        (vehicleId): WritePlanOp => ({
+          op: 'insert',
+          table: 'transfer_order_items',
+          values: {
+            transfer_order_id: transferOrderId,
+            vehicle_id: vehicleId,
+            status: 'PLANNED',
+          },
+        }),
+      ),
+    ]);
 
     return {
       ...order,
-      items: items || [],
+      items,
     };
   }
 
@@ -491,16 +494,27 @@ export class TransferOrdersService {
         transferOrderId,
       );
 
-      await client.from('transfer_order_items').delete().eq('transfer_order_id', transferOrderId);
+      // [BE1-12] Kiểm tra kết quả ghi. Lệnh còn PENDING nên chưa có xe nào bị giữ;
+      // nếu thêm danh sách mới lỗi thì báo lỗi để người dùng lưu lại.
+      const { error: deleteError } = await client
+        .from('transfer_order_items')
+        .delete()
+        .eq('transfer_order_id', transferOrderId);
+      if (deleteError) {
+        throw new BadRequestException(`Không cập nhật được danh sách xe: ${deleteError.message}`);
+      }
       const itemsPayload = uniqueVehicleIds.map((vehicleId) => ({
         transfer_order_id: transferOrderId,
         vehicle_id: vehicleId,
         status: 'PLANNED',
       }));
-      const { data: insertedItems } = await client
+      const { data: insertedItems, error: insertError } = await client
         .from('transfer_order_items')
         .insert(itemsPayload)
         .select('*');
+      if (insertError) {
+        throw new BadRequestException(`Không cập nhật được danh sách xe: ${insertError.message}`);
+      }
       updatedItems = insertedItems || [];
     }
 
@@ -570,7 +584,10 @@ export class TransferOrdersService {
       );
     }
 
-    const items = order.items || [];
+    const items = (order.items || []).filter((it: any) => it.status !== 'CANCELLED');
+    if (items.length === 0) {
+      throw new BadRequestException('Lệnh điều chuyển không có xe nào để duyệt');
+    }
     // CRITICAL: Re-check destination branch capacity at approval time ([TRANSFER-02])
     const destCap = await this.safeCheckBranchCapacity(order.to_branch_id, items.length);
     if (!destCap.canAccept) {
@@ -580,22 +597,32 @@ export class TransferOrdersService {
     }
 
     const approvedAt = new Date().toISOString();
-    await client
-      .from('transfer_orders')
-      .update({
-        status: 'APPROVED',
-        approved_by: approverStaffId,
-        approved_at: approvedAt,
-      })
-      .eq('transfer_order_id', transferOrderId);
-
-    const vehicleIds = items.map((it: any) => it.vehicle_id);
-    if (vehicleIds.length > 0) {
-      await client
-        .from('vehicles')
-        .update({ status: 'RESERVED' })
-        .in('vehicle_id', vehicleIds);
-    }
+    // [BE1-12] Một transaction: mỗi xe phải còn AVAILABLE lúc giữ chỗ (xe vừa bị gán cho đơn
+    // thuê khác thì cả lệnh không được duyệt, 409) và lệnh phải còn PENDING.
+    await applyWritePlan(client, [
+      ...items.map(
+        (it: any): WritePlanOp => ({
+          op: 'update',
+          table: 'vehicles',
+          label: `reserve transfer vehicle ${it.vehicle_id}`,
+          match: { vehicle_id: it.vehicle_id, status: 'AVAILABLE' },
+          min_rows: 1,
+          values: { status: 'RESERVED' },
+        }),
+      ),
+      {
+        op: 'update',
+        table: 'transfer_orders',
+        label: 'approve transfer order',
+        match: { transfer_order_id: transferOrderId, status: 'PENDING' },
+        min_rows: 1,
+        values: {
+          status: 'APPROVED',
+          approved_by: approverStaffId,
+          approved_at: approvedAt,
+        },
+      },
+    ]);
 
     return {
       success: true,
@@ -639,10 +666,21 @@ export class TransferOrdersService {
       );
     }
 
-    const orderItems = order.items || [];
+    const orderItems = (order.items || []).filter((it: any) => it.status !== 'CANCELLED');
     const nowIso = new Date().toISOString();
+    const dispatchItems = dto.items || [];
 
-    for (const dispatchItem of dto.items || []) {
+    if (dispatchItems.length === 0) {
+      throw new BadRequestException('Cần ghi nhận ít nhất một xe xuất bến');
+    }
+    const dispatchIds = dispatchItems.map((it) => it.vehicle_id);
+    if (new Set(dispatchIds).size !== dispatchIds.length) {
+      throw new BadRequestException('Mỗi xe chỉ được khai một lần khi xuất bến');
+    }
+
+    const itemOps: WritePlanOp[] = [];
+    const vehicleOps: WritePlanOp[] = [];
+    for (const dispatchItem of dispatchItems) {
       const matched = orderItems.find((it: any) => it.vehicle_id === dispatchItem.vehicle_id);
       if (!matched) {
         throw new BadRequestException(
@@ -650,46 +688,89 @@ export class TransferOrdersService {
         );
       }
 
-      const { data: vehicle } = await client
+      const { data: vehicle, error: vehicleError } = await client
         .from('vehicles')
         .select('*')
         .eq('vehicle_id', dispatchItem.vehicle_id)
         .single();
+      if (vehicleError || !vehicle) {
+        throw new BadRequestException(
+          `Không đọc được thông tin xe '${dispatchItem.vehicle_id}': ${vehicleError?.message || 'không tìm thấy'}`,
+        );
+      }
 
-      if (vehicle && dispatchItem.odometer_at_dispatch < Number(vehicle.odometer || 0)) {
+      if (dispatchItem.odometer_at_dispatch < Number(vehicle.odometer || 0)) {
         throw new BadRequestException(
           `ODO lúc xuất phát (${dispatchItem.odometer_at_dispatch}) không được nhỏ hơn ODO hiện tại của xe (${vehicle.odometer})`,
         );
       }
 
-      await client
-        .from('transfer_order_items')
-        .update({
+      itemOps.push({
+        op: 'update',
+        table: 'transfer_order_items',
+        label: `dispatch transfer item ${dispatchItem.vehicle_id}`,
+        match: { transfer_item_id: matched.transfer_item_id, status: 'PLANNED' },
+        min_rows: 1,
+        values: {
           odometer_at_dispatch: dispatchItem.odometer_at_dispatch,
           dispatched_at: nowIso,
           status: 'DISPATCHED',
-        })
-        .eq('transfer_item_id', matched.transfer_item_id);
-
-      await client
-        .from('vehicles')
-        .update({
+        },
+      });
+      vehicleOps.push({
+        op: 'update',
+        table: 'vehicles',
+        label: `vehicle ${dispatchItem.vehicle_id} leaves source branch`,
+        match: { vehicle_id: dispatchItem.vehicle_id, status: 'RESERVED' },
+        min_rows: 1,
+        values: {
           status: 'IN_TRANSIT',
           odometer: dispatchItem.odometer_at_dispatch,
-        })
-        .eq('vehicle_id', dispatchItem.vehicle_id);
+        },
+      });
     }
 
-    await client
-      .from('transfer_orders')
-      .update({ status: 'IN_TRANSIT' })
-      .eq('transfer_order_id', transferOrderId);
+    // Xe đã duyệt nhưng không lên xe tải: huỷ hạng mục và nhả xe ở trạm nguồn,
+    // để xe không bị kẹt RESERVED khi lệnh đã xuất phát.
+    const leftBehind = orderItems.filter((it: any) => !dispatchIds.includes(it.vehicle_id));
+    const releaseOps: WritePlanOp[] = [];
+    for (const it of leftBehind) {
+      releaseOps.push({
+        op: 'update',
+        table: 'transfer_order_items',
+        match: { transfer_item_id: it.transfer_item_id, status: 'PLANNED' },
+        values: { status: 'CANCELLED' },
+      });
+      releaseOps.push({
+        op: 'update',
+        table: 'vehicles',
+        match: { vehicle_id: it.vehicle_id, status: 'RESERVED' },
+        values: { status: 'AVAILABLE' },
+      });
+    }
+
+    // [BE1-12] Một transaction. Các bước chặn đặt trước: hạng mục còn PLANNED, xe còn RESERVED
+    // (chặn xuất phát hai lần), lệnh còn APPROVED; sau đó mới nhả xe không lên xe tải.
+    await applyWritePlan(client, [
+      ...itemOps,
+      ...vehicleOps,
+      {
+        op: 'update',
+        table: 'transfer_orders',
+        label: 'dispatch transfer order',
+        match: { transfer_order_id: transferOrderId, status: 'APPROVED' },
+        min_rows: 1,
+        values: { status: 'IN_TRANSIT' },
+      },
+      ...releaseOps,
+    ]);
 
     return {
       success: true,
       message: 'Đã xuất phát đoàn xe, các xe chuyển sang IN_TRANSIT',
       transfer_order_id: transferOrderId,
       status: 'IN_TRANSIT',
+      left_behind_vehicle_ids: leftBehind.map((it: any) => it.vehicle_id),
     };
   }
 
@@ -725,18 +806,45 @@ export class TransferOrdersService {
       );
     }
 
-    const orderItems = order.items || [];
+    // Chỉ các xe đã thật sự xuất bến mới cần khai ở trạm đích
+    const dispatchedItems = (order.items || []).filter((it: any) => it.status === 'DISPATCHED');
     const nowIso = new Date().toISOString();
+    const receivedItems = dto.items || [];
+    const missingIds = Array.from(new Set(dto.missing_vehicle_ids || []));
+    const receivedIds = receivedItems.map((it) => it.vehicle_id);
 
-    // First validate all ODO readings before applying updates
-    for (const recvItem of dto.items || []) {
-      const matched = orderItems.find((it: any) => it.vehicle_id === recvItem.vehicle_id);
-      if (!matched) {
+    if (new Set(receivedIds).size !== receivedIds.length) {
+      throw new BadRequestException('Mỗi xe chỉ được khai một lần khi nhận');
+    }
+    const declaredTwice = receivedIds.filter((id) => missingIds.includes(id));
+    if (declaredTwice.length > 0) {
+      throw new BadRequestException(
+        `Xe '${declaredTwice[0]}' không thể vừa được nhận vừa bị khai thiếu`,
+      );
+    }
+
+    // [BE1-12] Bắt buộc khai đủ mọi xe đã xuất bến: nhận được, hoặc khai thiếu (MISSING)
+    for (const id of [...receivedIds, ...missingIds]) {
+      if (!dispatchedItems.some((it: any) => it.vehicle_id === id)) {
         throw new BadRequestException(
-          `Xe '${recvItem.vehicle_id}' không thuộc lệnh điều chuyển '${transferOrderId}'`,
+          `Xe '${id}' không thuộc lệnh điều chuyển '${transferOrderId}' hoặc chưa xuất bến`,
         );
       }
+    }
+    const undeclared = dispatchedItems.filter(
+      (it: any) => !receivedIds.includes(it.vehicle_id) && !missingIds.includes(it.vehicle_id),
+    );
+    if (undeclared.length > 0) {
+      throw new BadRequestException(
+        `Cần khai đủ mọi xe của lệnh điều chuyển: còn ${undeclared.length} xe chưa khai nhận hoặc khai thiếu (${undeclared
+          .map((it: any) => it.vehicle_id)
+          .join(', ')})`,
+      );
+    }
 
+    // Validate all ODO readings before writing anything
+    for (const recvItem of receivedItems) {
+      const matched = dispatchedItems.find((it: any) => it.vehicle_id === recvItem.vehicle_id);
       const dispatchOdo = Number(matched.odometer_at_dispatch ?? 0);
       if (recvItem.odometer_at_receipt < dispatchOdo) {
         throw new BadRequestException(
@@ -745,44 +853,87 @@ export class TransferOrdersService {
       }
     }
 
-    for (const recvItem of dto.items || []) {
-      const matched = orderItems.find((it: any) => it.vehicle_id === recvItem.vehicle_id);
+    const itemOps: WritePlanOp[] = [];
+    const vehicleOps: WritePlanOp[] = [];
+    for (const recvItem of receivedItems) {
+      const matched = dispatchedItems.find((it: any) => it.vehicle_id === recvItem.vehicle_id);
       const isDamaged = recvItem.is_damaged === true;
 
-      await client
-        .from('transfer_order_items')
-        .update({
+      itemOps.push({
+        op: 'update',
+        table: 'transfer_order_items',
+        label: `receive transfer item ${recvItem.vehicle_id}`,
+        match: { transfer_item_id: matched.transfer_item_id, status: 'DISPATCHED' },
+        min_rows: 1,
+        values: {
           odometer_at_receipt: recvItem.odometer_at_receipt,
           received_at: nowIso,
           status: isDamaged ? 'DAMAGED' : 'RECEIVED',
           condition_note: recvItem.condition_note || null,
-        })
-        .eq('transfer_item_id', matched.transfer_item_id);
-
-      await client
-        .from('vehicles')
-        .update({
+        },
+      });
+      vehicleOps.push({
+        op: 'update',
+        table: 'vehicles',
+        match: { vehicle_id: recvItem.vehicle_id },
+        values: {
           current_branch_id: order.to_branch_id,
           status: isDamaged ? 'MAINTENANCE' : 'AVAILABLE',
           odometer: recvItem.odometer_at_receipt,
-        })
-        .eq('vehicle_id', recvItem.vehicle_id);
+        },
+      });
     }
 
-    await client
-      .from('transfer_orders')
-      .update({
-        status: 'COMPLETED',
-        completed_at: nowIso,
-      })
-      .eq('transfer_order_id', transferOrderId);
+    // Xe không đến trạm đích: hạng mục MISSING, xe LOST (không còn kẹt IN_TRANSIT)
+    for (const id of missingIds) {
+      const matched = dispatchedItems.find((it: any) => it.vehicle_id === id);
+      itemOps.push({
+        op: 'update',
+        table: 'transfer_order_items',
+        label: `mark transfer item ${id} missing`,
+        match: { transfer_item_id: matched.transfer_item_id, status: 'DISPATCHED' },
+        min_rows: 1,
+        values: {
+          status: 'MISSING',
+          condition_note: dto.missing_note || 'Không có mặt khi trạm đích tiếp nhận',
+        },
+      });
+      vehicleOps.push({
+        op: 'update',
+        table: 'vehicles',
+        match: { vehicle_id: id, status: 'IN_TRANSIT' },
+        values: { status: 'LOST' },
+      });
+    }
+
+    // [BE1-12] Một transaction. Thứ tự: giành từng hạng mục (chặn nhận hai lần), cập nhật xe,
+    // rồi mới hoàn tất lệnh (trigger chỉ đụng hạng mục RECEIVED / DAMAGED).
+    await applyWritePlan(client, [
+      ...itemOps,
+      ...vehicleOps,
+      {
+        op: 'update',
+        table: 'transfer_orders',
+        label: 'complete transfer order',
+        match: { transfer_order_id: transferOrderId, status: 'IN_TRANSIT' },
+        min_rows: 1,
+        values: {
+          status: 'COMPLETED',
+          completed_at: nowIso,
+        },
+      },
+    ]);
 
     return {
       success: true,
-      message: 'Đã hoàn tất lệnh điều chuyển và các xe đã đến chi nhánh đích',
+      message:
+        missingIds.length > 0
+          ? `Đã hoàn tất lệnh điều chuyển, ${missingIds.length} xe được ghi nhận thiếu (MISSING)`
+          : 'Đã hoàn tất lệnh điều chuyển và các xe đã đến chi nhánh đích',
       transfer_order_id: transferOrderId,
       status: 'COMPLETED',
       completed_at: nowIso,
+      missing_vehicle_ids: missingIds,
     };
   }
 
@@ -819,28 +970,38 @@ export class TransferOrdersService {
     }
 
     const items = order.items || [];
-    if (order.status === 'APPROVED' && items.length > 0) {
-      const vehicleIds = items.map((it: any) => it.vehicle_id);
-      await client
-        .from('vehicles')
-        .update({ status: 'AVAILABLE' })
-        .in('vehicle_id', vehicleIds);
-    }
-
+    // [BE1-12] Một transaction; lệnh phải còn PENDING / APPROVED lúc ghi (không huỷ lệnh vừa xuất phát)
+    const ops: WritePlanOp[] = [
+      {
+        op: 'update',
+        table: 'transfer_orders',
+        label: 'cancel transfer order',
+        match: { transfer_order_id: transferOrderId, status: { in: ['PENDING', 'APPROVED'] } },
+        min_rows: 1,
+        values: {
+          status: 'CANCELLED',
+          note: reason ? `${order.note ? order.note + ' | ' : ''}Cancelled: ${reason}` : order.note,
+        },
+      },
+    ];
     for (const item of items) {
-      await client
-        .from('transfer_order_items')
-        .update({ status: 'CANCELLED' })
-        .eq('transfer_item_id', item.transfer_item_id);
+      ops.push({
+        op: 'update',
+        table: 'transfer_order_items',
+        match: { transfer_item_id: item.transfer_item_id },
+        values: { status: 'CANCELLED' },
+      });
+      // Nhả xe đã giữ chỗ cho lệnh (chỉ khi xe vẫn đang RESERVED)
+      if (order.status === 'APPROVED' && item.status !== 'CANCELLED') {
+        ops.push({
+          op: 'update',
+          table: 'vehicles',
+          match: { vehicle_id: item.vehicle_id, status: 'RESERVED' },
+          values: { status: 'AVAILABLE' },
+        });
+      }
     }
-
-    await client
-      .from('transfer_orders')
-      .update({
-        status: 'CANCELLED',
-        note: reason ? `${order.note ? order.note + ' | ' : ''}Cancelled: ${reason}` : order.note,
-      })
-      .eq('transfer_order_id', transferOrderId);
+    await applyWritePlan(client, ops);
 
     return {
       success: true,

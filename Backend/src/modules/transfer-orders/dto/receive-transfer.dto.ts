@@ -41,4 +41,19 @@ export class ReceiveTransferOrderDto {
   @ValidateNested({ each: true })
   @Type(() => ReceiveItemDto)
   items: ReceiveItemDto[];
+
+  @ApiPropertyOptional({
+    description:
+      'Các xe đã xuất bến nhưng không có mặt khi trạm đích tiếp nhận: hạng mục ghi MISSING, xe chuyển LOST. Mọi xe đã xuất bến phải nằm trong items hoặc danh sách này.',
+    type: [String],
+  })
+  @IsOptional()
+  @IsArray()
+  @IsUUID(undefined, { each: true })
+  missing_vehicle_ids?: string[];
+
+  @ApiPropertyOptional({ description: 'Ghi chú cho các xe bị khai thiếu' })
+  @IsOptional()
+  @IsString()
+  missing_note?: string;
 }
