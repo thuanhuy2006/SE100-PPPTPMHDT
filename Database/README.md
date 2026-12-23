@@ -59,6 +59,11 @@ Toàn bộ 12 bảng dữ liệu đều đã được kích hoạt tính năng *
 2. **Nguyên tắc bất biến (Immutability)**:
    * **Tuyệt đối không sửa đổi** nội dung của các file migration đã được chạy lên môi trường chung (Production / Remote Supabase).
    * Mọi thay đổi về cấu trúc bảng (thêm cột, sửa kiểu dữ liệu) phải được viết trong một file migration mới tiếp theo.
-3. **Cách áp dụng migration vào Supabase**:
+3. **Cách áp dụng migration & seed vào Supabase**:
    * Mở giao diện **Supabase Dashboard** $\rightarrow$ **SQL Editor**.
-   * Sao chép nội dung file migration và nhấn **RUN**.
+   * Nếu database của bạn đã chạy `001`–`003` và cần đồng bộ lên `011` + nạp dữ liệu mẫu một lần: mở [`Database/supabase_sync_and_seed.sql`](file:///c:/Github/SE100-PPPTPMHDT/Database/supabase_sync_and_seed.sql), dán toàn bộ vào SQL Editor và nhấn **RUN** (script hoàn toàn idempotent, chạy lại trên DB đã có `011` cũng an toàn).
+   * Hoặc chạy tuần tự các file trong `Database/migrations/` (`001` đến `011`, theo thứ tự ở mục 4 bên dưới) rồi chạy [`Database/seed.sql`](file:///c:/Github/SE100-PPPTPMHDT/Database/seed.sql).
+4. **Thứ tự migration hiện có và hai file số `010`**:
+   * Thứ tự chạy: `001` → `009` → `010_vehicle_gps_revoke_public_read.sql` → `010_maintenance_vehicle_sync_trigger.sql` → `011_atomic_write_plan.sql`.
+   * Có **hai file cùng số `010`** do hai PR được gộp song song. Hai file không phụ thuộc nhau (một file thu hồi quyền đọc GPS công khai, một file tạo trigger bảo dưỡng cần bảng của `009`), đều idempotent nên chạy theo thứ tự nào cũng được.
+   * **Không đổi tên** hai file này: cả hai đã được chạy tay trên Supabase chung, repo không có bảng theo dõi phiên bản migration, và theo nguyên tắc bất biến ở trên thì file đã chạy giữ nguyên. Migration tiếp theo dùng số **`012`**.

@@ -141,7 +141,7 @@ export default function CreateTransferPage() {
           Khởi tạo lệnh điều chuyển xe
         </h1>
         <p className="text-sm text-muted mt-0.5">
-          Dữ liệu trực tiếp: tự động kiểm tra sức chứa bãi xe đích theo thời gian thực để ngăn quá tải
+          Tự động kiểm tra sức chứa bãi xe đích theo thời gian thực để ngăn quá tải
         </p>
       </div>
 
@@ -217,7 +217,7 @@ export default function CreateTransferPage() {
         <div className="space-y-2 pt-2 border-t border-hairline">
           <div className="flex justify-between items-center">
             <label className="text-xs font-medium text-muted">
-              Chọn danh sách xe sẵn sàng (`AVAILABLE`) tại trạm xuất phát:
+              Chọn danh sách xe sẵn sàng tại trạm xuất phát:
             </label>
             <span className="text-xs text-subtle font-mono">
               Tổng số xe trống: {availableVehicles.length}
@@ -316,7 +316,7 @@ export default function CreateTransferPage() {
             disabled={submitting || isOverflow || selectedVehicleIds.length === 0}
             className="h-10 px-6 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 shadow-sm"
           >
-            {submitting ? 'Đang gửi Backend...' : 'Gửi lệnh điều chuyển (Chờ duyệt)'}
+            {submitting ? 'Đang tạo lệnh...' : 'Gửi lệnh điều chuyển (Chờ duyệt)'}
           </button>
         </div>
       </form>

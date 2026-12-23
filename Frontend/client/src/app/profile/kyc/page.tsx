@@ -3,15 +3,38 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ArrowRight, CheckCircle2, ShieldCheck, UploadCloud } from 'lucide-react';
-import type { Customer, KycStatus, LicenseClass, UpdateCustomerDto } from '@shared/types';
+import type {
+  Customer,
+  OcrDocumentType,
+  OcrExtractResponse,
+  KycStatus,
+  LicenseClass,
+  ReceivableDebt,
+  UpdateCustomerDto,
+} from '@shared/types';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/auth-context';
-import { fetchCustomerProfile, updateCustomerKyc } from '@/services/api';
-import { IS_DEMO_MODE } from '@/services/demo-store';
+import { useToast } from '@/components/ToastProvider';
+import { useLanguage } from '@/i18n/LanguageContext';
+import DebtsPanel from '@/components/DebtsPanel';
+import {
+  extractDocumentOcr,
+  fetchCustomerProfile,
+  fetchMyDebts,
+  getKycImageUrl,
+  updateCustomerKyc,
+  uploadKycImage,
+} from '@/services/api';
 
 type IdType = 'CCCD' | 'PASSPORT';
 type ImgKey = 'front' | 'back' | 'license';
+
+interface OcrState {
+  loading: boolean;
+  result?: OcrExtractResponse;
+  error?: string;
+}
 
 interface ImgState {
   url: string;
@@ -19,22 +42,12 @@ interface ImgState {
 }
 
 const MAX_BYTES = 5 * 1024 * 1024;
-const LICENSE_OPTIONS: { value: LicenseClass; label: string }[] = [
-  { value: 'A1', label: 'Hạng A1 (đến 125cc / Xe điện)' },
-  { value: 'A', label: 'Hạng A (tất cả phân khối)' },
-  { value: 'A2', label: 'Hạng A2 (mô tô phân khối lớn)' },
-  { value: 'INTERNATIONAL', label: 'Bằng quốc tế (IDP 1968)' },
-];
-const KYC_UI: Record<KycStatus, { label: string; badge: string; done: number }> = {
-  PENDING: { label: 'Chờ duyệt', badge: 'bg-[#ffc709]/25 text-[#7A5100]', done: 1 },
-  PRE_VERIFIED: { label: 'Đã xác minh online', badge: 'bg-[#ff8800]/15 text-[#ff8800]', done: 2 },
-  ORIGINAL_VERIFIED: { label: 'Đã xác minh đầy đủ', badge: 'bg-[#12a05c]/15 text-[#0F884E]', done: 3 },
+const LICENSE_VALUES: LicenseClass[] = ['A1', 'A', 'A2', 'INTERNATIONAL'];
+const KYC_UI: Record<KycStatus, { badge: string; done: number }> = {
+  PENDING: { badge: 'bg-[#ffc709]/25 text-[#7A5100]', done: 1 },
+  PRE_VERIFIED: { badge: 'bg-[#ff8800]/15 text-[#ff8800]', done: 2 },
+  ORIGINAL_VERIFIED: { badge: 'bg-[#12a05c]/15 text-[#0F884E]', done: 3 },
 };
-const KYC_STEPS = [
-  { title: 'Gửi hồ sơ online', sub: 'Tải ảnh CCCD/Hộ chiếu và bằng lái' },
-  { title: 'Xác minh sơ bộ', sub: 'Nhân viên kiểm tra tính hợp lệ' },
-  { title: 'Đối chiếu bản gốc', sub: 'Kiểm tra nhanh tại quầy khi nhận xe' },
-];
 
 const inputCls =
   'min-h-[44px] px-3.5 border border-[#ced4da] rounded-xl text-sm font-medium text-[#141419] bg-[#fafafa] focus:bg-white focus:outline-none focus:border-[#ffc709] focus:ring-2 focus:ring-[#ffc709]/30 w-full transition';
@@ -85,7 +98,9 @@ function ImageSlot({
   onPick: (file: File) => void;
   tall?: boolean;
 }) {
-  const src = img.preview || (img.url && !img.url.startsWith('demo-upload/') ? img.url : '');
+  const { t } = useLanguage();
+  const tk = t.account.kyc;
+  const src = img.preview;
   return (
     <label className="flex flex-col gap-2 cursor-pointer group">
       <span className={labelCls}>{label}</span>
@@ -104,17 +119,17 @@ function ImageSlot({
         ) : img.url ? (
           <span className="inline-flex items-center gap-1.5 text-[#0F884E] font-bold">
             <CheckCircle2 className="w-4 h-4" />
-            Đã tải ảnh lên
+            {tk.imgUploaded}
           </span>
         ) : (
           <>
             <UploadCloud className="w-6 h-6 text-[#8a8a94] group-hover:text-[#ff8800] transition" />
-            <span>Chọn ảnh (JPG, PNG ≤ 5MB)</span>
+            <span>{tk.imgPick}</span>
           </>
         )}
         {(img.url || img.preview) && (
           <span className="absolute left-2.5 bottom-2.5 text-xs font-bold text-[#141419] bg-[#ffc709] px-2.5 py-1 rounded-lg shadow-sm">
-            Đổi ảnh
+            {tk.imgChange}
           </span>
         )}
       </span>
@@ -137,18 +152,75 @@ function ImageSlot({
   );
 }
 
+function OcrPanel({
+  state,
+  canRescan,
+  onRescan,
+}: {
+  state?: OcrState;
+  canRescan: boolean;
+  onRescan: () => void;
+}) {
+  const { t } = useLanguage();
+  const tk = t.account.kyc;
+  if (!state) return null;
+  const res = state.result;
+  const pct = res ? Math.round(res.confidence * 100) : 0;
+  const warn = state.error || res?.warning || (res && res.confidence < 0.6 ? tk.ocrLowConfidence : '');
+  return (
+    <div className="bg-[#fafafa] border border-[#ebebef] rounded-xl px-3.5 py-3 space-y-1.5 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        {state.loading ? (
+          <span className="font-bold text-[#6a6a74]">{tk.ocrScanning}</span>
+        ) : (
+          <>
+            {res && (
+              <span
+                className={`font-bold px-2.5 py-1 rounded-full ${
+                  pct >= 80 ? 'bg-emerald-100 text-emerald-800' : pct >= 50 ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-800'
+                }`}
+              >
+                {tk.ocrConfidence(pct)}
+              </span>
+            )}
+            <button
+              type="button"
+              disabled={!canRescan}
+              onClick={onRescan}
+              className="font-bold text-[#ff8800] hover:underline disabled:opacity-50"
+            >
+              {tk.ocrRescan}
+            </button>
+          </>
+        )}
+      </div>
+      {warn && !state.loading && <p className="text-rose-700 font-semibold">{warn} {tk.ocrManual}</p>}
+      {!state.loading && (
+        <p className="text-[#6a6a74]">
+          {tk.ocrReview}
+        </p>
+      )}
+    </div>
+  );
+}
+
 const emptyImg: ImgState = { url: '', preview: '' };
 
 export default function KycPage() {
   const { user, isAuthenticated, isLoading, updateUser } = useAuth();
+  const toast = useToast();
+  const { t } = useLanguage();
+  const tk = t.account.kyc;
   const customerId = user?.type === 'CUSTOMER' ? user.id : null;
 
   const [profile, setProfile] = useState<Customer | null>(null);
+  const [debts, setDebts] = useState<ReceivableDebt[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [address, setAddress] = useState('');
+  const [dob, setDob] = useState('');
   const [nationality, setNationality] = useState('Việt Nam');
   const [idType, setIdType] = useState<IdType>('CCCD');
   const [idNumber, setIdNumber] = useState('');
@@ -161,6 +233,9 @@ export default function KycPage() {
     back: emptyImg,
     license: emptyImg,
   });
+  const [ocr, setOcr] = useState<Partial<Record<ImgKey, OcrState>>>({});
+  const [uploading, setUploading] = useState(0);
+  const filesRef = useRef<Partial<Record<ImgKey, File>>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
   const [success, setSuccess] = useState(false);
@@ -172,6 +247,7 @@ export default function KycPage() {
     setPhone(c.phone ?? '');
     setEmail(c.email ?? '');
     setAddress(c.address ?? '');
+    setDob(c.date_of_birth?.slice(0, 10) ?? '');
     setNationality(c.nationality ?? 'Việt Nam');
     setIdType(c.id_type ?? 'CCCD');
     setIdNumber(c.id_number ?? '');
@@ -184,18 +260,45 @@ export default function KycPage() {
       back: { url: c.id_back_image_url ?? '', preview: '' },
       license: { url: c.license_image_url ?? '', preview: '' },
     });
+    // Ảnh lưu trong bucket private: lấy signed URL để xem trước.
+    (['front', 'back', 'license'] as ImgKey[]).forEach((key) => {
+      const url = { front: c.id_front_image_url, back: c.id_back_image_url, license: c.license_image_url }[key];
+      if (!url) return;
+      getKycImageUrl(url)
+        .then((signed) => {
+          if (signed) setImgs((p) => (p[key].url === url && !p[key].preview ? { ...p, [key]: { url, preview: signed } } : p));
+        })
+        .catch(() => undefined);
+    });
   }, []);
 
   const load = useCallback(() => {
     if (!customerId) return;
     setLoadError(null);
     setProfile(null);
-    fetchCustomerProfile(customerId)
-      .then(applyProfile)
-      .catch((e: unknown) => setLoadError(e instanceof Error ? e.message : 'Không thể tải hồ sơ'));
+    Promise.all([
+      fetchCustomerProfile(customerId),
+      fetchMyDebts(customerId).catch(() => [] as ReceivableDebt[]),
+    ])
+      .then(([cust, debts]) => {
+        applyProfile(cust);
+        setDebts(debts || []);
+      })
+      .catch((e: unknown) => setLoadError(e instanceof Error ? e.message : tk.loadFailed));
   }, [customerId, applyProfile]);
 
   useEffect(load, [load]);
+
+  // Sau khi thanh toán công nợ: tải lại hồ sơ (is_restricted) + công nợ, không đụng vào form đang sửa.
+  const refreshDebts = useCallback(() => {
+    if (!customerId) return;
+    Promise.all([fetchCustomerProfile(customerId), fetchMyDebts(customerId)])
+      .then(([cust, list]) => {
+        setProfile(cust);
+        setDebts(list || []);
+      })
+      .catch(() => undefined);
+  }, [customerId]);
 
   const imgsRef = useRefValue(imgs);
   useEffect(
@@ -205,45 +308,86 @@ export default function KycPage() {
     [],
   );
 
-  const pickFile = (key: ImgKey, file: File) => {
+  const runOcr = async (key: 'front' | 'license', file: File) => {
+    const docType: OcrDocumentType = key === 'license' ? 'DRIVER_LICENSE' : idType;
+    setOcr((o) => ({ ...o, [key]: { loading: true } }));
+    try {
+      const res = await extractDocumentOcr(file, docType);
+      setOcr((o) => ({ ...o, [key]: { loading: false, result: res } }));
+      // Chỉ điền giá trị OCR không rỗng; mọi trường vẫn sửa tay được.
+      const isoDate = (v?: string | null) => (v && /^\d{4}-\d{2}-\d{2}/.test(v) ? v.slice(0, 10) : '');
+      if (key === 'front') {
+        if (res.full_name) setFullName(res.full_name);
+        if (res.id_number) setIdNumber(res.id_number);
+        if (isoDate(res.date_of_birth)) setDob(isoDate(res.date_of_birth));
+        if (res.nationality) setNationality(res.nationality);
+        if (res.address) setAddress(res.address);
+      } else {
+        if (res.license_number) setLicenseNumber(res.license_number);
+        if (res.license_class) setLicenseClass(res.license_class);
+        if (isoDate(res.issue_date)) setIssueDate(isoDate(res.issue_date));
+        if (isoDate(res.expiry_date)) setExpiryDate(isoDate(res.expiry_date));
+      }
+    } catch (e) {
+      setOcr((o) => ({
+        ...o,
+        [key]: { loading: false, error: e instanceof Error ? e.message : tk.ocrFailed },
+      }));
+    }
+  };
+
+  const pickFile = async (key: ImgKey, file: File) => {
     if (!file.type.startsWith('image/')) {
-      setErrors((e) => ({ ...e, [key]: 'Vui lòng chọn tệp ảnh' }));
+      setErrors((e) => ({ ...e, [key]: tk.errNotImage }));
       return;
     }
     if (file.size > MAX_BYTES) {
-      setErrors((e) => ({ ...e, [key]: 'Ảnh vượt quá 5MB' }));
+      setErrors((e) => ({ ...e, [key]: tk.errTooBig }));
       return;
     }
     setErrors((e) => ({ ...e, [key]: '' }));
     setSuccess(false);
+    filesRef.current[key] = file;
     setImgs((prev) => {
       if (prev[key].preview) URL.revokeObjectURL(prev[key].preview);
-      return {
-        ...prev,
-        [key]: {
-          // TODO [KYC-UPLOAD]: upload to Supabase Storage when Backend exposes an endpoint
-          url: IS_DEMO_MODE ? `demo-upload/${file.name}` : prev[key].url,
-          preview: URL.createObjectURL(file),
-        },
-      };
+      return { ...prev, [key]: { ...prev[key], preview: URL.createObjectURL(file) } };
     });
+    if (key !== 'back') void runOcr(key, file);
+    setUploading((n) => n + 1);
+    try {
+      const path = await uploadKycImage(file, key);
+      setImgs((prev) => ({ ...prev, [key]: { ...prev[key], url: path } }));
+    } catch (e) {
+      setErrors((er) => ({ ...er, [key]: e instanceof Error ? e.message : tk.uploadFailed }));
+    } finally {
+      setUploading((n) => n - 1);
+    }
   };
 
   const validate = (): Record<string, string> => {
     const e: Record<string, string> = {};
-    if (!fullName.trim()) e.fullName = 'Vui lòng nhập họ và tên';
-    if (!phone.trim() || phone.trim().length < 9) e.phone = 'Số điện thoại tối thiểu 9 chữ số';
-    if (email.trim() && !email.includes('@')) e.email = 'Địa chỉ email không hợp lệ';
+    if (!fullName.trim()) e.fullName = tk.errFullName;
+    if (!phone.trim() || phone.trim().length < 9) e.phone = tk.errPhone;
+    if (email.trim() && !email.includes('@')) e.email = tk.errEmail;
     const id = idNumber.trim();
-    if (idType === 'CCCD' && !/^\d{12}$/.test(id)) e.idNumber = 'CCCD phải gồm đúng 12 chữ số';
+    if (idType === 'CCCD' && !/^\d{12}$/.test(id)) e.idNumber = tk.errCccd;
     if (idType === 'PASSPORT' && !/^[A-Za-z0-9]{6,9}$/.test(id))
-      e.idNumber = 'Số hộ chiếu gồm 6–9 chữ cái hoặc chữ số';
-    if (!licenseNumber.trim()) e.licenseNumber = 'Vui lòng nhập số bằng lái';
-    if (!licenseClass) e.licenseClass = 'Vui lòng chọn hạng bằng lái';
+      e.idNumber = tk.errPassport;
+    if (!licenseNumber.trim()) e.licenseNumber = tk.errLicenseNumber;
+    if (!licenseClass) e.licenseClass = tk.errLicenseClass;
     if (expiryDate && issueDate && expiryDate <= issueDate)
-      e.expiryDate = 'Ngày hết hạn phải sau ngày cấp';
+      e.expiryDate = tk.errExpiry;
     return e;
   };
+
+  // Bắt buộc đủ mọi ô + ảnh giấy tờ (mặt sau chỉ với CCCD) mới cho gửi hồ sơ
+  const allFilled =
+    [fullName, phone, email, address, dob, nationality, idNumber, licenseNumber, licenseClass, issueDate, expiryDate].every(
+      (v) => v.trim() !== '',
+    ) &&
+    !!imgs.front.url &&
+    (idType !== 'CCCD' || !!imgs.back.url) &&
+    !!imgs.license.url;
 
   const onSubmit = async (ev: React.FormEvent) => {
     ev.preventDefault();
@@ -260,7 +404,11 @@ export default function KycPage() {
       expiryDate: '',
       ...e,
     }));
-    if (Object.keys(e).length) return;
+    if (Object.keys(e).length || !allFilled) return;
+    if (uploading > 0) {
+      setSubmitError(tk.uploadingWait);
+      return;
+    }
     setSubmitting(true);
     setSuccess(false);
     setSubmitError(null);
@@ -269,6 +417,7 @@ export default function KycPage() {
       phone: phone.trim(),
       email: email.trim() || undefined,
       address: address.trim() || undefined,
+      date_of_birth: dob || undefined,
       nationality: nationality.trim() || undefined,
       id_type: idType,
       id_number: idNumber.trim(),
@@ -293,8 +442,14 @@ export default function KycPage() {
         licenseNumber: updated.license_number,
       });
       setSuccess(true);
+      toast.success(
+        tk.submitOkTitle,
+        tk.submitOkDesc,
+      );
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Gửi hồ sơ thất bại');
+      const msg = err instanceof Error ? err.message : tk.submitFailed;
+      setSubmitError(msg);
+      toast.error(tk.submitFailed, msg);
     } finally {
       setSubmitting(false);
     }
@@ -314,11 +469,11 @@ export default function KycPage() {
     return (
       <Shell>
         <MessageCard
-          title="Đăng nhập để xác minh hồ sơ"
-          text="Cập nhật CCCD/Hộ chiếu và bằng lái một lần để nhận xe nhanh tại mọi trạm MotoRental."
+          title={tk.loginTitle}
+          text={tk.loginDesc}
           action={
             <Link href="/login?redirect=/profile/kyc" className={btn}>
-              Đăng nhập ngay
+              {tk.loginNow}
               <ArrowRight className="w-4 h-4" />
             </Link>
           }
@@ -330,8 +485,8 @@ export default function KycPage() {
     return (
       <Shell>
         <MessageCard
-          title="Khu vực dành cho khách hàng"
-          text="Hồ sơ định danh chỉ áp dụng cho tài khoản khách hàng."
+          title={tk.customerOnlyTitle}
+          text={tk.customerOnlyDesc}
         />
       </Shell>
     );
@@ -340,11 +495,11 @@ export default function KycPage() {
     return (
       <Shell>
         <MessageCard
-          title="Không tải được hồ sơ"
+          title={tk.loadErrorTitle}
           text={loadError}
           action={
             <button type="button" onClick={load} className={btn}>
-              Thử lại
+              {tk.retry}
             </button>
           }
         />
@@ -376,11 +531,11 @@ export default function KycPage() {
     <Shell>
       <div className="space-y-1">
         <span className="text-xs font-bold uppercase tracking-wider text-[#ff8800]">
-          Xác minh tài khoản
+          {tk.headerLabel}
         </span>
-        <h1 className="text-3xl font-bold tracking-tight text-[#141419]">Hồ sơ định danh (KYC)</h1>
+        <h1 className="text-3xl font-bold tracking-tight text-[#141419]">{tk.title}</h1>
         <p className="text-sm text-[#6a6a74]">
-          Xác minh một lần để nhận xe nhanh gọn tại mọi trạm MotoRental.
+          {tk.subtitle}
         </p>
       </div>
 
@@ -391,7 +546,7 @@ export default function KycPage() {
               role="status"
               className="bg-[#12a05c]/10 border border-[#12a05c]/30 text-[#0F884E] text-sm font-bold rounded-2xl px-5 py-4"
             >
-              Đã gửi hồ sơ thành công. Nhân viên sẽ xác minh trong thời gian sớm nhất.
+              {tk.successBanner}
             </div>
           )}
           {submitError && (
@@ -405,12 +560,12 @@ export default function KycPage() {
 
           <fieldset className={fieldset}>
             <legend className="float-left w-full text-lg font-bold text-[#141419]">
-              Thông tin cá nhân
+              {tk.personal}
             </legend>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="fname" className={labelCls}>
-                  Họ và tên <span className="text-rose-500">*</span>
+                  {tk.fullName} <span className="text-rose-500">*</span>
                 </label>
                 <input
                   id="fname"
@@ -418,7 +573,7 @@ export default function KycPage() {
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   aria-invalid={!!errors.fullName}
-                  placeholder="Nhập họ và tên"
+                  placeholder={tk.fullNamePlaceholder}
                   className={inputCls}
                 />
                 {fieldErr('fullName')}
@@ -426,7 +581,7 @@ export default function KycPage() {
 
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="fphone" className={labelCls}>
-                  Số điện thoại <span className="text-rose-500">*</span>
+                  {tk.phone} <span className="text-rose-500">*</span>
                 </label>
                 <input
                   id="fphone"
@@ -434,7 +589,7 @@ export default function KycPage() {
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                   aria-invalid={!!errors.phone}
-                  placeholder="VD: 0912 345 678"
+                  placeholder={tk.phonePlaceholder}
                   className={inputCls}
                 />
                 {fieldErr('phone')}
@@ -442,7 +597,7 @@ export default function KycPage() {
 
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="femail" className={labelCls}>
-                  Email
+                  {tk.email}
                 </label>
                 <input
                   id="femail"
@@ -450,7 +605,7 @@ export default function KycPage() {
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   aria-invalid={!!errors.email}
-                  placeholder="VD: email@domain.com"
+                  placeholder={tk.emailPlaceholder}
                   className={inputCls}
                 />
                 {fieldErr('email')}
@@ -458,14 +613,27 @@ export default function KycPage() {
 
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="fnat" className={labelCls}>
-                  Quốc tịch
+                  {tk.nationality}
                 </label>
                 <input
                   id="fnat"
                   type="text"
                   value={nationality}
                   onChange={(e) => setNationality(e.target.value)}
-                  placeholder="VD: Việt Nam"
+                  placeholder={tk.nationalityPlaceholder}
+                  className={inputCls}
+                />
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="fdob" className={labelCls}>
+                  {tk.dob}
+                </label>
+                <input
+                  id="fdob"
+                  type="date"
+                  value={dob}
+                  onChange={(e) => setDob(e.target.value)}
                   className={inputCls}
                 />
               </div>
@@ -473,14 +641,14 @@ export default function KycPage() {
 
             <div className="flex flex-col gap-1.5">
               <label htmlFor="faddr" className={labelCls}>
-                Địa chỉ liên hệ
+                {tk.address}
               </label>
               <input
                 id="faddr"
                 type="text"
                 value={address}
                 onChange={(e) => setAddress(e.target.value)}
-                placeholder="Nhập địa chỉ thường trú / tạm trú"
+                placeholder={tk.addressPlaceholder}
                 className={inputCls}
               />
             </div>
@@ -488,16 +656,16 @@ export default function KycPage() {
 
           <fieldset className={fieldset}>
             <legend className="float-left w-full text-lg font-bold text-[#141419]">
-              Giấy tờ tùy thân
+              {tk.idSection}
             </legend>
             <div
               role="radiogroup"
-              aria-label="Loại giấy tờ"
+              aria-label={tk.idTypeAria}
               className="inline-flex gap-1 p-1 bg-[#fafafa] border border-[#ebebef] rounded-xl"
             >
               {([
-                ['CCCD', 'CCCD'],
-                ['PASSPORT', 'Hộ chiếu'],
+                ['CCCD', tk.idCccd],
+                ['PASSPORT', tk.idPassport],
               ] as [IdType, string][]).map(([v, l]) => (
                 <label
                   key={v}
@@ -523,7 +691,7 @@ export default function KycPage() {
 
             <div className="flex flex-col gap-1.5">
               <label htmlFor="idn" className={labelCls}>
-                {idType === 'CCCD' ? 'Số CCCD (12 chữ số)' : 'Số hộ chiếu'}
+                {idType === 'CCCD' ? tk.cccdNumber : tk.passportNumber}
               </label>
               <input
                 id="idn"
@@ -539,30 +707,31 @@ export default function KycPage() {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <ImageSlot
-                label="Mặt trước"
+                label={tk.front}
                 img={imgs.front}
                 error={errors.front}
                 onPick={(f) => pickFile('front', f)}
               />
               {idType === 'CCCD' && (
                 <ImageSlot
-                  label="Mặt sau"
+                  label={tk.back}
                   img={imgs.back}
                   error={errors.back}
                   onPick={(f) => pickFile('back', f)}
                 />
               )}
             </div>
+            <OcrPanel state={ocr.front} canRescan={!!filesRef.current.front} onRescan={() => filesRef.current.front && runOcr('front', filesRef.current.front)} />
           </fieldset>
 
           <fieldset className={fieldset}>
             <legend className="float-left w-full text-lg font-bold text-[#141419]">
-              Giấy phép lái xe
+              {tk.licenseSection}
             </legend>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="lic" className={labelCls}>
-                  Số bằng lái
+                  {tk.licenseNumber}
                 </label>
                 <input
                   id="lic"
@@ -576,7 +745,7 @@ export default function KycPage() {
               </div>
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="cls" className={labelCls}>
-                  Hạng bằng lái
+                  {tk.licenseClass}
                 </label>
                 <select
                   id="cls"
@@ -588,10 +757,10 @@ export default function KycPage() {
                   aria-invalid={!!errors.licenseClass}
                   className={inputCls}
                 >
-                  <option value="">-- Chọn hạng bằng lái --</option>
-                  {LICENSE_OPTIONS.map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label}
+                  <option value="">{tk.licenseClassPlaceholder}</option>
+                  {LICENSE_VALUES.map((v) => (
+                    <option key={v} value={v}>
+                      {tk.licenseOptions[v]}
                     </option>
                   ))}
                 </select>
@@ -599,7 +768,7 @@ export default function KycPage() {
               </div>
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="iss" className={labelCls}>
-                  Ngày cấp
+                  {tk.issueDate}
                 </label>
                 <input
                   id="iss"
@@ -611,7 +780,7 @@ export default function KycPage() {
               </div>
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="exp" className={labelCls}>
-                  Ngày hết hạn
+                  {tk.expiryDate}
                 </label>
                 <input
                   id="exp"
@@ -622,32 +791,37 @@ export default function KycPage() {
                   className={inputCls}
                 />
                 {fieldErr('expiryDate') ?? (
-                  <span className="text-xs text-[#8a8a94]">Để trống nếu bằng không thời hạn.</span>
+                  <span className="text-xs text-[#8a8a94]">{tk.expiryHint}</span>
                 )}
               </div>
             </div>
             <ImageSlot
               tall
-              label="Ảnh mặt trước bằng lái"
+              label={tk.licenseFront}
               img={imgs.license}
               error={errors.license}
               onPick={(f) => pickFile('license', f)}
             />
+            <OcrPanel state={ocr.license} canRescan={!!filesRef.current.license} onRescan={() => filesRef.current.license && runOcr('license', filesRef.current.license)} />
+            <p className="text-xs text-[#6a6a74] bg-[#fafafa] border border-[#ebebef] rounded-xl px-3.5 py-2.5">
+              {tk.rule2025}
+            </p>
           </fieldset>
 
+          {!allFilled && <p className="text-right text-xs font-semibold text-rose-600">{tk.fillAll}</p>}
           <div className="flex flex-wrap justify-end gap-3">
             <Link
               href="/my-rentals"
               className="inline-flex items-center justify-center h-12 px-5 rounded-xl border border-[#ced4da] bg-white hover:border-[#141419] font-bold text-sm transition"
             >
-              Quay lại
+              {tk.back_}
             </Link>
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || uploading > 0 || !allFilled}
               className="h-12 px-7 rounded-xl bg-[#ffc709] hover:bg-[#f2ac00] disabled:opacity-60 text-[#141419] font-bold text-sm transition shadow-sm"
             >
-              {submitting ? 'Đang gửi…' : 'Gửi xác minh hồ sơ'}
+              {submitting ? tk.submitting : tk.submit}
             </button>
           </div>
         </form>
@@ -655,15 +829,15 @@ export default function KycPage() {
         <aside className="flex-1 basis-80 min-w-0 space-y-5">
           <div className="bg-white border border-[#ebebef] rounded-2xl p-6 space-y-4 shadow-sm">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="font-bold text-base">Trạng thái xác minh</h2>
+              <h2 className="font-bold text-base">{tk.verifyStatus}</h2>
               <span
                 className={`shrink-0 whitespace-nowrap text-xs font-bold px-2.5 py-1 rounded-full ${kyc.badge}`}
               >
-                {kyc.label}
+                {tk.status[profile.kyc_status ?? 'PENDING']}
               </span>
             </div>
             <ol className="space-y-3.5 list-none">
-              {KYC_STEPS.map((s, i) => (
+              {tk.steps.map((s, i) => (
                 <li key={s.title} className="flex gap-3">
                   <span
                     className={`w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center flex-none ${
@@ -679,24 +853,21 @@ export default function KycPage() {
                 </li>
               ))}
             </ol>
-            {profile.is_restricted && (
-              <p className="text-sm font-semibold text-rose-800 bg-rose-50 border border-rose-200 rounded-xl px-4 py-3">
-                Tài khoản đang tạm khóa đặt xe do còn khoản phí chưa hoàn tất.
-              </p>
-            )}
           </div>
 
           <div className="bg-[#141419] text-white rounded-2xl p-5 space-y-2">
             <span className="inline-flex items-center gap-1.5 text-sm font-bold text-[#ffc709]">
               <ShieldCheck className="w-4 h-4" />
-              Quy định hạng bằng lái
+              {tk.ruleTitle}
             </span>
             <p className="text-xs leading-relaxed text-white/80">
-              Xe đến 125cc (hoặc xe điện đến 11kW) cần bằng A1; xe trên 125cc cần bằng A hoặc A2. Thông tin giấy tờ của bạn được bảo mật và chỉ dùng để đối chiếu khi nhận xe.
+              {tk.ruleBody}
             </p>
           </div>
         </aside>
       </div>
+
+      <DebtsPanel debts={debts} isRestricted={profile.is_restricted} onPaid={refreshDebts} />
     </Shell>
   );
 }

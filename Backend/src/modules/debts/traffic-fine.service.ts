@@ -1,0 +1,240 @@
+import { Injectable, Logger, BadRequestException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { SupabaseService } from '../../core/supabase/supabase.service';
+import { TrafficViolation, TrafficFineScanResult } from '@shared/types';
+
+/**
+ * ============================================================================
+ * TRAFFIC FINE PROVIDER (PHẠT NGUỘI) - BE2-06
+ * ============================================================================
+ * Nguồn tra cứu phạt nguội theo biển số. Có 2 adapter:
+ * - HttpTrafficFineAdapter: gọi API thật cấu hình qua TRAFFIC_FINE_API_URL.
+ * - MockTrafficFineAdapter: dữ liệu giả lập nội bộ để test/demo khi chưa có API key.
+ * ============================================================================
+ */
+export interface TrafficFineProvider {
+  fetchViolations(licensePlates: string[]): Promise<TrafficViolation[]>;
+}
+
+/**
+ * Adapter giả lập: khoảng 1/3 số biển số (chọn cố định theo biển số) có 1 vi phạm "hôm qua 10:00 UTC" với mã cố định theo ngày,
+ * nên quét lại nhiều lần trong ngày luôn trả cùng mã vi phạm (phục vụ test chống trùng).
+ */
+export class MockTrafficFineAdapter implements TrafficFineProvider {
+  constructor(private readonly seed?: TrafficViolation[]) {}
+
+  async fetchViolations(licensePlates: string[]): Promise<TrafficViolation[]> {
+    if (this.seed) {
+      return this.seed.filter((v) => licensePlates.includes(v.license_plate));
+    }
+
+    const yesterday = new Date();
+    yesterday.setUTCDate(yesterday.getUTCDate() - 1);
+    yesterday.setUTCHours(10, 0, 0, 0);
+    const day = yesterday.toISOString().slice(0, 10).replace(/-/g, '');
+
+    const hasViolation = (plate: string) =>
+      [...plate].reduce((sum, ch) => sum + ch.charCodeAt(0), 0) % 3 === 0;
+
+    return licensePlates.filter(hasViolation).map((plate) => ({
+      violation_code: `MOCK-${plate}-${day}`,
+      license_plate: plate,
+      violated_at: yesterday.toISOString(),
+      fine_amount: 800000,
+      location: 'Giả lập - Nút giao Hàng Xanh, TP.HCM',
+      evidence_url: `https://example.com/traffic-fines/MOCK-${plate}-${day}.jpg`,
+    }));
+  }
+}
+
+/**
+ * Adapter gọi API tra cứu phạt nguội thời gian thực.
+ * Kỳ vọng API trả về mảng vi phạm (hoặc { data: [...] }) theo từng biển số.
+ */
+export class HttpTrafficFineAdapter implements TrafficFineProvider {
+  constructor(
+    private readonly apiUrl: string,
+    private readonly apiKey?: string,
+  ) {}
+
+  async fetchViolations(licensePlates: string[]): Promise<TrafficViolation[]> {
+    const results: TrafficViolation[] = [];
+
+    for (const plate of licensePlates) {
+      const url = `${this.apiUrl}?license_plate=${encodeURIComponent(plate)}`;
+      const res = await fetch(url, {
+        headers: this.apiKey ? { 'x-api-key': this.apiKey } : {},
+      });
+
+      if (!res.ok) {
+        throw new Error(`Traffic fine API responded ${res.status} for ${plate}`);
+      }
+
+      const body: any = await res.json();
+      const rows: any[] = Array.isArray(body) ? body : body?.data || [];
+      for (const r of rows) {
+        results.push({
+          violation_code: String(r.violation_code),
+          license_plate: r.license_plate || plate,
+          violated_at: r.violated_at,
+          fine_amount: Number(r.fine_amount) || 0,
+          location: r.location ?? null,
+          evidence_url: r.evidence_url ?? null,
+        });
+      }
+    }
+
+    return results;
+  }
+}
+
+const TRAFFIC_FINE_DUE_DAYS = 7;
+
+/**
+ * ============================================================================
+ * TRAFFIC FINE SERVICE - BE2-06
+ * ============================================================================
+ * Tự động tra cứu phạt nguội, đối chiếu thời điểm vi phạm với thời gian thuê thực tế
+ * [actual_pickup_at, actual_return_at] và sinh công nợ TRAFFIC_FINE (chống trùng lặp).
+ * ============================================================================
+ */
+@Injectable()
+export class TrafficFineService {
+  private readonly logger = new Logger(TrafficFineService.name);
+  private provider: TrafficFineProvider;
+
+  constructor(
+    private readonly supabaseService: SupabaseService,
+    private readonly configService: ConfigService,
+  ) {
+    const apiUrl = this.configService.get<string>('TRAFFIC_FINE_API_URL');
+    this.provider = apiUrl
+      ? new HttpTrafficFineAdapter(apiUrl, this.configService.get<string>('TRAFFIC_FINE_API_KEY'))
+      : new MockTrafficFineAdapter();
+  }
+
+  /** Cho phép thay nguồn tra cứu (dùng trong unit test). */
+  setProvider(provider: TrafficFineProvider): void {
+    this.provider = provider;
+  }
+
+  /**
+   * Steps:
+   * 1. Lấy danh sách biển số xe đang khai thác (hoặc 1 biển số cụ thể).
+   * 2. Gọi nguồn phạt nguội lấy danh sách vi phạm.
+   * 3. Đối chiếu violated_at nằm trong [actual_pickup_at, actual_return_at] của rental_agreement_items.
+   * 4. Chống trùng theo provider_violation_id hoặc (agreement_id + violated_at).
+   * 5. Tạo receivable_debts TRAFFIC_FINE, due_date = now + 7 ngày, kèm evidence_url.
+   */
+  async scanAndSyncTrafficFines(licensePlate?: string): Promise<TrafficFineScanResult> {
+    const client = this.supabaseService.getClient();
+
+    let vehicleQuery = client.from('vehicles').select('vehicle_id, license_plate');
+    vehicleQuery = licensePlate
+      ? vehicleQuery.eq('license_plate', licensePlate)
+      : vehicleQuery.neq('status', 'DECOMMISSIONED');
+
+    const { data: vehicles, error } = await vehicleQuery;
+    if (error) {
+      throw new BadRequestException(`Không thể tải danh sách xe: ${error.message}`);
+    }
+
+    const vehicleByPlate = new Map<string, string>(
+      (vehicles || []).map((v: any) => [v.license_plate, v.vehicle_id]),
+    );
+    const result: TrafficFineScanResult = {
+      scannedVehicles: vehicleByPlate.size,
+      violationsFound: 0,
+      debtsCreated: 0,
+    };
+    if (vehicleByPlate.size === 0) {
+      return result;
+    }
+
+    const violations = await this.provider.fetchViolations([...vehicleByPlate.keys()]);
+    result.violationsFound = violations.length;
+
+    for (const violation of violations) {
+      const vehicleId = vehicleByPlate.get(violation.license_plate);
+      if (!vehicleId) continue;
+
+      try {
+        const created = await this.syncViolation(vehicleId, violation);
+        if (created) result.debtsCreated++;
+      } catch (err: any) {
+        this.logger.error(`[Traffic Fine] ${violation.violation_code}: ${err.message}`);
+      }
+    }
+
+    this.logger.log(
+      `[Traffic Fine] scanned=${result.scannedVehicles} found=${result.violationsFound} created=${result.debtsCreated}`,
+    );
+    return result;
+  }
+
+  /** Trả về true nếu đã tạo công nợ mới cho vi phạm. */
+  private async syncViolation(vehicleId: string, violation: TrafficViolation): Promise<boolean> {
+    const client = this.supabaseService.getClient();
+    const violatedTime = new Date(violation.violated_at).getTime();
+    if (Number.isNaN(violatedTime)) {
+      throw new Error(`Invalid violated_at: ${violation.violated_at}`);
+    }
+    const violatedAt = new Date(violatedTime).toISOString();
+
+    // 1. Tìm lượt thuê có thời gian thực tế bao trùm thời điểm vi phạm
+    const { data: items } = await client
+      .from('rental_agreement_items')
+      .select('item_id, agreement_id, actual_pickup_at, actual_return_at, agreement:rental_agreements(customer_id)')
+      .eq('vehicle_id', vehicleId)
+      .lte('actual_pickup_at', violatedAt);
+
+    // So sánh theo thời gian (Supabase trả timestamptz dạng +00:00, không so chuỗi được)
+    const rental = (items || []).find(
+      (i: any) =>
+        i.actual_pickup_at &&
+        new Date(i.actual_pickup_at).getTime() <= violatedTime &&
+        (!i.actual_return_at || new Date(i.actual_return_at).getTime() >= violatedTime),
+    ) as any;
+    const customerId = rental?.agreement?.customer_id;
+    if (!rental || !customerId) {
+      return false; // Vi phạm ngoài thời gian thuê -> trách nhiệm của công ty, không sinh nợ khách
+    }
+
+    // 2. Chống trùng: theo mã vi phạm của nguồn, hoặc cùng hợp đồng + cùng thời điểm
+    const { count: byCode } = await client
+      .from('receivable_debts')
+      .select('debt_id', { count: 'exact', head: true })
+      .eq('provider_violation_id', violation.violation_code);
+    if ((byCode || 0) > 0) return false;
+
+    const { count: byTime } = await client
+      .from('receivable_debts')
+      .select('debt_id', { count: 'exact', head: true })
+      .eq('agreement_id', rental.agreement_id)
+      .eq('debt_type', 'TRAFFIC_FINE')
+      .eq('violated_at', violatedAt);
+    if ((byTime || 0) > 0) return false;
+
+    // 3. Sinh công nợ TRAFFIC_FINE
+    const dueDate = new Date();
+    dueDate.setDate(dueDate.getDate() + TRAFFIC_FINE_DUE_DAYS);
+
+    const { error } = await client.from('receivable_debts').insert({
+      customer_id: customerId,
+      agreement_id: rental.agreement_id,
+      item_id: rental.item_id,
+      debt_type: 'TRAFFIC_FINE',
+      amount: violation.fine_amount,
+      due_date: dueDate.toISOString().slice(0, 10),
+      description: `Phạt nguội ${violation.license_plate} lúc ${violatedAt}${violation.location ? ` tại ${violation.location}` : ''}`,
+      evidence_url: violation.evidence_url || null,
+      provider_violation_id: violation.violation_code,
+      violated_at: violatedAt,
+      status: 'UNPAID',
+    });
+    if (error) {
+      throw new Error(error.message);
+    }
+    return true;
+  }
+}

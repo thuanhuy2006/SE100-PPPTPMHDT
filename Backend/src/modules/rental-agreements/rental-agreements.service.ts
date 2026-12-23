@@ -2,6 +2,7 @@ import {
   Injectable,
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   NotFoundException,
   NotImplementedException,
 } from '@nestjs/common';
@@ -11,6 +12,7 @@ import {
   AlternativeSuggestion,
 } from '@shared/types';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+import { applyWritePlan, WritePlanOp } from '../../core/supabase/write-plan';
 import { CreateBookingDto } from './dto/create-booking.dto';
 import { AssignVehicleDto } from './dto/assign-vehicle.dto';
 import { QueryAgreementDto } from './dto/query-agreement.dto';
@@ -28,8 +30,18 @@ import {
   evaluateSinglePromotion,
   computeModificationDeposit,
 } from './rental-domain.engine';
+import {
+  assertBranchAccess,
+  BranchScopedUser,
+  getRestrictedBranchId,
+} from '../../core/auth/branch-scope.helper';
 
 const DAY_MS = 86_400_000;
+const STAFF_ROLES = ['ADMIN', 'MANAGER', 'STAFF'];
+
+type BookingCaller = BranchScopedUser & {
+  profile?: BranchScopedUser['profile'] & { customer_id?: string };
+};
 
 /**
  * ============================================================================
@@ -171,12 +183,12 @@ export class RentalAgreementsService {
     },
   ): Promise<AvailabilityCheckResponse> {
     if (!branchId || !modelId || !pickupAt || !returnAt) {
-      throw new BadRequestException('branchId, modelId, pickupAt, and returnAt are required');
+      throw new BadRequestException('Cần cung cấp branchId, modelId, pickupAt và returnAt');
     }
     const pickupMs = new Date(pickupAt).getTime();
     const returnMs = new Date(returnAt).getTime();
     if (isNaN(pickupMs) || isNaN(returnMs) || returnMs <= pickupMs) {
-      throw new BadRequestException('expected_return_at must be strictly after expected_pickup_at');
+      throw new BadRequestException('Thời gian trả xe phải sau thời gian nhận xe');
     }
 
     const bufferDays = options?.bufferDays ?? 1;
@@ -277,7 +289,7 @@ export class RentalAgreementsService {
     try {
       const peerCheck = await this.customersService.checkEligibility(customerId);
       if (!peerCheck.eligible) {
-        throw new BadRequestException(peerCheck.reason || 'Customer is not eligible to rent');
+        throw new BadRequestException(peerCheck.reason || 'Khách hàng không đủ điều kiện thuê xe');
       }
     } catch (err) {
       if (!(err instanceof NotImplementedException)) {
@@ -295,7 +307,7 @@ export class RentalAgreementsService {
     ]);
 
     if (!custRes.data) {
-      throw new NotFoundException(`Customer '${customerId}' not found`);
+      throw new NotFoundException(`Không tìm thấy khách hàng '${customerId}'`);
     }
 
     const check = validateCustomerLegalAndLicenseEligibility({
@@ -307,7 +319,7 @@ export class RentalAgreementsService {
     });
 
     if (!check.eligible) {
-      throw new BadRequestException(check.reason || 'Customer is not eligible to rent');
+      throw new BadRequestException(check.reason || 'Khách hàng không đủ điều kiện thuê xe');
     }
   }
 
@@ -375,7 +387,7 @@ export class RentalAgreementsService {
         requestedCode: params.promotionCode,
       });
     } catch (err: any) {
-      throw new BadRequestException(err.message || 'Invalid promotion code');
+      throw new BadRequestException(err.message || 'Mã khuyến mãi không hợp lệ');
     }
   }
 
@@ -413,15 +425,17 @@ export class RentalAgreementsService {
    * TODO [AGREEMENT-01] Create Booking & Initialize Agreement
    * Assigned to: THUẬN
    */
-  async createBooking(dto: CreateBookingDto): Promise<any> {
+  async createBooking(dto: CreateBookingDto, callerUser?: BookingCaller): Promise<any> {
     if (!dto.items || dto.items.length === 0) {
-      throw new BadRequestException('At least one vehicle item is required to create a booking');
+      throw new BadRequestException('Cần có ít nhất một xe để tạo đơn đặt');
     }
+
+    this.assertCanCreateBooking(dto, callerUser);
 
     const pickupMs = new Date(dto.expected_pickup_at).getTime();
     const returnMs = new Date(dto.expected_return_at).getTime();
     if (isNaN(pickupMs) || isNaN(returnMs) || returnMs <= pickupMs) {
-      throw new BadRequestException('expected_return_at must be strictly after expected_pickup_at');
+      throw new BadRequestException('Thời gian trả xe phải sau thời gian nhận xe');
     }
 
     const rentalDays = Math.max(1, Math.ceil((returnMs - pickupMs) / DAY_MS));
@@ -447,7 +461,7 @@ export class RentalAgreementsService {
     }
     for (const modelId of requestedModelIds) {
       if (!modelMap.has(modelId)) {
-        throw new NotFoundException(`Vehicle model '${modelId}' not found`);
+        throw new NotFoundException(`Không tìm thấy dòng xe '${modelId}'`);
       }
     }
 
@@ -471,7 +485,7 @@ export class RentalAgreementsService {
       );
       if (!avail.available) {
         throw new ConflictException({
-          message: `Insufficient available vehicles for model '${modelMap.get(modelId)?.model_name || modelId}' (requested ${qty}, remaining ${avail.remainingSlots})`,
+          message: `Xe ${modelMap.get(modelId)?.model_name || modelId} không còn sẵn tại trạm/thời gian đã chọn (cần ${qty}, còn ${avail.remainingSlots})`,
           remainingSlots: avail.remainingSlots,
           alternatives: avail.alternatives,
         });
@@ -530,7 +544,7 @@ export class RentalAgreementsService {
       .single();
 
     if (agError || !createdAgreement) {
-      throw new BadRequestException(agError?.message || 'Failed to create rental agreement');
+      throw new BadRequestException(agError?.message || 'Không thể tạo hợp đồng thuê');
     }
 
     // 5. Persist items (and assign vehicle immediately if provided for Walk-in)
@@ -568,10 +582,13 @@ export class RentalAgreementsService {
       for (let i = 0; i < dto.items.length; i++) {
         const requestedVehicleId = dto.items[i].vehicle_id;
         if (requestedVehicleId && createdItems[i]) {
-          await this.assignPhysicalVehicle({
-            item_id: createdItems[i].item_id,
-            vehicle_id: requestedVehicleId,
-          });
+          await this.assignPhysicalVehicle(
+            {
+              item_id: createdItems[i].item_id,
+              vehicle_id: requestedVehicleId,
+            },
+            callerUser,
+          );
         }
       }
     }
@@ -582,8 +599,8 @@ export class RentalAgreementsService {
 
     return {
       message: isImmediateWalkIn
-        ? 'Walk-in rental agreement created and ready for checkout'
-        : 'Booking created successfully. Please complete the 30% deposit within 15 minutes.',
+        ? 'Đã tạo hợp đồng thuê trực tiếp, sẵn sàng giao xe'
+        : 'Đặt xe thành công. Vui lòng thanh toán cọc 30% trong vòng 15 phút.',
       agreement_id: createdAgreement.agreement_id,
       status: initialStatus,
       rental_channel: dto.rental_channel || 'ONLINE',
@@ -598,7 +615,11 @@ export class RentalAgreementsService {
   /**
    * [FR-08 / Section 6.6] Modify Booking Before Pickup Date
    */
-  async modifyBooking(agreementId: string, dto: ModifyBookingDto): Promise<any> {
+  async modifyBooking(
+    agreementId: string,
+    dto: ModifyBookingDto,
+    callerUser?: { role?: string; profile?: { id?: string; customer_id?: string } },
+  ): Promise<any> {
     const client = this.supabaseService.getClient();
     const { data: agreement } = await client
       .from('rental_agreements')
@@ -607,12 +628,14 @@ export class RentalAgreementsService {
       .single();
 
     if (!agreement) {
-      throw new NotFoundException(`Rental agreement '${agreementId}' not found`);
+      throw new NotFoundException(`Không tìm thấy hợp đồng thuê '${agreementId}'`);
     }
+
+    this.assertAgreementOwnership(agreement, callerUser);
 
     if (!['PENDING_DEPOSIT', 'CONFIRMED'].includes(agreement.status)) {
       throw new BadRequestException(
-        `Cannot modify booking in status '${agreement.status}'. Only PENDING_DEPOSIT or CONFIRMED bookings can be modified.`,
+        `Không thể chỉnh sửa đơn đặt ở trạng thái '${agreement.status}'. Chỉ đơn ở trạng thái PENDING_DEPOSIT hoặc CONFIRMED mới được chỉnh sửa.`,
       );
     }
 
@@ -624,7 +647,7 @@ export class RentalAgreementsService {
     const pickupMs = new Date(newPickupAt).getTime();
     const returnMs = new Date(newReturnAt).getTime();
     if (isNaN(pickupMs) || isNaN(returnMs) || returnMs <= pickupMs) {
-      throw new BadRequestException('expected_return_at must be strictly after expected_pickup_at');
+      throw new BadRequestException('Thời gian trả xe phải sau thời gian nhận xe');
     }
 
     const rentalDays = Math.max(1, Math.ceil((returnMs - pickupMs) / DAY_MS));
@@ -674,7 +697,7 @@ export class RentalAgreementsService {
       );
       if (!avail.available) {
         throw new ConflictException(
-          `Insufficient available slots to modify booking for model '${modelMap.get(modelId)?.model_name || modelId}'`,
+          `Xe ${modelMap.get(modelId)?.model_name || modelId} không còn đủ chỗ để chỉnh sửa đơn đặt`,
         );
       }
     }
@@ -765,7 +788,7 @@ export class RentalAgreementsService {
     }
 
     return {
-      message: 'Booking modified successfully',
+      message: 'Chỉnh sửa đơn đặt thành công',
       agreement_id: agreementId,
       total_rental_amount: newTotalRentalAmount,
       discount_amount: promoResult.discount_amount,
@@ -779,7 +802,7 @@ export class RentalAgreementsService {
    * TODO [AGREEMENT-02] Assign Physical Vehicle to Agreement Item
    * Assigned to: THUẬN
    */
-  async assignPhysicalVehicle(dto: AssignVehicleDto): Promise<any> {
+  async assignPhysicalVehicle(dto: AssignVehicleDto, callerUser?: BranchScopedUser): Promise<any> {
     const client = this.supabaseService.getClient();
 
     const { data: item } = await client
@@ -789,7 +812,7 @@ export class RentalAgreementsService {
       .single();
 
     if (!item) {
-      throw new NotFoundException(`Agreement item '${dto.item_id}' not found`);
+      throw new NotFoundException(`Không tìm thấy hạng mục '${dto.item_id}' của hợp đồng`);
     }
 
     let agreement = item.agreement;
@@ -804,9 +827,15 @@ export class RentalAgreementsService {
 
     if (!agreement || !['CONFIRMED', 'PENDING_DEPOSIT'].includes(agreement.status)) {
       throw new BadRequestException(
-        'Can only assign a vehicle when agreement is in CONFIRMED or PENDING_DEPOSIT status',
+        'Chỉ có thể gán xe khi hợp đồng ở trạng thái CONFIRMED hoặc PENDING_DEPOSIT',
       );
     }
+
+    assertBranchAccess(
+      callerUser,
+      [agreement.pickup_branch_id],
+      'Bạn không có quyền gán xe cho hợp đồng của chi nhánh khác',
+    );
 
     const { data: vehicle } = await client
       .from('vehicles')
@@ -815,24 +844,24 @@ export class RentalAgreementsService {
       .single();
 
     if (!vehicle) {
-      throw new NotFoundException(`Vehicle '${dto.vehicle_id}' not found`);
+      throw new NotFoundException(`Không tìm thấy xe '${dto.vehicle_id}'`);
     }
 
     if (vehicle.model_id !== item.model_id) {
       throw new BadRequestException(
-        `Vehicle model mismatch: expected '${item.model_id}', got '${vehicle.model_id}'`,
+        `Dòng xe không khớp: yêu cầu '${item.model_id}', nhưng xe là '${vehicle.model_id}'`,
       );
     }
 
     if (vehicle.current_branch_id !== agreement.pickup_branch_id) {
       throw new BadRequestException(
-        'Vehicle is not currently located at the agreement pickup branch',
+        'Xe hiện không ở chi nhánh nhận xe của hợp đồng',
       );
     }
 
     if (vehicle.status !== 'AVAILABLE') {
       throw new BadRequestException(
-        `Vehicle '${vehicle.license_plate}' is not AVAILABLE (current status: '${vehicle.status}')`,
+        `Xe '${vehicle.license_plate}' không ở trạng thái AVAILABLE (trạng thái hiện tại: '${vehicle.status}')`,
       );
     }
 
@@ -842,7 +871,7 @@ export class RentalAgreementsService {
       const returnMs = new Date(agreement.expected_return_at).getTime();
       if (expiryMs <= returnMs) {
         throw new BadRequestException(
-          `Vehicle '${vehicle.license_plate}' mandatory civil liability insurance expires before the expected return date`,
+          `Bảo hiểm trách nhiệm dân sự bắt buộc của xe '${vehicle.license_plate}' hết hạn trước ngày trả xe dự kiến`,
         );
       }
     }
@@ -867,7 +896,7 @@ export class RentalAgreementsService {
 
     return {
       success: true,
-      message: `Assigned vehicle '${vehicle.license_plate}' to item '${dto.item_id}'`,
+      message: `Đã gán xe '${vehicle.license_plate}' cho hạng mục '${dto.item_id}'`,
       item_id: dto.item_id,
       vehicle_id: dto.vehicle_id,
       license_plate: vehicle.license_plate,
@@ -877,7 +906,26 @@ export class RentalAgreementsService {
   /**
    * [FR-30 / Scenarios 3 & 5] Swap Equivalent or Higher-Tier Vehicle Without Increasing Customer Price
    */
-  async swapVehicle(agreementId: string, dto: SwapVehicleDto): Promise<any> {
+  async swapVehicle(
+    agreementId: string,
+    dto: SwapVehicleDto,
+    callerUser?: BranchScopedUser,
+  ): Promise<any> {
+    const { ops, result } = await this.prepareSwapVehicle(agreementId, dto, callerUser);
+    await applyWritePlan(this.supabaseService.getClient(), ops);
+    return result;
+  }
+
+  /**
+   * Kiểm tra điều kiện đổi xe và trả về các bước ghi (chưa ghi gì).
+   * swapVehicle() chạy chúng ngay; xử lý sự cố (SWAP_VEHICLE) gộp chúng vào cùng
+   * một transaction với việc đóng sự cố và ghi công nợ.
+   */
+  async prepareSwapVehicle(
+    agreementId: string,
+    dto: SwapVehicleDto,
+    callerUser?: BranchScopedUser,
+  ): Promise<{ ops: WritePlanOp[]; result: any }> {
     const client = this.supabaseService.getClient();
 
     const { data: agreement } = await client
@@ -887,16 +935,22 @@ export class RentalAgreementsService {
       .single();
 
     if (!agreement) {
-      throw new NotFoundException(`Rental agreement '${agreementId}' not found`);
+      throw new NotFoundException(`Không tìm thấy hợp đồng thuê '${agreementId}'`);
     }
 
+    assertBranchAccess(
+      callerUser,
+      [agreement.pickup_branch_id, agreement.return_branch_id],
+      'Bạn không có quyền đổi xe cho hợp đồng thuộc chi nhánh khác',
+    );
+
     if (!['CONFIRMED', 'CHECKED_OUT', 'INCIDENT_PROCESSING'].includes(agreement.status)) {
-      throw new BadRequestException(`Cannot swap vehicle for agreement in status '${agreement.status}'`);
+      throw new BadRequestException(`Không thể đổi xe cho hợp đồng ở trạng thái '${agreement.status}'`);
     }
 
     const item = (agreement.items || []).find((i: any) => i.item_id === dto.item_id);
     if (!item) {
-      throw new NotFoundException(`Agreement item '${dto.item_id}' not found on agreement '${agreementId}'`);
+      throw new NotFoundException(`Không tìm thấy hạng mục '${dto.item_id}' trong hợp đồng '${agreementId}'`);
     }
 
     const { data: newVehicle } = await client
@@ -906,11 +960,11 @@ export class RentalAgreementsService {
       .single();
 
     if (!newVehicle) {
-      throw new NotFoundException(`Replacement vehicle '${dto.new_vehicle_id}' not found`);
+      throw new NotFoundException(`Không tìm thấy xe thay thế '${dto.new_vehicle_id}'`);
     }
 
     if (newVehicle.status !== 'AVAILABLE') {
-      throw new BadRequestException(`Replacement vehicle '${newVehicle.license_plate}' is not AVAILABLE`);
+      throw new BadRequestException(`Xe thay thế '${newVehicle.license_plate}' không ở trạng thái AVAILABLE`);
     }
 
     const { data: newModel } = await client
@@ -921,56 +975,77 @@ export class RentalAgreementsService {
 
     if (!newModel || Number(newModel.daily_rent_price) < Number(item.daily_price)) {
       throw new BadRequestException(
-        'Replacement vehicle must belong to the same model or an equivalent/higher pricing tier',
+        'Xe thay thế phải cùng dòng xe hoặc thuộc nhóm giá tương đương/cao hơn',
       );
     }
 
     const oldVehicleId = item.vehicle_id;
     const markMaintenance = dto.mark_old_vehicle_maintenance ?? true;
+    const targetNewStatus = agreement.status === 'CONFIRMED' ? 'RESERVED' : 'RENTED';
+
+    // Bước chặn đặt đầu: xe thay thế phải vẫn AVAILABLE lúc ghi (không bị đơn khác giành mất)
+    const ops: WritePlanOp[] = [
+      {
+        op: 'update',
+        table: 'vehicles',
+        label: 'reserve replacement vehicle',
+        match: { vehicle_id: dto.new_vehicle_id, status: 'AVAILABLE' },
+        min_rows: 1,
+        values: { status: targetNewStatus },
+      },
+      // Keep item.daily_price unchanged (no extra charge to customer)
+      {
+        op: 'update',
+        table: 'rental_agreement_items',
+        label: 'swap item vehicle',
+        match: { item_id: dto.item_id, agreement_id: agreementId },
+        min_rows: 1,
+        values: { vehicle_id: dto.new_vehicle_id, model_id: newVehicle.model_id },
+      },
+    ];
+
     if (oldVehicleId) {
-      await client
-        .from('vehicles')
-        .update({ status: markMaintenance ? 'MAINTENANCE' : 'AVAILABLE' })
-        .eq('vehicle_id', oldVehicleId);
+      ops.push({
+        op: 'update',
+        table: 'vehicles',
+        match: { vehicle_id: oldVehicleId },
+        values: { status: markMaintenance ? 'MAINTENANCE' : 'AVAILABLE' },
+      });
     }
 
-    const targetNewStatus = agreement.status === 'CONFIRMED' ? 'RESERVED' : 'RENTED';
-    await client
-      .from('vehicles')
-      .update({ status: targetNewStatus })
-      .eq('vehicle_id', dto.new_vehicle_id);
-
-    // Keep item.daily_price unchanged (no extra charge to customer)
-    await client
-      .from('rental_agreement_items')
-      .update({
-        vehicle_id: dto.new_vehicle_id,
-        model_id: newVehicle.model_id,
-      })
-      .eq('item_id', dto.item_id);
-
     if (agreement.status === 'INCIDENT_PROCESSING') {
-      await client
-        .from('rental_agreements')
-        .update({ status: 'CHECKED_OUT' })
-        .eq('agreement_id', agreementId);
+      ops.push({
+        op: 'update',
+        table: 'rental_agreements',
+        label: 'resume agreement after swap',
+        match: { agreement_id: agreementId, status: 'INCIDENT_PROCESSING' },
+        min_rows: 1,
+        values: { status: 'CHECKED_OUT' },
+      });
     }
 
     return {
-      success: true,
-      message: 'Vehicle swapped successfully without increasing rental price',
-      agreement_id: agreementId,
-      item_id: dto.item_id,
-      old_vehicle_id: oldVehicleId,
-      new_vehicle_id: dto.new_vehicle_id,
-      daily_price: Number(item.daily_price),
+      ops,
+      result: {
+        success: true,
+        message: 'Đổi xe thành công, không tăng giá thuê',
+        agreement_id: agreementId,
+        item_id: dto.item_id,
+        old_vehicle_id: oldVehicleId,
+        new_vehicle_id: dto.new_vehicle_id,
+        daily_price: Number(item.daily_price),
+      },
     };
   }
 
   /**
    * [FR-12 / Section 6.7 / Scenario 10] Extend Active Rental Duration
    */
-  async extendRental(agreementId: string, dto: ExtendRentalDto): Promise<any> {
+  async extendRental(
+    agreementId: string,
+    dto: ExtendRentalDto,
+    callerUser?: { role?: string; profile?: { id?: string; customer_id?: string } },
+  ): Promise<any> {
     const client = this.supabaseService.getClient();
 
     const { data: agreement } = await client
@@ -980,17 +1055,19 @@ export class RentalAgreementsService {
       .single();
 
     if (!agreement) {
-      throw new NotFoundException(`Rental agreement '${agreementId}' not found`);
+      throw new NotFoundException(`Không tìm thấy hợp đồng thuê '${agreementId}'`);
     }
 
+    this.assertAgreementOwnership(agreement, callerUser);
+
     if (agreement.status !== 'CHECKED_OUT') {
-      throw new BadRequestException('Only active (CHECKED_OUT) agreements can be extended');
+      throw new BadRequestException('Chỉ có thể gia hạn hợp đồng đang thuê (CHECKED_OUT)');
     }
 
     const oldReturnMs = new Date(agreement.expected_return_at).getTime();
     const newReturnMs = new Date(dto.new_expected_return_at).getTime();
     if (isNaN(newReturnMs) || newReturnMs <= oldReturnMs) {
-      throw new BadRequestException('new_expected_return_at must be strictly after current expected_return_at');
+      throw new BadRequestException('new_expected_return_at phải sau expected_return_at hiện tại');
     }
 
     const extraDays = Math.max(1, Math.ceil((newReturnMs - oldReturnMs) / DAY_MS));
@@ -1010,16 +1087,16 @@ export class RentalAgreementsService {
           const expiryMs = new Date(`${vehicle.insurance_expiry_date.slice(0, 10)}T23:59:59Z`).getTime();
           if (expiryMs <= newReturnMs) {
             throw new ConflictException(
-              `Vehicle '${vehicle.license_plate}' mandatory insurance expires before the requested extension date. Please return to a branch to swap vehicles.`,
+              `Bảo hiểm bắt buộc của xe '${vehicle.license_plate}' hết hạn trước ngày gia hạn yêu cầu. Vui lòng đến chi nhánh để đổi xe.`,
             );
           }
         }
 
-        const intervalKm = vehicle.maintenance_interval_km ?? 5000;
+        const intervalKm = vehicle.maintenance_interval_km ?? 2000;
         const lastOdo = vehicle.last_maintenance_odo ?? 0;
         if (intervalKm > 0 && Number(vehicle.odometer || 0) >= lastOdo + intervalKm) {
           throw new ConflictException(
-            `Vehicle '${vehicle.license_plate}' has reached its mandatory maintenance ODO threshold (${vehicle.odometer} km). Please return to a branch to swap vehicles.`,
+            `Xe '${vehicle.license_plate}' đã đạt mốc ODO bảo dưỡng bắt buộc (${vehicle.odometer} km). Vui lòng đến chi nhánh để đổi xe.`,
           );
         }
       }
@@ -1071,8 +1148,8 @@ export class RentalAgreementsService {
     return {
       success: true,
       message: shortageWarning
-        ? 'Rental extended. WARNING: Extension causes an upcoming slot shortage at branch — manager notified for rebalancing.'
-        : 'Rental extended successfully',
+        ? 'Đã gia hạn. CẢNH BÁO: Việc gia hạn gây thiếu xe sắp tới tại chi nhánh — quản lý đã được thông báo để điều phối.'
+        : 'Gia hạn thuê xe thành công',
       agreement_id: agreementId,
       extra_days: extraDays,
       additional_rental_amount: additionalRentalAmount,
@@ -1086,7 +1163,11 @@ export class RentalAgreementsService {
    * TODO [AGREEMENT-03] Confirm Deposit & Transition to CONFIRMED
    * Assigned to: THUẬN
    */
-  async confirmDeposit(agreementId: string, transactionId?: string): Promise<any> {
+  async confirmDeposit(
+    agreementId: string,
+    transactionId?: string,
+    callerUser?: BranchScopedUser,
+  ): Promise<any> {
     const client = this.supabaseService.getClient();
     const { data: agreement } = await client
       .from('rental_agreements')
@@ -1095,12 +1176,18 @@ export class RentalAgreementsService {
       .single();
 
     if (!agreement) {
-      throw new NotFoundException(`Rental agreement '${agreementId}' not found`);
+      throw new NotFoundException(`Không tìm thấy hợp đồng thuê '${agreementId}'`);
     }
+
+    assertBranchAccess(
+      callerUser,
+      [agreement.pickup_branch_id],
+      'Bạn không có quyền xác nhận cọc cho hợp đồng của chi nhánh khác',
+    );
 
     if (agreement.status !== 'PENDING_DEPOSIT') {
       throw new BadRequestException(
-        `Cannot confirm deposit for agreement in status '${agreement.status}'`,
+        `Không thể xác nhận đặt cọc cho hợp đồng ở trạng thái '${agreement.status}'`,
       );
     }
 
@@ -1119,7 +1206,7 @@ export class RentalAgreementsService {
 
     return {
       success: true,
-      message: 'Deposit confirmed and booking locked',
+      message: 'Đã xác nhận đặt cọc và giữ xe',
       agreement_id: agreementId,
       status: 'CONFIRMED',
       payment_status: 'DEPOSITED',
@@ -1144,7 +1231,7 @@ export class RentalAgreementsService {
       .single();
 
     if (!agreement) {
-      throw new NotFoundException(`Rental agreement '${agreementId}' not found`);
+      throw new NotFoundException(`Không tìm thấy hợp đồng thuê '${agreementId}'`);
     }
 
     const newRemaining = Math.max(0, Number(agreement.remaining_amount) - Number(amount));
@@ -1160,7 +1247,7 @@ export class RentalAgreementsService {
 
     return {
       success: true,
-      message: 'Rental payment recorded',
+      message: 'Đã ghi nhận thanh toán tiền thuê',
       agreement_id: agreementId,
       remaining_amount: newRemaining,
       payment_status: paymentStatus,
@@ -1176,6 +1263,7 @@ export class RentalAgreementsService {
     agreementId: string,
     reason?: string,
     cancelReasonType: CancelReason = 'CUSTOMER_CANCELLED',
+    callerUser?: { role?: string; profile?: { id?: string; customer_id?: string } },
   ): Promise<any> {
     const client = this.supabaseService.getClient();
     const { data: agreement } = await client
@@ -1185,66 +1273,145 @@ export class RentalAgreementsService {
       .single();
 
     if (!agreement) {
-      throw new NotFoundException(`Rental agreement '${agreementId}' not found`);
+      throw new NotFoundException(`Không tìm thấy hợp đồng thuê '${agreementId}'`);
     }
 
-    if (['COMPLETED', 'CANCELLED'].includes(agreement.status)) {
-      throw new BadRequestException(`Cannot cancel an agreement in '${agreement.status}' status`);
+    this.assertAgreementOwnership(agreement, callerUser);
+    const effectiveCancelReason: CancelReason =
+      callerUser?.role === 'CUSTOMER' ? 'CUSTOMER_CANCELLED' : cancelReasonType;
+
+    // Chỉ huỷ được khi khách CHƯA nhận xe. Hợp đồng CHECKED_OUT / INCIDENT_PROCESSING phải
+    // đi qua check-in hoặc xử lý sự cố (TERMINATE_TRIP), tránh xe đang ở ngoài bị đặt về AVAILABLE
+    // và khách vẫn được hoàn cọc.
+    if (!['PENDING_DEPOSIT', 'CONFIRMED'].includes(agreement.status)) {
+      throw new BadRequestException(`Không thể hủy hợp đồng ở trạng thái '${agreement.status}'`);
+    }
+    if ((agreement.items || []).some((item: any) => item.status === 'CHECKED_OUT' || item.actual_pickup_at)) {
+      throw new BadRequestException(
+        'Không thể hủy hợp đồng khi xe đã được giao cho khách',
+      );
     }
 
-    // Release any assigned physical vehicles back to AVAILABLE
-    for (const item of agreement.items || []) {
-      if (item.vehicle_id) {
-        await client
-          .from('vehicles')
-          .update({ status: 'AVAILABLE' })
-          .eq('vehicle_id', item.vehicle_id);
-      }
-      await client
-        .from('rental_agreement_items')
-        .update({ status: 'CANCELLED' })
-        .eq('item_id', item.item_id);
-    }
-
-    // Determine deposit refund vs forfeiture policy (Section 6.6 & Scenarios 1, 2, 3)
+    // Hoàn tiền: tính theo số tiền khách THỰC SỰ đã trả (cọc + tiền thuê, trừ phần đã đảo / đã hoàn).
+    // - Lý do được hoàn (khách tự huỷ đúng hạn, lỗi công ty): hoàn toàn bộ.
+    // - Lý do mất cọc (NO_SHOW, CUSTOMER_FAULT, PAYMENT_FAILED): giữ lại tiền cọc, vẫn hoàn phần tiền thuê đã trả thêm.
     const refundableReasons: CancelReason[] = ['CUSTOMER_CANCELLED', 'COMPANY_FAULT'];
-    const hasPaidDeposit = ['DEPOSITED', 'FULLY_PAID'].includes(agreement.payment_status);
-    const refundAmount =
-      hasPaidDeposit && refundableReasons.includes(cancelReasonType)
-        ? Number(agreement.deposit_amount || 0)
-        : 0;
+    const netPaid = await this.computeNetPaidAmount(agreement);
+    const depositAmount = Number(agreement.deposit_amount || 0);
+    const refundAmount = refundableReasons.includes(effectiveCancelReason)
+      ? netPaid
+      : Math.max(0, netPaid - depositAmount);
+    const forfeitedAmount = Math.max(0, netPaid - refundAmount);
 
-    await client
-      .from('rental_agreements')
-      .update({
-        status: 'CANCELLED',
-        cancel_reason: cancelReasonType,
-        booking_expires_at: null,
-        note: reason ? `${agreement.note ? agreement.note + ' | ' : ''}Cancelled: ${reason}` : agreement.note,
-      })
-      .eq('agreement_id', agreementId);
+    // Toàn bộ thay đổi ghi trong MỘT transaction: hợp đồng (có điều kiện trạng thái), item, xe, phiếu hoàn tiền
+    const ops: WritePlanOp[] = [
+      {
+        op: 'update',
+        table: 'rental_agreements',
+        label: 'cancel agreement',
+        match: { agreement_id: agreementId, status: { in: ['PENDING_DEPOSIT', 'CONFIRMED'] } },
+        min_rows: 1,
+        values: {
+          status: 'CANCELLED',
+          cancel_reason: effectiveCancelReason,
+          booking_expires_at: null,
+          note: reason ? `${agreement.note ? agreement.note + ' | ' : ''}Cancelled: ${reason}` : agreement.note,
+        },
+      },
+    ];
+
+    for (const item of agreement.items || []) {
+      ops.push({
+        op: 'update',
+        table: 'rental_agreement_items',
+        match: { item_id: item.item_id },
+        values: { status: 'CANCELLED' },
+      });
+      // Release assigned physical vehicles back to AVAILABLE (chỉ khi xe đang giữ chỗ, không đụng xe đang thuê / bảo dưỡng)
+      if (item.vehicle_id) {
+        ops.push({
+          op: 'update',
+          table: 'vehicles',
+          match: { vehicle_id: item.vehicle_id, status: { in: ['RESERVED', 'AVAILABLE'] } },
+          values: { status: 'AVAILABLE' },
+        });
+      }
+    }
 
     if (refundAmount > 0) {
-      await client.from('payment_transactions').insert({
-        agreement_id: agreementId,
-        branch_id: agreement.pickup_branch_id,
-        transaction_type: 'REFUND',
-        payment_method: 'BANK_TRANSFER',
-        amount: refundAmount,
-        status: 'SUCCESS',
+      ops.push({
+        op: 'insert',
+        table: 'payment_transactions',
+        values: {
+          agreement_id: agreementId,
+          branch_id: agreement.pickup_branch_id,
+          transaction_type: 'REFUND',
+          payment_method: 'BANK_TRANSFER',
+          amount: refundAmount,
+          status: 'SUCCESS',
+          reason: `Refund on cancellation (${effectiveCancelReason})`,
+        },
       });
     }
+
+    await applyWritePlan(client, ops);
 
     return {
       success: true,
       message:
-        refundAmount > 0
-          ? `Agreement cancelled (${cancelReasonType}). 100% deposit (${refundAmount} VND) refunded.`
-          : `Agreement cancelled (${cancelReasonType}). Deposit forfeited.`,
+        forfeitedAmount > 0
+          ? `Đã hủy hợp đồng (${effectiveCancelReason}). Mất tiền cọc ${forfeitedAmount} VND, hoàn lại ${refundAmount} VND.`
+          : `Đã hủy hợp đồng (${effectiveCancelReason}). Hoàn lại ${refundAmount} VND.`,
       agreement_id: agreementId,
-      cancel_reason: cancelReasonType,
+      cancel_reason: effectiveCancelReason,
       refund_amount: refundAmount,
+      forfeited_amount: forfeitedAmount,
     };
+  }
+
+  /**
+   * Số tiền khách đã trả thực tế cho hợp đồng (DEPOSIT + RENTAL_PAYMENT thành công),
+   * trừ các giao dịch đã bị đảo (REVERSAL) và các khoản đã hoàn (REFUND).
+   * Dữ liệu cũ không có giao dịch: suy ra từ payment_status / remaining_amount.
+   */
+  private async computeNetPaidAmount(agreement: any): Promise<number> {
+    const { data: txs } = await this.supabaseService
+      .getClient()
+      .from('payment_transactions')
+      .select('transaction_id, transaction_type, amount, status, related_transaction_id')
+      .eq('agreement_id', agreement.agreement_id)
+      .eq('status', 'SUCCESS');
+
+    const list: any[] = Array.isArray(txs) ? txs : [];
+    const typeById = new Map<string, string>(list.map((t) => [t.transaction_id, t.transaction_type]));
+    let net = 0;
+    let hasPayment = false;
+
+    for (const tx of list) {
+      const amount = Number(tx.amount || 0);
+      if (tx.transaction_type === 'DEPOSIT' || tx.transaction_type === 'RENTAL_PAYMENT') {
+        net += amount;
+        hasPayment = true;
+      } else if (tx.transaction_type === 'REFUND') {
+        net -= amount;
+      } else if (tx.transaction_type === 'REVERSAL') {
+        const originalType = typeById.get(tx.related_transaction_id);
+        if (originalType === 'DEPOSIT' || originalType === 'RENTAL_PAYMENT') net -= amount;
+        if (originalType === 'REFUND') net += amount;
+      }
+    }
+
+    if (!hasPayment) {
+      if (!['DEPOSITED', 'FULLY_PAID'].includes(agreement.payment_status)) return 0;
+      const payable = Number(agreement.total_rental_amount || 0) - Number(agreement.discount_amount || 0);
+      const deposit = Number(agreement.deposit_amount || 0);
+      net =
+        agreement.payment_status === 'FULLY_PAID'
+          ? Math.max(deposit, payable)
+          : Math.max(deposit, payable - Number(agreement.remaining_amount || 0));
+    }
+
+    return Math.max(0, Math.round(net));
   }
 
   /**
@@ -1332,10 +1499,119 @@ export class RentalAgreementsService {
   }
 
   /**
+   * [AGREEMENT-01] Booking Creation Permission
+   * - CUSTOMER chỉ được đặt cho chính mình, kênh ONLINE (giữ chỗ 15p + cọc 30%),
+   *   không được Walk-in nhận xe ngay hay tự chọn xe vật lý.
+   * - MANAGER/STAFF chỉ được tạo đơn có trạm nhận xe thuộc chi nhánh mình; ADMIN không giới hạn.
+   * - Vai trò không xác định bị từ chối.
+   */
+  private assertCanCreateBooking(dto: CreateBookingDto, user?: BookingCaller): void {
+    if (!user) {
+      // Lời gọi nội bộ (không qua HTTP)
+      return;
+    }
+
+    if (user.role && STAFF_ROLES.includes(user.role)) {
+      assertBranchAccess(
+        user,
+        [dto.pickup_branch_id],
+        'Bạn chỉ được tạo đơn thuê xe nhận tại chi nhánh mình phụ trách',
+      );
+      return;
+    }
+
+    const ownCustomerId = user.profile?.id ?? user.profile?.customer_id;
+    if (user.role !== 'CUSTOMER' || !ownCustomerId || dto.customer_id !== ownCustomerId) {
+      throw new ForbiddenException('Bạn chỉ được phép đặt xe cho chính tài khoản của mình');
+    }
+
+    const requestsCounterFlow =
+      dto.rental_channel === 'WALK_IN' ||
+      dto.immediate_checkout === true ||
+      (dto.items || []).some((item) => Boolean(item.vehicle_id));
+    if (requestsCounterFlow) {
+      throw new ForbiddenException(
+        'Đặt xe Walk-in nhận ngay hoặc chọn xe vật lý chỉ dành cho nhân viên tại quầy',
+      );
+    }
+  }
+
+  /**
+   * [BE1-08] Customer Ownership Scope
+   * Staff (ADMIN/MANAGER/STAFF) được xem mọi hợp đồng.
+   * CUSTOMER chỉ được xem/thao tác hợp đồng thuộc customer_id của chính mình.
+   */
+  resolveCustomerScope(
+    user?: { role?: string; profile?: { id?: string; customer_id?: string } },
+    requestedCustomerId?: string,
+  ): string | undefined {
+    if (!user || user.role !== 'CUSTOMER') {
+      return requestedCustomerId;
+    }
+
+    const ownCustomerId = user.profile?.id ?? user.profile?.customer_id;
+    if (!ownCustomerId || (requestedCustomerId && requestedCustomerId !== ownCustomerId)) {
+      throw new ForbiddenException('Bạn chỉ được phép truy cập hợp đồng thuê xe của chính mình');
+    }
+    return ownCustomerId;
+  }
+
+  private assertAgreementOwnership(
+    agreement: {
+      customer_id?: string | null;
+      pickup_branch_id?: string | null;
+      return_branch_id?: string | null;
+    },
+    user?: {
+      role?: string;
+      branch_id?: string | null;
+      profile?: { id?: string; customer_id?: string; branchId?: string | null; branch_id?: string | null };
+    },
+  ): void {
+    if (!user) {
+      return;
+    }
+    if (user.role === 'CUSTOMER') {
+      const ownCustomerId = user.profile?.id ?? user.profile?.customer_id;
+      if (!ownCustomerId || agreement.customer_id !== ownCustomerId) {
+        throw new ForbiddenException('Bạn chỉ được phép truy cập hợp đồng thuê xe của chính mình');
+      }
+      return;
+    }
+    assertBranchAccess(
+      user,
+      [agreement.pickup_branch_id, agreement.return_branch_id],
+      'Bạn không có quyền truy cập hoặc thao tác trên hợp đồng thuộc chi nhánh khác',
+    );
+  }
+
+  /**
    * TODO [AGREEMENT-05] Query Agreements with Filters
    * Assigned to: THUẬN
    */
-  async findAll(query: QueryAgreementDto): Promise<any[]> {
+  async findAll(
+    query: QueryAgreementDto,
+    user?: {
+      role?: string;
+      branch_id?: string | null;
+      profile?: { id?: string; customer_id?: string; branchId?: string | null; branch_id?: string | null };
+    },
+  ): Promise<any[]> {
+    const scopedCustomerId = this.resolveCustomerScope(user, query.customerId);
+    const scopedBranchId = getRestrictedBranchId(user);
+
+    if (
+      scopedBranchId &&
+      ((query.pickupBranchId &&
+        query.pickupBranchId !== scopedBranchId &&
+        query.returnBranchId !== scopedBranchId) ||
+        (query.returnBranchId &&
+          query.returnBranchId !== scopedBranchId &&
+          query.pickupBranchId !== scopedBranchId))
+    ) {
+      throw new ForbiddenException('Bạn không có quyền truy cập danh sách hợp đồng của chi nhánh khác');
+    }
+
     const client = this.supabaseService.getClient();
     let req = client
       .from('rental_agreements')
@@ -1343,8 +1619,8 @@ export class RentalAgreementsService {
         '*, items:rental_agreement_items(*), customer:customers(*), pickup_branch:branches!pickup_branch_id(*), return_branch:branches!return_branch_id(*)',
       );
 
-    if (query.customerId) {
-      req = req.eq('customer_id', query.customerId);
+    if (scopedCustomerId) {
+      req = req.eq('customer_id', scopedCustomerId);
     }
     if (query.pickupBranchId) {
       req = req.eq('pickup_branch_id', query.pickupBranchId);
@@ -1363,14 +1639,25 @@ export class RentalAgreementsService {
     if (error) {
       throw new BadRequestException(error.message);
     }
-    return data || [];
+
+    let rows = data || [];
+    if (scopedBranchId) {
+      rows = rows.filter(
+        (ag: any) =>
+          ag.pickup_branch_id === scopedBranchId || ag.return_branch_id === scopedBranchId,
+      );
+    }
+    return rows;
   }
 
   /**
    * TODO [AGREEMENT-06] Get Single Agreement Detailed View
    * Assigned to: THUẬN
    */
-  async findOne(agreementId: string): Promise<any> {
+  async findOne(
+    agreementId: string,
+    user?: { role?: string; profile?: { id?: string; customer_id?: string } },
+  ): Promise<any> {
     const client = this.supabaseService.getClient();
     const { data, error } = await client
       .from('rental_agreements')
@@ -1381,8 +1668,9 @@ export class RentalAgreementsService {
       .single();
 
     if (error || !data) {
-      throw new NotFoundException(`Rental agreement '${agreementId}' not found`);
+      throw new NotFoundException(`Không tìm thấy hợp đồng thuê '${agreementId}'`);
     }
+    this.assertAgreementOwnership(data, user);
     return data;
   }
 }

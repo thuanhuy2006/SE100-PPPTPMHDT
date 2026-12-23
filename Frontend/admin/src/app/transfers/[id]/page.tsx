@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   XCircle,
   Truck,
+  Pencil,
 } from 'lucide-react';
 import {
   fetchTransferOrderById,
@@ -15,7 +16,9 @@ import {
   dispatchTransferOrder,
   receiveTransferOrder,
   cancelTransferOrder,
+  updateTransferOrder,
 } from '@/services/transfer.service';
+import Modal from '@/components/Modal';
 import { getAdminUser } from '@/services/api-client';
 import {
   TRANSFER_STATUS_META,
@@ -23,9 +26,20 @@ import {
   StatusBadge,
 } from '@/lib/labels';
 import ConfirmModal from '@/components/ConfirmModal';
-import type { TransferOrder } from '@shared/types';
+import { useToast } from '@/components/ToastProvider';
+import type { TransferOrder, UpdateTransferOrderDto } from '@shared/types';
+
+/** ISO -> giá trị cho input datetime-local (giờ máy người dùng) */
+function toLocalInput(iso?: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 
 export default function TransferDetailPage({ params }: { params: { id: string } }) {
+  const toast = useToast();
   const [order, setOrder] = useState<TransferOrder | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -38,6 +52,17 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
     const role = getAdminUser()?.role;
     setCanApprove(role === 'ADMIN' || role === 'MANAGER');
   }, []);
+
+  // [FE-ADMIN-04] Sửa thông tin xe tải / tài xế khi lệnh còn PENDING
+  const [editOpen, setEditOpen] = useState(false);
+  const [editForm, setEditForm] = useState({
+    truck_license_plate: '',
+    driver_name: '',
+    driver_phone: '',
+    expected_departure_at: '',
+    expected_arrival_at: '',
+    note: '',
+  });
 
   // Per-vehicle ODO inputs for dispatch & receipt
   const [odoInputs, setOdoInputs] = useState<Record<string, number>>({});
@@ -79,7 +104,7 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
       await approveTransferOrder(order.transfer_order_id);
       showSuccess('Lệnh điều chuyển đã được phê duyệt thành công!');
     } catch (err: any) {
-      alert(err.message || 'Lỗi phê duyệt lệnh');
+      toast.error('Lỗi phê duyệt lệnh', err.message);
     } finally {
       setProcessing(false);
     }
@@ -95,9 +120,9 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
           odometer_at_dispatch: Number(odoInputs[item.vehicle_id] ?? item.vehicle?.odometer ?? 0),
         })),
       });
-      showSuccess('Đã ghi nhận ODO xuất bến! Xe đã chuyển sang trạng thái IN_TRANSIT.');
+      showSuccess('Đã ghi nhận ODO xuất bến! Xe đã chuyển sang trạng thái Đang chuyển trạm.');
     } catch (err: any) {
-      alert(err.message || 'Lỗi xuất bến');
+      toast.error('Lỗi xuất bến', err.message);
     } finally {
       setProcessing(false);
     }
@@ -121,7 +146,59 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
       });
       showSuccess('Đã nhập bến thành công! Xe đã cập nhật về trạm đích.');
     } catch (err: any) {
-      alert(err.message || 'Lỗi nhập bến');
+      toast.error('Lỗi nhập bến', err.message);
+    } finally {
+      setProcessing(false);
+    }
+  };
+
+  const openEdit = () => {
+    if (!order) return;
+    setEditForm({
+      truck_license_plate: order.truck_license_plate || '',
+      driver_name: order.driver_name || '',
+      driver_phone: order.driver_phone || '',
+      expected_departure_at: toLocalInput(order.expected_departure_at),
+      expected_arrival_at: toLocalInput(order.expected_arrival_at),
+      note: order.note || '',
+    });
+    setEditOpen(true);
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!order) return;
+    if (
+      editForm.expected_departure_at &&
+      editForm.expected_arrival_at &&
+      new Date(editForm.expected_arrival_at) <= new Date(editForm.expected_departure_at)
+    ) {
+      toast.warning('Thời gian chưa hợp lệ', 'Giờ đến dự kiến phải sau giờ xuất phát.');
+      return;
+    }
+    if (editForm.driver_phone && !/^0\d{9,10}$/.test(editForm.driver_phone.trim())) {
+      toast.warning('Số điện thoại chưa hợp lệ', 'Nhập số điện thoại tài xế gồm 10–11 chữ số, bắt đầu bằng 0.');
+      return;
+    }
+    const dto: UpdateTransferOrderDto = {
+      truck_license_plate: editForm.truck_license_plate.trim() || undefined,
+      driver_name: editForm.driver_name.trim() || undefined,
+      driver_phone: editForm.driver_phone.trim() || undefined,
+      expected_departure_at: editForm.expected_departure_at
+        ? new Date(editForm.expected_departure_at).toISOString()
+        : undefined,
+      expected_arrival_at: editForm.expected_arrival_at
+        ? new Date(editForm.expected_arrival_at).toISOString()
+        : undefined,
+      note: editForm.note.trim() || undefined,
+    };
+    setProcessing(true);
+    try {
+      await updateTransferOrder(order.transfer_order_id, dto);
+      setEditOpen(false);
+      showSuccess('Đã cập nhật thông tin lệnh điều chuyển.');
+    } catch (err: any) {
+      toast.error('Không thể cập nhật lệnh', err.message);
     } finally {
       setProcessing(false);
     }
@@ -134,7 +211,7 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
       await cancelTransferOrder(order.transfer_order_id);
       showSuccess('Đã hủy lệnh điều chuyển.');
     } catch (err: any) {
-      alert(err.message || 'Lỗi hủy lệnh');
+      toast.error('Lỗi hủy lệnh', err.message);
     } finally {
       setProcessing(false);
     }
@@ -202,6 +279,27 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
               <div>Xe tải: <strong>{order.truck_license_plate || 'Chưa gán'}</strong></div>
               <div>Tài xế: <strong>{order.driver_name || 'Nội bộ'}</strong></div>
               <div>SĐT: <strong>{order.driver_phone || '--'}</strong></div>
+              <div>
+                Xuất phát dự kiến:{' '}
+                <strong>
+                  {order.expected_departure_at
+                    ? new Date(order.expected_departure_at).toLocaleString('vi-VN')
+                    : '--'}
+                </strong>
+              </div>
+              <div>
+                Đến dự kiến:{' '}
+                <strong>
+                  {order.expected_arrival_at
+                    ? new Date(order.expected_arrival_at).toLocaleString('vi-VN')
+                    : '--'}
+                </strong>
+              </div>
+              {order.note && (
+                <div className="sm:col-span-3">
+                  Ghi chú: <strong>{order.note}</strong>
+                </div>
+              )}
             </div>
           </div>
 
@@ -310,6 +408,14 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
               {canApprove && (
                 <div className="flex items-center gap-2">
                   <button
+                    onClick={openEdit}
+                    disabled={processing}
+                    className="h-9 px-3 rounded-md border border-hairline text-ink hover:bg-canvas text-xs font-medium inline-flex items-center gap-1"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    Sửa thông tin
+                  </button>
+                  <button
                     onClick={() => setConfirmAction('CANCEL')}
                     disabled={processing}
                     className="h-9 px-3 rounded-md border border-danger-border text-danger hover:bg-danger-bg text-xs font-medium inline-flex items-center gap-1"
@@ -373,6 +479,92 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
           )}
         </div>
       )}
+
+      <Modal open={editOpen} onClose={() => setEditOpen(false)} closeDisabled={processing}>
+        <form onSubmit={handleSaveEdit} className="p-6 space-y-4">
+          <h2 className="text-base font-medium text-ink">Sửa thông tin lệnh điều chuyển</h2>
+          <p className="text-xs text-subtle">Chỉ sửa được khi lệnh đang chờ duyệt.</p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="space-y-1 block">
+                <span className="text-xs font-medium text-muted">Biển số xe tải</span>
+                <input
+                  type="text"
+                  value={editForm.truck_license_plate}
+                  placeholder="VD: 51C-123.45"
+                  onChange={(e) => setEditForm((prev) => ({ ...prev, truck_license_plate: e.target.value }))}
+                  className="w-full h-9 px-3 border border-hairline rounded-sm text-xs text-ink bg-canvas"
+                />
+              </label>
+              <label className="space-y-1 block">
+                <span className="text-xs font-medium text-muted">Tên tài xế</span>
+                <input
+                  type="text"
+                  value={editForm.driver_name}
+                  placeholder=""
+                  onChange={(e) => setEditForm((prev) => ({ ...prev, driver_name: e.target.value }))}
+                  className="w-full h-9 px-3 border border-hairline rounded-sm text-xs text-ink bg-canvas"
+                />
+              </label>
+              <label className="space-y-1 block">
+                <span className="text-xs font-medium text-muted">SĐT tài xế</span>
+                <input
+                  type="tel"
+                  value={editForm.driver_phone}
+                  placeholder="VD: 0901234567"
+                  onChange={(e) => setEditForm((prev) => ({ ...prev, driver_phone: e.target.value }))}
+                  className="w-full h-9 px-3 border border-hairline rounded-sm text-xs text-ink bg-canvas"
+                />
+              </label>
+              <div />
+              <label className="space-y-1 block">
+                <span className="text-xs font-medium text-muted">Xuất phát dự kiến</span>
+                <input
+                  type="datetime-local"
+                  value={editForm.expected_departure_at}
+                  placeholder=""
+                  onChange={(e) => setEditForm((prev) => ({ ...prev, expected_departure_at: e.target.value }))}
+                  className="w-full h-9 px-3 border border-hairline rounded-sm text-xs text-ink bg-canvas"
+                />
+              </label>
+              <label className="space-y-1 block">
+                <span className="text-xs font-medium text-muted">Đến dự kiến</span>
+                <input
+                  type="datetime-local"
+                  value={editForm.expected_arrival_at}
+                  placeholder=""
+                  onChange={(e) => setEditForm((prev) => ({ ...prev, expected_arrival_at: e.target.value }))}
+                  className="w-full h-9 px-3 border border-hairline rounded-sm text-xs text-ink bg-canvas"
+                />
+              </label>
+          </div>
+          <label className="space-y-1 block">
+            <span className="text-xs font-medium text-muted">Ghi chú</span>
+            <textarea
+              value={editForm.note}
+              rows={2}
+              onChange={(e) => setEditForm((prev) => ({ ...prev, note: e.target.value }))}
+              className="w-full p-3 border border-hairline rounded-sm text-xs text-ink bg-canvas"
+            />
+          </label>
+          <div className="flex justify-end gap-2 pt-2 border-t border-hairline">
+            <button
+              type="button"
+              onClick={() => setEditOpen(false)}
+              disabled={processing}
+              className="h-9 px-4 rounded-md border border-hairline text-ink text-xs font-medium hover:bg-surface-soft"
+            >
+              Đóng
+            </button>
+            <button
+              type="submit"
+              disabled={processing}
+              className="h-9 px-4 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium disabled:opacity-50"
+            >
+              {processing ? 'Đang lưu...' : 'Lưu thay đổi'}
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       <ConfirmModal
         open={!!confirmAction}

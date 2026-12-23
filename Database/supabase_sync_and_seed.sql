@@ -1,0 +1,490 @@
+-- ============================================================================
+-- SE100 - SUPABASE SYNC & SEED (ONE-SHOT IDEMPOTENT SCRIPT)
+-- ============================================================================
+-- Dùng cho Supabase đã chạy migrations 001 -> 003 và đang trống dữ liệu.
+-- Chạy toàn bộ file này 1 lần trong Supabase Dashboard -> SQL Editor -> RUN.
+-- Bao gồm: Migrations 004 -> 011 (hai file 010: GPS revoke và trigger bảo dưỡng) + Seed dữ liệu mẫu (Đà Lạt).
+-- Chạy lại trên DB đã có các migration này cũng an toàn (idempotent).
+-- ============================================================================
+
+-- ----------------------------------------------------------------------------
+-- [004] PAYMENT REVERSAL (GIAO DỊCH ĐẢO)
+-- ----------------------------------------------------------------------------
+ALTER TABLE "payment_transactions"
+  DROP CONSTRAINT IF EXISTS "payment_transactions_transaction_type_check";
+
+ALTER TABLE "payment_transactions"
+  ADD CONSTRAINT "payment_transactions_transaction_type_check"
+  CHECK ("transaction_type" IN ('DEPOSIT', 'RENTAL_PAYMENT', 'SURCHARGE', 'DEBT_PAYMENT', 'REFUND', 'REVERSAL'));
+
+ALTER TABLE "payment_transactions"
+  ADD COLUMN IF NOT EXISTS "reason" text,
+  ADD COLUMN IF NOT EXISTS "created_by" uuid REFERENCES "staffs"("staff_id") ON DELETE SET NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS "uq_payment_reversal_once"
+  ON "payment_transactions"("related_transaction_id")
+  WHERE "transaction_type" = 'REVERSAL';
+
+CREATE INDEX IF NOT EXISTS "idx_payments_created_at"
+  ON "payment_transactions"("created_at");
+
+-- ----------------------------------------------------------------------------
+-- [005] TRAFFIC FINE AUTO-SYNC (PHẠT NGUỘI TỰ ĐỘNG)
+-- ----------------------------------------------------------------------------
+ALTER TABLE "receivable_debts"
+  ADD COLUMN IF NOT EXISTS "provider_violation_id" varchar(150),
+  ADD COLUMN IF NOT EXISTS "violated_at" timestamptz;
+
+CREATE UNIQUE INDEX IF NOT EXISTS "uq_debts_provider_violation"
+  ON "receivable_debts"("provider_violation_id")
+  WHERE "provider_violation_id" IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS "idx_debts_status_due_date"
+  ON "receivable_debts"("status", "due_date");
+
+-- ----------------------------------------------------------------------------
+-- [006] MAINTENANCE INTERVAL 2.000 KM
+-- ----------------------------------------------------------------------------
+ALTER TABLE "vehicles"
+  ALTER COLUMN "maintenance_interval_km" SET DEFAULT 2000;
+
+UPDATE "vehicles"
+SET "maintenance_interval_km" = 2000
+WHERE "maintenance_interval_km" = 5000;
+
+-- ----------------------------------------------------------------------------
+-- [007] INCIDENT REPORTS & RESOLUTION WORKFLOW
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS "incident_reports" (
+  "incident_id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "agreement_id" uuid NOT NULL REFERENCES "rental_agreements"("agreement_id") ON DELETE RESTRICT,
+  "item_id" uuid REFERENCES "rental_agreement_items"("item_id") ON DELETE SET NULL,
+  "vehicle_id" uuid REFERENCES "vehicles"("vehicle_id") ON DELETE SET NULL,
+  "reported_by" uuid REFERENCES "staffs"("staff_id") ON DELETE SET NULL,
+  "occurred_at" timestamptz NOT NULL DEFAULT now(),
+  "location" text,
+  "description" text NOT NULL,
+  "photos" jsonb NOT NULL DEFAULT '[]'::jsonb,
+  "severity" varchar(20) NOT NULL DEFAULT 'MEDIUM'
+      CHECK ("severity" IN ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL')),
+  "fault_party" varchar(30) NOT NULL
+      CHECK ("fault_party" IN ('CUSTOMER', 'VEHICLE_TECHNICAL', 'FORCE_MAJEURE')),
+  "resolution_type" varchar(30)
+      CHECK ("resolution_type" IN ('CONTINUE', 'SWAP_VEHICLE', 'TERMINATE_TRIP', 'VEHICLE_LOST')),
+  "garage_quote_amount" numeric(12,2) NOT NULL DEFAULT 0,
+  "compensation_amount" numeric(12,2) NOT NULL DEFAULT 0,
+  "refund_amount" numeric(12,2) NOT NULL DEFAULT 0,
+  "resolution_note" text,
+  "status" varchar(20) NOT NULL DEFAULT 'OPEN'
+      CHECK ("status" IN ('OPEN', 'IN_PROGRESS', 'RESOLVED', 'CANCELLED')),
+  "resolved_at" timestamptz,
+  "resolved_by" uuid REFERENCES "staffs"("staff_id") ON DELETE SET NULL,
+  "created_at" timestamptz NOT NULL DEFAULT now(),
+  "updated_at" timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_incident_reports_agreement ON "incident_reports"("agreement_id");
+CREATE INDEX IF NOT EXISTS idx_incident_reports_vehicle ON "incident_reports"("vehicle_id");
+CREATE INDEX IF NOT EXISTS idx_incident_reports_status ON "incident_reports"("status");
+
+DROP TRIGGER IF EXISTS trg_incident_reports_updated_at ON "incident_reports";
+CREATE TRIGGER trg_incident_reports_updated_at
+  BEFORE UPDATE ON "incident_reports"
+  FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+ALTER TABLE "incident_reports" ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Customers can view their own incident reports" ON "incident_reports";
+CREATE POLICY "Customers can view their own incident reports"
+  ON "incident_reports" FOR SELECT
+  USING (
+    agreement_id IN (
+      SELECT ra.agreement_id
+      FROM "rental_agreements" ra
+      JOIN "customers" c ON ra.customer_id = c.customer_id
+      WHERE c.user_id = auth.uid()
+    )
+  );
+
+-- ----------------------------------------------------------------------------
+-- [008] VEHICLE GPS TELEMETRY & GEOFENCE TRACKING
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS "vehicle_gps" (
+  "vehicle_id" uuid PRIMARY KEY REFERENCES "vehicles"("vehicle_id") ON DELETE CASCADE,
+  "lat" double precision NOT NULL,
+  "lng" double precision NOT NULL,
+  "speed_kmh" numeric(6,2) NOT NULL DEFAULT 0,
+  "battery_pct" smallint NOT NULL DEFAULT 100 CHECK ("battery_pct" BETWEEN 0 AND 100),
+  "location_label" text,
+  "gps_status" varchar(20) NOT NULL DEFAULT 'ONLINE'
+      CHECK ("gps_status" IN ('ONLINE', 'SIGNAL_LOST', 'OUT_OF_ZONE')),
+  "last_ping_at" timestamptz NOT NULL DEFAULT now(),
+  "updated_at" timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_vehicle_gps_status ON "vehicle_gps"("gps_status");
+CREATE INDEX IF NOT EXISTS idx_vehicle_gps_last_ping ON "vehicle_gps"("last_ping_at");
+
+DROP TRIGGER IF EXISTS trg_vehicle_gps_updated_at ON "vehicle_gps";
+CREATE TRIGGER trg_vehicle_gps_updated_at
+  BEFORE UPDATE ON "vehicle_gps"
+  FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+ALTER TABLE "vehicle_gps" ENABLE ROW LEVEL SECURITY;
+
+-- [010] Không mở quyền đọc công khai: chỉ Backend (service role) truy cập vehicle_gps
+DROP POLICY IF EXISTS "Public read vehicle gps" ON "vehicle_gps";
+
+-- ----------------------------------------------------------------------------
+-- [009] MAINTENANCE RECORDS (BẢO DƯỠNG GARA NGOÀI)
+-- (sao chép nguyên văn từ Database/migrations/009_maintenance_records.sql)
+-- ----------------------------------------------------------------------------
+ALTER TABLE "vehicles"
+  ALTER COLUMN "maintenance_interval_km" SET DEFAULT 2000;
+
+UPDATE "vehicles"
+SET "maintenance_interval_km" = 2000
+WHERE "maintenance_interval_km" = 5000;
+
+CREATE TABLE IF NOT EXISTS "maintenance_records" (
+  "record_id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "vehicle_id" uuid NOT NULL REFERENCES "vehicles"("vehicle_id") ON DELETE RESTRICT,
+  "branch_id" uuid NOT NULL REFERENCES "branches"("branch_id") ON DELETE RESTRICT,
+  "garage_name" varchar(150) NOT NULL,
+  "work_summary" text NOT NULL,
+  "cost" numeric(12,2) NOT NULL DEFAULT 0 CHECK ("cost" >= 0),
+  "odo_at_maintenance" integer NOT NULL DEFAULT 0 CHECK ("odo_at_maintenance" >= 0),
+  "next_maintenance_odo" integer CHECK ("next_maintenance_odo" IS NULL OR "next_maintenance_odo" >= 0),
+  "status" varchar(20) NOT NULL DEFAULT 'IN_PROGRESS'
+      CHECK ("status" IN ('IN_PROGRESS', 'COMPLETED', 'CANCELLED')),
+  "created_by" uuid REFERENCES "staffs"("staff_id") ON DELETE SET NULL,
+  "started_at" timestamptz NOT NULL DEFAULT now(),
+  "completed_at" timestamptz,
+  "created_at" timestamptz NOT NULL DEFAULT now(),
+  "updated_at" timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_maintenance_records_vehicle ON "maintenance_records"("vehicle_id");
+CREATE INDEX IF NOT EXISTS idx_maintenance_records_branch ON "maintenance_records"("branch_id");
+CREATE INDEX IF NOT EXISTS idx_maintenance_records_status ON "maintenance_records"("status");
+CREATE INDEX IF NOT EXISTS idx_maintenance_records_started_at ON "maintenance_records"("started_at");
+
+DROP TRIGGER IF EXISTS trg_maintenance_records_updated_at ON "maintenance_records";
+CREATE TRIGGER trg_maintenance_records_updated_at
+  BEFORE UPDATE ON "maintenance_records"
+  FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+ALTER TABLE "maintenance_records" ENABLE ROW LEVEL SECURITY;
+
+-- ----------------------------------------------------------------------------
+-- [010] ĐỒNG BỘ PHIẾU BẢO DƯỠNG <-> TRẠNG THÁI XE (TRIGGER)
+-- (sao chép nguyên văn từ Database/migrations/010_maintenance_vehicle_sync_trigger.sql)
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION fn_sync_vehicle_on_maintenance_change()
+RETURNS TRIGGER AS $$
+BEGIN
+  IF TG_OP = 'INSERT' AND NEW.status = 'IN_PROGRESS' THEN
+    UPDATE "vehicles"
+    SET
+      "status" = 'MAINTENANCE',
+      "odometer" = GREATEST("odometer", COALESCE(NEW.odo_at_maintenance, "odometer"))
+    WHERE "vehicle_id" = NEW.vehicle_id;
+  ELSIF TG_OP = 'UPDATE' AND OLD.status = 'IN_PROGRESS' AND NEW.status = 'COMPLETED' THEN
+    UPDATE "vehicles"
+    SET
+      "status" = 'AVAILABLE',
+      "last_maintenance_odo" = COALESCE(NEW.odo_at_maintenance, "odometer"),
+      "odometer" = GREATEST("odometer", COALESCE(NEW.odo_at_maintenance, "odometer"))
+    WHERE "vehicle_id" = NEW.vehicle_id;
+  ELSIF TG_OP = 'UPDATE' AND OLD.status = 'IN_PROGRESS' AND NEW.status = 'CANCELLED' THEN
+    UPDATE "vehicles"
+    SET "status" = 'AVAILABLE'
+    WHERE "vehicle_id" = NEW.vehicle_id
+      AND "status" = 'MAINTENANCE';
+  END IF;
+
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_sync_vehicle_on_maintenance_change ON "maintenance_records";
+CREATE TRIGGER trg_sync_vehicle_on_maintenance_change
+  AFTER INSERT OR UPDATE OF status ON "maintenance_records"
+  FOR EACH ROW
+  EXECUTE FUNCTION fn_sync_vehicle_on_maintenance_change();
+
+-- ----------------------------------------------------------------------------
+-- [011] ATOMIC WRITE PLAN (fn_apply_write_plan)
+-- (sao chép nguyên văn từ Database/migrations/011_atomic_write_plan.sql)
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.fn_apply_write_plan(p_ops jsonb)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  c_allowed CONSTANT text[] := ARRAY[
+    'rental_agreements',
+    'rental_agreement_items',
+    'vehicles',
+    'receivable_debts',
+    'payment_transactions',
+    'customers',
+    'incident_reports',
+    'maintenance_records'
+  ];
+  v_op      jsonb;
+  v_kind    text;
+  v_table   text;
+  v_values  jsonb;
+  v_match   jsonb;
+  v_cols    text;
+  v_where   text;
+  v_key     text;
+  v_val     jsonb;
+  v_conds   text[];
+  v_sql     text;
+  v_rows    integer;
+  v_min     integer;
+  v_row     jsonb;
+  v_results jsonb := '[]'::jsonb;
+BEGIN
+  IF p_ops IS NULL OR jsonb_typeof(p_ops) <> 'array' THEN
+    RAISE EXCEPTION 'WRITE_PLAN_INVALID: p_ops must be a JSON array';
+  END IF;
+
+  FOR v_op IN SELECT value FROM jsonb_array_elements(p_ops) LOOP
+    v_kind := v_op->>'op';
+    v_table := v_op->>'table';
+    v_values := v_op->'values';
+
+    IF v_table IS NULL OR NOT (v_table = ANY (c_allowed)) THEN
+      RAISE EXCEPTION 'WRITE_PLAN_INVALID: table % is not allowed', v_table;
+    END IF;
+    IF v_values IS NULL OR jsonb_typeof(v_values) <> 'object' OR v_values = '{}'::jsonb THEN
+      RAISE EXCEPTION 'WRITE_PLAN_INVALID: values must be a non-empty object';
+    END IF;
+
+    -- Mọi cột trong values phải là cột thật của bảng
+    SELECT k INTO v_key
+    FROM jsonb_object_keys(v_values) AS k
+    WHERE NOT EXISTS (
+      SELECT 1 FROM information_schema.columns c
+      WHERE c.table_schema = 'public' AND c.table_name = v_table AND c.column_name = k
+    )
+    LIMIT 1;
+    IF v_key IS NOT NULL THEN
+      RAISE EXCEPTION 'WRITE_PLAN_INVALID: unknown column %.%', v_table, v_key;
+    END IF;
+
+    SELECT string_agg(quote_ident(k), ', ') INTO v_cols FROM jsonb_object_keys(v_values) AS k;
+
+    IF v_kind = 'insert' THEN
+      v_sql := format(
+        'INSERT INTO public.%I AS t (%s) SELECT %s FROM jsonb_populate_record(NULL::public.%I, $1) RETURNING to_jsonb(t.*)',
+        v_table, v_cols, v_cols, v_table
+      );
+      EXECUTE v_sql INTO v_row USING v_values;
+      v_results := v_results || jsonb_build_array(v_row);
+
+    ELSIF v_kind = 'update' THEN
+      v_match := v_op->'match';
+      IF v_match IS NULL OR jsonb_typeof(v_match) <> 'object' OR v_match = '{}'::jsonb THEN
+        RAISE EXCEPTION 'WRITE_PLAN_INVALID: update on % needs a non-empty match', v_table;
+      END IF;
+
+      v_conds := ARRAY[]::text[];
+      FOR v_key, v_val IN SELECT key, value FROM jsonb_each(v_match) LOOP
+        IF NOT EXISTS (
+          SELECT 1 FROM information_schema.columns c
+          WHERE c.table_schema = 'public' AND c.table_name = v_table AND c.column_name = v_key
+        ) THEN
+          RAISE EXCEPTION 'WRITE_PLAN_INVALID: unknown match column %.%', v_table, v_key;
+        END IF;
+
+        IF jsonb_typeof(v_val) = 'null' THEN
+          v_conds := v_conds || format('%I IS NULL', v_key);
+        ELSIF jsonb_typeof(v_val) = 'object' AND v_val ? 'in' THEN
+          v_conds := v_conds || format(
+            '%I::text = ANY (ARRAY(SELECT jsonb_array_elements_text(%L::jsonb)))',
+            v_key, v_val->'in'
+          );
+        ELSIF jsonb_typeof(v_val) = 'object' AND v_val ? 'neq' THEN
+          v_conds := v_conds || format('%I::text IS DISTINCT FROM %L', v_key, v_val->>'neq');
+        ELSE
+          v_conds := v_conds || format('%I::text = %L', v_key, v_val #>> '{}');
+        END IF;
+      END LOOP;
+      v_where := array_to_string(v_conds, ' AND ');
+
+      v_sql := format(
+        'UPDATE public.%I SET (%s) = (SELECT %s FROM jsonb_populate_record(NULL::public.%I, $1)) WHERE %s',
+        v_table, v_cols, v_cols, v_table, v_where
+      );
+      EXECUTE v_sql USING v_values;
+      GET DIAGNOSTICS v_rows = ROW_COUNT;
+
+      v_min := COALESCE((v_op->>'min_rows')::integer, 0);
+      IF v_rows < v_min THEN
+        RAISE EXCEPTION 'WRITE_PLAN_GUARD: % on % matched % row(s), expected at least %',
+          COALESCE(v_op->>'label', 'update'), v_table, v_rows, v_min;
+      END IF;
+      v_results := v_results || jsonb_build_array(jsonb_build_object('rows', v_rows));
+
+    ELSE
+      RAISE EXCEPTION 'WRITE_PLAN_INVALID: unsupported op %', v_kind;
+    END IF;
+  END LOOP;
+
+  RETURN v_results;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.fn_apply_write_plan(jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.fn_apply_write_plan(jsonb) FROM anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.fn_apply_write_plan(jsonb) TO service_role;
+
+-- PostgREST nạp lại schema để thấy hàm mới
+NOTIFY pgrst, 'reload schema';
+
+-- ----------------------------------------------------------------------------
+-- [SEED] DỮ LIỆU MẪU BAN ĐẦU (VALID RFC 4122 UUIDs - ĐÀ LẠT)
+-- ----------------------------------------------------------------------------
+INSERT INTO "branches" ("branch_id", "branch_name", "address", "phone", "max_capacity", "target_capacity_rate", "status")
+VALUES
+  ('10000000-0000-4000-8000-000000000001', 'Trạm Bến xe Liên tỉnh Đà Lạt', '01 Tô Hiến Thành, Phường 3, TP. Đà Lạt, Lâm Đồng', '02633821122', 30, 85.00, 'ACTIVE'),
+  ('10000000-0000-4000-8000-000000000002', 'Trạm Chợ Đêm - Trung tâm Đà Lạt', '18 Nguyễn Thị Minh Khai, Phường 1, TP. Đà Lạt, Lâm Đồng', '02633768899', 25, 85.00, 'ACTIVE'),
+  ('10000000-0000-4000-8000-000000000003', 'Trạm Khu du lịch Hồ Tuyền Lâm', 'Đường Hoa Phượng Tím, Phường 4, TP. Đà Lạt, Lâm Đồng', '02633554433', 20, 80.00, 'ACTIVE')
+ON CONFLICT ("branch_id") DO UPDATE SET
+  "branch_name" = EXCLUDED."branch_name",
+  "address" = EXCLUDED."address",
+  "phone" = EXCLUDED."phone",
+  "max_capacity" = EXCLUDED."max_capacity",
+  "target_capacity_rate" = EXCLUDED."target_capacity_rate",
+  "status" = EXCLUDED."status";
+
+INSERT INTO "customers" (
+  "customer_id", "full_name", "phone", "email", "address",
+  "date_of_birth", "nationality", "id_type", "id_number",
+  "license_number", "license_class", "license_issue_date", "license_expiry_date",
+  "kyc_status", "is_restricted"
+)
+VALUES
+  (
+    '20000000-0000-4000-8000-000000000001',
+    'Nguyễn Văn Thuận', '0987654321', 'thuan.nguyen@example.com',
+    'Khu phố 6, Linh Trung, Thủ Đức, TP.HCM',
+    '2000-05-10', 'VN', 'CCCD', '079200000123',
+    '790120008899', 'A', '2025-02-15', '2035-02-15',
+    'ORIGINAL_VERIFIED', false
+  ),
+  (
+    '20000000-0000-4000-8000-000000000002',
+    'Lê Văn Trạng', '0912345678', 'trang.le@example.com',
+    'Phường 1, TP. Đà Lạt, Lâm Đồng',
+    '1999-08-20', 'VN', 'CCCD', '068199000456',
+    '680119007788', 'A1', '2023-06-01', '2033-06-01',
+    'ORIGINAL_VERIFIED', false
+  )
+ON CONFLICT ("customer_id") DO UPDATE SET
+  "full_name" = EXCLUDED."full_name",
+  "phone" = EXCLUDED."phone",
+  "email" = EXCLUDED."email",
+  "date_of_birth" = EXCLUDED."date_of_birth",
+  "nationality" = EXCLUDED."nationality",
+  "license_class" = EXCLUDED."license_class",
+  "license_issue_date" = EXCLUDED."license_issue_date",
+  "license_expiry_date" = EXCLUDED."license_expiry_date",
+  "kyc_status" = EXCLUDED."kyc_status";
+
+INSERT INTO "vehicle_models" ("model_id", "model_name", "brand", "vehicle_type", "displacement", "daily_rent_price", "thumbnail_url", "description", "status")
+VALUES
+  ('30000000-0000-4000-8000-000000000001', 'Honda Vision 2024 Smartkey', 'Honda', 'SCOOTER', 110, 150000, 'https://images.unsplash.com/photo-1558981403-c5f9899a28bc?w=500&auto=format&fit=crop&q=60', 'Xe tay ga quốc dân tiết kiệm xăng, cốp rộng, khóa thông minh smartkey.', 'ACTIVE'),
+  ('30000000-0000-4000-8000-000000000002', 'Honda Air Blade 125cc', 'Honda', 'SCOOTER', 125, 180000, 'https://images.unsplash.com/photo-1568772585407-9361f9bf3a87?w=500&auto=format&fit=crop&q=60', 'Động cơ eSP+ mạnh mẽ, phanh ABS an toàn, leo dốc Đà Lạt khỏe.', 'ACTIVE'),
+  ('30000000-0000-4000-8000-000000000003', 'Yamaha Exciter 155 VVA', 'Yamaha', 'MANUAL_CLUTCH', 155, 200000, 'https://images.unsplash.com/photo-1609630875171-b1321377ee65?w=500&auto=format&fit=crop&q=60', 'Xe côn tay thể thao, thích hợp săn mây Cầu Đất, leo đèo Tà Nung.', 'ACTIVE'),
+  ('30000000-0000-4000-8000-000000000004', 'Honda Wave Alpha 110', 'Honda', 'SEMI_AUTOMATIC', 110, 100000, 'https://images.unsplash.com/photo-1591637333184-19aa84b3e01f?w=500&auto=format&fit=crop&q=60', 'Xe số bền bỉ, dễ đi dốc đèo, tiết kiệm nhiên liệu tối đa.', 'ACTIVE'),
+  ('30000000-0000-4000-8000-000000000005', 'VinFast Feliz S Smart Electric', 'VinFast', 'ELECTRIC', 0, 160000, 'https://images.unsplash.com/photo-1571188654248-7a89213915f7?w=500&auto=format&fit=crop&q=60', 'Xe máy điện cao cấp, vận hành êm ái quanh Hồ Xuân Hương.', 'ACTIVE')
+ON CONFLICT ("model_id") DO UPDATE SET
+  "model_name" = EXCLUDED."model_name",
+  "daily_rent_price" = EXCLUDED."daily_rent_price",
+  "description" = EXCLUDED."description",
+  "status" = EXCLUDED."status";
+
+INSERT INTO "vehicles" (
+  "vehicle_id", "model_id", "current_branch_id", "license_plate",
+  "odometer", "insurance_expiry_date", "maintenance_interval_km", "last_maintenance_odo", "status"
+)
+VALUES
+  ('40000000-0000-4000-8000-000000000001', '30000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000001', '49-B1 111.11', 1200, '2027-12-31', 2000, 1000, 'AVAILABLE'),
+  ('40000000-0000-4000-8000-000000000002', '30000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000001', '49-B1 222.22', 3400, '2027-12-31', 2000, 2500, 'AVAILABLE'),
+  ('40000000-0000-4000-8000-000000000003', '30000000-0000-4000-8000-000000000002', '10000000-0000-4000-8000-000000000001', '49-B1 333.33', 4200, '2027-12-31', 2000, 3000, 'AVAILABLE'),
+  ('40000000-0000-4000-8000-000000000004', '30000000-0000-4000-8000-000000000003', '10000000-0000-4000-8000-000000000001', '49-B1 444.44', 8900, '2027-12-31', 2000, 8000, 'AVAILABLE'),
+  ('40000000-0000-4000-8000-000000000005', '30000000-0000-4000-8000-000000000004', '10000000-0000-4000-8000-000000000001', '49-B1 555.55', 11000, '2027-12-31', 2000, 10000, 'AVAILABLE'),
+  ('40000000-0000-4000-8000-000000000006', '30000000-0000-4000-8000-000000000005', '10000000-0000-4000-8000-000000000001', '49-MD1 666.66', 950, '2027-12-31', 2000, 0, 'AVAILABLE'),
+  ('40000000-0000-4000-8000-000000000007', '30000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000002', '49-B1 777.77', 2300, '2027-12-31', 2000, 2000, 'AVAILABLE'),
+  ('40000000-0000-4000-8000-000000000008', '30000000-0000-4000-8000-000000000002', '10000000-0000-4000-8000-000000000002', '49-B1 888.88', 4500, '2027-12-31', 2000, 4000, 'AVAILABLE'),
+  ('40000000-0000-4000-8000-000000000009', '30000000-0000-4000-8000-000000000003', '10000000-0000-4000-8000-000000000002', '49-B1 999.99', 6100, '2027-12-31', 2000, 5000, 'AVAILABLE'),
+  ('40000000-0000-4000-8000-000000000010', '30000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000003', '49-B1 123.45', 1500, '2027-12-31', 2000, 1000, 'AVAILABLE'),
+  ('40000000-0000-4000-8000-000000000011', '30000000-0000-4000-8000-000000000004', '10000000-0000-4000-8000-000000000003', '49-B1 678.90', 3100, '2027-12-31', 2000, 2000, 'AVAILABLE')
+ON CONFLICT ("vehicle_id") DO UPDATE SET
+  "model_id" = EXCLUDED."model_id",
+  "current_branch_id" = EXCLUDED."current_branch_id",
+  "odometer" = EXCLUDED."odometer",
+  "insurance_expiry_date" = EXCLUDED."insurance_expiry_date",
+  "maintenance_interval_km" = EXCLUDED."maintenance_interval_km",
+  "last_maintenance_odo" = EXCLUDED."last_maintenance_odo",
+  "status" = EXCLUDED."status";
+
+INSERT INTO "promotions" (
+  "promotion_id", "code", "discount_type", "discount_value", "max_discount_amount",
+  "min_rental_amount", "min_rental_days", "usage_limit", "used_count", "start_date", "end_date", "status"
+)
+VALUES
+  ('50000000-0000-4000-8000-000000000001', 'CHAOHANHTRINH', 'PERCENTAGE', 10.00, 50000.00, 100000.00, 1, 1000, 12, '2025-01-01', '2027-12-31', 'ACTIVE'),
+  ('50000000-0000-4000-8000-000000000002', 'SE100DEMO', 'FIXED_AMOUNT', 30000.00, 30000.00, 150000.00, 1, 500, 5, '2025-01-01', '2027-12-31', 'ACTIVE')
+ON CONFLICT ("promotion_id") DO UPDATE SET
+  "code" = EXCLUDED."code",
+  "discount_type" = EXCLUDED."discount_type",
+  "discount_value" = EXCLUDED."discount_value",
+  "max_discount_amount" = EXCLUDED."max_discount_amount",
+  "min_rental_amount" = EXCLUDED."min_rental_amount",
+  "start_date" = EXCLUDED."start_date",
+  "end_date" = EXCLUDED."end_date",
+  "status" = EXCLUDED."status";
+
+INSERT INTO "surcharge_policies" ("policy_id", "policy_code", "policy_name", "charge_type", "amount", "branch_id", "is_active", "description")
+VALUES
+  ('60000000-0000-4000-8000-000000000001', 'HELMET_LOST', 'Mất / Hư hỏng Mũ bảo hiểm đạt chuẩn CR', 'FIXED_AMOUNT', 150000.00, NULL, true, 'Áp dụng cho mỗi chiếc mũ bảo hiểm bị mất hoặc nứt vỡ khi trả xe.'),
+  ('60000000-0000-4000-8000-000000000002', 'RAINCOAT_LOST', 'Mất Áo mưa thương hiệu MotoRental', 'FIXED_AMOUNT', 50000.00, NULL, true, 'Phí bồi thường áo mưa cánh dơi.'),
+  ('60000000-0000-4000-8000-000000000003', 'PHONE_HOLDER_LOST', 'Mất / Gãy Giá đỡ điện thoại hợp kim', 'FIXED_AMOUNT', 100000.00, NULL, true, 'Phí bồi thường giá đỡ điện thoại gắn chân gương.'),
+  ('60000000-0000-4000-8000-000000000004', 'HEAVY_DIRT_CLEANING', 'Phí vệ sinh chuyên sâu (bùn đất nặng / đi đèo)', 'FIXED_AMOUNT', 70000.00, NULL, true, 'Áp dụng khi xe bám bùn đất dày cần rửa gầm & xích chuyên sâu.')
+ON CONFLICT ("policy_id") DO UPDATE SET
+  "policy_code" = EXCLUDED."policy_code",
+  "policy_name" = EXCLUDED."policy_name",
+  "charge_type" = EXCLUDED."charge_type",
+  "amount" = EXCLUDED."amount",
+  "is_active" = EXCLUDED."is_active",
+  "description" = EXCLUDED."description";
+
+INSERT INTO "vehicle_gps" ("vehicle_id", "lat", "lng", "speed_kmh", "battery_pct", "location_label", "gps_status", "last_ping_at")
+VALUES
+  ('40000000-0000-4000-8000-000000000001', 11.9404, 108.4583, 0, 95, 'Trạm Tô Hiến Thành, TP. Đà Lạt', 'ONLINE', now()),
+  ('40000000-0000-4000-8000-000000000002', 11.9425, 108.4368, 28, 88, 'Khu vực Chợ Đêm Đà Lạt', 'ONLINE', now()),
+  ('40000000-0000-4000-8000-000000000003', 11.8970, 108.4310, 35, 76, 'Đường ven Hồ Tuyền Lâm, Đà Lạt', 'ONLINE', now()),
+  ('40000000-0000-4000-8000-000000000004', 11.9482, 108.4451, 0, 91, 'Đường Bùi Thị Xuân, Đà Lạt', 'ONLINE', now()),
+  ('40000000-0000-4000-8000-000000000005', 11.8710, 108.5320, 42, 64, 'Khu vực Đồi chè Cầu Đất, Đà Lạt', 'ONLINE', now()),
+  ('40000000-0000-4000-8000-000000000006', 11.7340, 108.3740, 56, 52, 'Quốc lộ 20 - Đức Trọng (Ngoài vùng 18km)', 'OUT_OF_ZONE', now()),
+  ('40000000-0000-4000-8000-000000000007', 11.9331, 108.4412, 0, 18, 'Đường Trần Phú, TP. Đà Lạt (Pin yếu)', 'SIGNAL_LOST', now() - interval '45 minutes'),
+  ('40000000-0000-4000-8000-000000000008', 11.9395, 108.4601, 0, 99, 'Trạm Tô Hiến Thành, TP. Đà Lạt', 'ONLINE', now()),
+  ('40000000-0000-4000-8000-000000000009', 11.9440, 108.4380, 18, 84, 'Đường Nguyễn Thị Minh Khai, Đà Lạt', 'ONLINE', now()),
+  ('40000000-0000-4000-8000-000000000010', 11.9510, 108.4490, 0, 79, 'Khu vực Đại học Đà Lạt', 'ONLINE', now()),
+  ('40000000-0000-4000-8000-000000000011', 11.9220, 108.4550, 0, 92, 'Trung tâm TP. Đà Lạt', 'ONLINE', now())
+ON CONFLICT ("vehicle_id") DO UPDATE SET
+  "lat" = EXCLUDED."lat",
+  "lng" = EXCLUDED."lng",
+  "speed_kmh" = EXCLUDED."speed_kmh",
+  "battery_pct" = EXCLUDED."battery_pct",
+  "location_label" = EXCLUDED."location_label",
+  "gps_status" = EXCLUDED."gps_status",
+  "last_ping_at" = EXCLUDED."last_ping_at";

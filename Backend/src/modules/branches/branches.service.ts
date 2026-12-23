@@ -1,5 +1,6 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+import { pgrstQuote } from '../../core/supabase/postgrest-filter';
 import { CreateBranchDto } from './dto/create-branch.dto';
 import { UpdateBranchDto } from './dto/update-branch.dto';
 
@@ -33,7 +34,7 @@ export class BranchesService {
   async findOne(branchId: string): Promise<any> {
     const client = this.supabaseService.getClient();
     if (!client) {
-      throw new NotFoundException(`Branch with ID ${branchId} not found`);
+      throw new NotFoundException(`Không tìm thấy chi nhánh có ID ${branchId}`);
     }
 
     const { data, error } = await client
@@ -43,7 +44,7 @@ export class BranchesService {
       .single();
 
     if (error || !data) {
-      throw new NotFoundException(`Branch with ID ${branchId} not found in Supabase`);
+      throw new NotFoundException(`Không tìm thấy chi nhánh có ID ${branchId} trên Supabase`);
     }
 
     return data;
@@ -96,6 +97,57 @@ export class BranchesService {
     }
 
     return data;
+  }
+
+  async remove(branchId: string): Promise<{ success: boolean; message: string; branch?: any }> {
+    await this.findOne(branchId);
+    const client = this.supabaseService.getClient();
+    if (!client) {
+      throw new BadRequestException('Kết nối CSDL Supabase chưa sẵn sàng');
+    }
+
+    const { data: activeVehicles } = await client
+      .from('vehicles')
+      .select('vehicle_id, status')
+      .eq('current_branch_id', branchId)
+      .in('status', ['RENTED', 'RESERVED', 'IN_TRANSIT'])
+      .limit(1);
+
+    if (activeVehicles && activeVehicles.length > 0) {
+      throw new ConflictException(
+        'Không thể xóa/ngưng hoạt động chi nhánh khi còn xe đang RENTED, RESERVED hoặc IN_TRANSIT',
+      );
+    }
+
+    const { data: openAgreements } = await client
+      .from('rental_agreements')
+      .select('agreement_id')
+      .or(`pickup_branch_id.eq.${pgrstQuote(branchId)},return_branch_id.eq.${pgrstQuote(branchId)}`)
+      .in('status', ['PENDING_DEPOSIT', 'CONFIRMED', 'CHECKED_OUT', 'INCIDENT_PROCESSING'])
+      .limit(1);
+
+    if (openAgreements && openAgreements.length > 0) {
+      throw new ConflictException(
+        'Không thể xóa/ngưng hoạt động chi nhánh khi vẫn còn hợp đồng thuê xe đang mở',
+      );
+    }
+
+    const { data, error } = await client
+      .from('branches')
+      .update({ status: 'INACTIVE', updated_at: new Date().toISOString() })
+      .eq('branch_id', branchId)
+      .select()
+      .single();
+
+    if (error || !data) {
+      throw new BadRequestException(`Không thể ngưng hoạt động chi nhánh: ${error?.message || 'Lỗi không xác định'}`);
+    }
+
+    return {
+      success: true,
+      message: `Chi nhánh '${branchId}' đã được chuyển sang trạng thái INACTIVE`,
+      branch: data,
+    };
   }
 
   async checkBranchCapacity(

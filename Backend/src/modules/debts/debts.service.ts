@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { CreateDebtDto } from './dto/create-debt.dto';
 import { UpdateDebtDto } from './dto/update-debt.dto';
@@ -33,10 +33,59 @@ export class DebtsService {
     const { data, error } = await query.order('created_at', { ascending: false });
 
     if (error) {
-      throw new BadRequestException(`Failed to retrieve debts: ${error.message}`);
+      throw new BadRequestException(`Không thể lấy danh sách công nợ: ${error.message}`);
     }
 
     return (data || []) as ReceivableDebt[];
+  }
+
+  /**
+   * [BE2-09] Customer Ownership Scope
+   * Staff (ADMIN/MANAGER/STAFF) được xem mọi khách. CUSTOMER chỉ được xem nợ của chính mình:
+   * - Không truyền customerId -> tự gán customerId của chính khách.
+   * - Truyền customerId của người khác -> 403.
+   */
+  resolveCustomerScope(
+    user: { role?: string; profile?: { id?: string } },
+    requestedCustomerId?: string,
+  ): string | undefined {
+    if (user?.role !== 'CUSTOMER') {
+      return requestedCustomerId;
+    }
+
+    const ownCustomerId = user.profile?.id;
+    if (!ownCustomerId || (requestedCustomerId && requestedCustomerId !== ownCustomerId)) {
+      throw new ForbiddenException('Bạn chỉ được xem công nợ của chính mình');
+    }
+    return ownCustomerId;
+  }
+
+  /**
+   * [BE2-09] Debt Summary
+   * Tổng số tiền & số lượng công nợ UNPAID (dùng cho Admin dashboard).
+   */
+  async getSummary(customerId?: string): Promise<{ total_unpaid_amount: number; count: number }> {
+    let query = this.supabaseService
+      .getClient()
+      .from('receivable_debts')
+      .select('amount')
+      .eq('status', 'UNPAID');
+
+    if (customerId) {
+      query = query.eq('customer_id', customerId);
+    }
+
+    const { data, error } = await query;
+
+    if (error) {
+      throw new BadRequestException(`Không thể tổng hợp công nợ: ${error.message}`);
+    }
+
+    const rows = data || [];
+    return {
+      total_unpaid_amount: rows.reduce((sum, d) => sum + Number(d.amount || 0), 0),
+      count: rows.length,
+    };
   }
 
   /**
@@ -52,7 +101,7 @@ export class DebtsService {
       .single();
 
     if (error || !data) {
-      throw new NotFoundException(`Debt with ID ${debtId} not found`);
+      throw new NotFoundException(`Không tìm thấy công nợ có ID ${debtId}`);
     }
 
     return data as ReceivableDebt;
@@ -89,7 +138,7 @@ export class DebtsService {
       .single();
 
     if (error) {
-      throw new BadRequestException(`Failed to create debt: ${error.message}`);
+      throw new BadRequestException(`Không thể tạo công nợ: ${error.message}`);
     }
 
     return data as ReceivableDebt;
@@ -135,28 +184,63 @@ export class DebtsService {
       .single();
 
     if (error) {
-      throw new BadRequestException(`Failed to update debt: ${error.message}`);
+      throw new BadRequestException(`Không thể cập nhật công nợ: ${error.message}`);
     }
 
     // Release customer restriction if all debts are settled
     if (dto.status === 'PAID') {
-      const customerId = existingDebt.customer_id;
-      const { count, error: countError } = await this.supabaseService
-        .getClient()
-        .from('receivable_debts')
-        .select('debt_id', { count: 'exact', head: true })
-        .eq('customer_id', customerId)
-        .eq('status', 'UNPAID');
-
-      if (!countError && count === 0) {
-        await this.supabaseService
-          .getClient()
-          .from('customers')
-          .update({ is_restricted: false, updated_at: new Date().toISOString() })
-          .eq('customer_id', customerId);
-      }
+      await this.releaseRestrictionIfCleared(existingDebt.customer_id);
     }
 
     return updatedDebt as ReceivableDebt;
+  }
+
+  /**
+   * [BE2-09] Cancel (soft delete) Debt
+   * Không xóa cứng bản ghi: chuyển status = 'CANCELLED', sau đó tự mở khóa
+   * tài khoản nếu khách không còn nợ UNPAID.
+   */
+  async cancel(debtId: string): Promise<ReceivableDebt> {
+    const existingDebt = await this.findOne(debtId);
+
+    if (existingDebt.status === 'PAID') {
+      throw new BadRequestException('Không thể hủy khoản nợ đã thanh toán');
+    }
+
+    const { data, error } = await this.supabaseService
+      .getClient()
+      .from('receivable_debts')
+      .update({ status: 'CANCELLED', updated_at: new Date().toISOString() })
+      .eq('debt_id', debtId)
+      .select()
+      .single();
+
+    if (error) {
+      throw new BadRequestException(`Không thể hủy công nợ: ${error.message}`);
+    }
+
+    await this.releaseRestrictionIfCleared(existingDebt.customer_id);
+
+    return data as ReceivableDebt;
+  }
+
+  /**
+   * Gỡ cờ is_restricted khi khách không còn khoản nợ UNPAID nào.
+   */
+  private async releaseRestrictionIfCleared(customerId: string): Promise<void> {
+    const { count, error } = await this.supabaseService
+      .getClient()
+      .from('receivable_debts')
+      .select('debt_id', { count: 'exact', head: true })
+      .eq('customer_id', customerId)
+      .eq('status', 'UNPAID');
+
+    if (!error && count === 0) {
+      await this.supabaseService
+        .getClient()
+        .from('customers')
+        .update({ is_restricted: false, updated_at: new Date().toISOString() })
+        .eq('customer_id', customerId);
+    }
   }
 }

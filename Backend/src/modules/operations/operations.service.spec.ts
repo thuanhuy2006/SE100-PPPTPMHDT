@@ -1,5 +1,10 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { BadRequestException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
 import { OperationsService } from './operations.service';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { VehiclesService } from '../vehicles/vehicles.service';
@@ -14,12 +19,20 @@ describe('OperationsService (Field Inspection, Checkin Surcharge & Turnover)', (
   let mockSurchargePoliciesService: any;
 
   let currentAgreementStatus = 'CONFIRMED';
+  let itemStatus: string | undefined;
+  let rpcCalls: any[] = [];
 
   beforeEach(async () => {
     currentAgreementStatus = 'CONFIRMED';
+    itemStatus = 'CHECKED_OUT';
+    rpcCalls = [];
 
     mockSupabaseService = {
       getClient: jest.fn().mockReturnValue({
+        rpc: jest.fn().mockImplementation((fn: string, args: any) => {
+          rpcCalls.push({ fn, ops: args.p_ops });
+          return Promise.resolve({ data: [], error: null });
+        }),
         from: jest.fn().mockImplementation((table: string) => {
           if (table === 'rental_agreements') {
             return {
@@ -33,12 +46,14 @@ describe('OperationsService (Field Inspection, Checkin Surcharge & Turnover)', (
                         customer_id: 'cust-1',
                         return_branch_id: 'branch-1',
                         expected_return_at: new Date(Date.now() + 86400000).toISOString(),
+                        pickup_branch_id: 'branch-1',
                         rental_agreement_items: [
                           {
                             item_id: 'item-1',
                             vehicle_id: 'veh-1',
                             checkout_odometer: 12000,
                             daily_price: 150000,
+                            status: itemStatus,
                           },
                         ],
                       },
@@ -301,13 +316,79 @@ describe('OperationsService (Field Inspection, Checkin Surcharge & Turnover)', (
       const result = await service.checkinAgreement(dto as any, 'staff-1');
       expect(result.success).toBe(true);
       expect(result.agreement_id).toBe('agr-1');
-      expect(mockDebtsService.create).toHaveBeenCalledWith(
+      expect(result.status).toBe('COMPLETED');
+
+      const ops = rpcCalls[0].ops;
+      // Cả lần nhận xe là MỘT lời gọi RPC (một transaction)
+      expect(rpcCalls).toHaveLength(1);
+      expect(rpcCalls[0].fn).toBe('fn_apply_write_plan');
+      // Bước đầu là "giành" item đang CHECKED_OUT
+      expect(ops[0]).toEqual(
+        expect.objectContaining({
+          table: 'rental_agreement_items',
+          match: { item_id: 'item-1', status: 'CHECKED_OUT' },
+          min_rows: 1,
+        }),
+      );
+      // Hợp đồng COMPLETED trước, xe hư đặt MAINTENANCE sau để không bị trigger đổi về CLEANING
+      const agIdx = ops.findIndex((o: any) => o.table === 'rental_agreements');
+      const vehIdx = ops.findIndex((o: any) => o.table === 'vehicles');
+      expect(agIdx).toBeGreaterThan(0);
+      expect(vehIdx).toBeGreaterThan(agIdx);
+      expect(ops[vehIdx].values.status).toBe('MAINTENANCE');
+      expect(ops.find((o: any) => o.table === 'receivable_debts').values).toEqual(
         expect.objectContaining({
           debt_type: 'DAMAGE_COMPENSATION',
           amount: 500000,
           description: 'Broken side mirror and scratched headlight',
+          status: 'UNPAID',
         }),
       );
+    });
+
+    it('Chặn nhận trả lần hai cho xe đã CHECKED_IN (không tạo công nợ trùng)', async () => {
+      itemStatus = 'CHECKED_IN';
+      const dto = {
+        agreement_id: 'agr-1',
+        items: [{ item_id: 'item-1', checkin_odometer: 12650, damage_penalty: 500000 }],
+      };
+
+      await expect(service.checkinAgreement(dto as any, 'staff-1')).rejects.toThrow(ConflictException);
+      expect(rpcCalls).toHaveLength(0);
+    });
+
+    it('Chặn một item xuất hiện hai lần trong cùng yêu cầu', async () => {
+      const dto = {
+        agreement_id: 'agr-1',
+        items: [
+          { item_id: 'item-1', checkin_odometer: 12650 },
+          { item_id: 'item-1', checkin_odometer: 12650 },
+        ],
+      };
+
+      await expect(service.checkinAgreement(dto as any, 'staff-1')).rejects.toThrow(BadRequestException);
+      expect(rpcCalls).toHaveLength(0);
+    });
+
+    it('Hai yêu cầu nhận xe đồng thời: DB báo vi phạm điều kiện -> 409', async () => {
+      mockSupabaseService
+        .getClient()
+        .rpc.mockResolvedValueOnce({
+          data: null,
+          error: { code: 'P0001', message: 'WRITE_PLAN_GUARD: check in item item-1 matched 0 row(s)' },
+        });
+      const dto = { agreement_id: 'agr-1', items: [{ item_id: 'item-1', checkin_odometer: 12650 }] };
+
+      await expect(service.checkinAgreement(dto as any, 'staff-1')).rejects.toThrow(ConflictException);
+    });
+
+    it('Nhân viên chi nhánh khác không được nhận xe trả', async () => {
+      const dto = { agreement_id: 'agr-1', items: [{ item_id: 'item-1', checkin_odometer: 12650 }] };
+
+      await expect(
+        service.checkinAgreement(dto as any, 'staff-1', { role: 'STAFF', branch_id: 'branch-9' }),
+      ).rejects.toThrow(ForbiddenException);
+      expect(rpcCalls).toHaveLength(0);
     });
 
     it('Phải chặn checkin nếu ODO âm', async () => {
@@ -325,5 +406,91 @@ describe('OperationsService (Field Inspection, Checkin Surcharge & Turnover)', (
         BadRequestException,
       );
     });
+  });
+});
+
+describe('OperationsService.getInspection – BE2-09 (Biên bản giao nhận)', () => {
+  const agreementRow = {
+    agreement_id: 'agr-1',
+    customer_id: 'cust-1',
+    pickup_branch_id: 'br-1',
+    return_branch_id: 'br-1',
+    status: 'COMPLETED',
+    items: [
+      {
+        item_id: 'item-1',
+        status: 'CHECKED_IN',
+        vehicle: { vehicle_id: 'veh-1', license_plate: '59A1-12345' },
+        accessories: [{ name: 'Mũ bảo hiểm', quantity: 2 }],
+        checkout_odometer: 12000,
+        checkout_photos: ['f.jpg', 'b.jpg', 'l.jpg', 'r.jpg'],
+        checkout_staff_id: 'staff-1',
+        checkin_odometer: 12350,
+        checkin_photos: ['f2.jpg'],
+        checkin_staff_id: 'staff-2',
+        penalty_amount: '50000.00',
+      },
+    ],
+  };
+
+  const makeService = (agreement: any) => {
+    const client = {
+      from: jest.fn((table: string) => {
+        if (table === 'rental_agreements') {
+          return {
+            select: () => ({
+              eq: () => ({
+                single: () =>
+                  Promise.resolve(agreement ? { data: agreement, error: null } : { data: null, error: { message: 'x' } }),
+              }),
+            }),
+          };
+        }
+        return {
+          select: () => ({
+            in: () =>
+              Promise.resolve({
+                data: [
+                  { staff_id: 'staff-1', full_name: 'NV Giao' },
+                  { staff_id: 'staff-2', full_name: 'NV Nhận' },
+                ],
+                error: null,
+              }),
+          }),
+        };
+      }),
+    };
+    return new OperationsService({ getClient: () => client } as any, {} as any, {} as any, {} as any);
+  };
+
+  it('Trả về đủ Phiếu giao & Phiếu nhận kèm ảnh, phụ kiện, ODO và tên nhân viên', async () => {
+    const res = await makeService(agreementRow).getInspection('agr-1', {
+      role: 'STAFF',
+      branch_id: 'br-1',
+    } as any);
+
+    const item = res.items[0];
+    expect(item.checkout.odometer).toBe(12000);
+    expect(item.checkout.photos).toHaveLength(4);
+    expect(item.checkout.staff_name).toBe('NV Giao');
+    expect(item.checkin.odometer).toBe(12350);
+    expect(item.checkin.staff_name).toBe('NV Nhận');
+    expect(item.checkin.penalty_amount).toBe(50000);
+    expect(item.accessories).toHaveLength(1);
+  });
+
+  it('Khách hàng sở hữu hợp đồng được xem, khách khác bị 403', async () => {
+    const service = makeService(agreementRow);
+
+    await expect(
+      service.getInspection('agr-1', { role: 'CUSTOMER', profile: { id: 'cust-1' } }),
+    ).resolves.toBeDefined();
+    await expect(
+      service.getInspection('agr-1', { role: 'CUSTOMER', profile: { id: 'cust-2' } }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('Hợp đồng không tồn tại trả 404', async () => {
+    await expect(makeService(null).getInspection('missing')).rejects.toBeInstanceOf(NotFoundException);
   });
 });

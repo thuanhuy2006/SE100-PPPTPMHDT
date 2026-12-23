@@ -37,7 +37,7 @@ export class RolesGuard implements CanActivate {
     const user = request.user;
 
     if (!user) {
-      throw new ForbiddenException('User identity not found in request');
+      throw new ForbiddenException('Không xác định được người dùng trong yêu cầu');
     }
 
     /**
@@ -87,7 +87,7 @@ export class RolesGuard implements CanActivate {
 
     if (!userRole || !requiredRoles.includes(userRole)) {
       throw new ForbiddenException(
-        `Insufficient permissions: Requires role ${requiredRoles.join(', ')}`,
+        `Không đủ quyền truy cập: yêu cầu vai trò ${requiredRoles.join(', ')}`,
       );
     }
 

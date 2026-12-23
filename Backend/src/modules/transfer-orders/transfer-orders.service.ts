@@ -2,12 +2,19 @@ import {
   Injectable,
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   NotFoundException,
   NotImplementedException,
 } from '@nestjs/common';
 import { BranchAlertItem, BranchCapacityResponse } from '@shared/types';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+import {
+  assertBranchAccess,
+  BranchScopedUser,
+  getRestrictedBranchId,
+} from '../../core/auth/branch-scope.helper';
 import { CreateTransferOrderDto } from './dto/create-transfer-order.dto';
+import { UpdateTransferOrderDto } from './dto/update-transfer-order.dto';
 import { DispatchTransferOrderDto } from './dto/dispatch-transfer.dto';
 import { ReceiveTransferOrderDto } from './dto/receive-transfer.dto';
 import { BranchesService } from '../branches/branches.service';
@@ -68,7 +75,7 @@ export class TransferOrdersService {
     ]);
 
     if (!branchRes.data) {
-      throw new NotFoundException(`Branch '${branchId}' not found`);
+      throw new NotFoundException(`Không tìm thấy chi nhánh '${branchId}'`);
     }
 
     const maxCapacity = Number(branchRes.data.max_capacity || 50);
@@ -88,6 +95,7 @@ export class TransferOrdersService {
     modelCounts: Map<string, number>,
     windowStartIso?: string,
     windowEndIso?: string,
+    excludeTransferOrderId?: string,
   ): Promise<void> {
     const client = this.supabaseService.getClient();
     const startIso = windowStartIso || new Date().toISOString();
@@ -144,6 +152,9 @@ export class TransferOrdersService {
     }
 
     for (const tr of transfersRes.data || []) {
+      if (excludeTransferOrderId && tr.transfer_order_id === excludeTransferOrderId) {
+        continue;
+      }
       const depIso = tr.expected_departure_at || tr.created_at || startIso;
       const arrIso =
         tr.expected_arrival_at || new Date(new Date(depIso).getTime() + DAY_MS).toISOString();
@@ -175,7 +186,7 @@ export class TransferOrdersService {
 
       if (!avail.available) {
         throw new ConflictException(
-          `Cannot transfer ${transferCount} vehicle(s) of model '${modelId}' from source branch '${fromBranchId}': only ${avail.remainingSlots} unreserved slot(s) remain after accounting for upcoming bookings`,
+          `Không thể điều chuyển ${transferCount} xe thuộc dòng '${modelId}' từ chi nhánh nguồn '${fromBranchId}': chỉ còn ${avail.remainingSlots} xe chưa bị giữ chỗ sau khi tính các đơn đặt sắp tới`,
         );
       }
     }
@@ -184,7 +195,8 @@ export class TransferOrdersService {
   /**
    * [FR-21 / Section 6.10] Get Branch Balancing Alerts (Near-Full >=85% & Model Shortage)
    */
-  async getBranchBalancingAlerts(): Promise<BranchAlertItem[]> {
+  async getBranchBalancingAlerts(callerUser?: BranchScopedUser): Promise<BranchAlertItem[]> {
+    const scopedBranchId = getRestrictedBranchId(callerUser);
     const client = this.supabaseService.getClient();
     const [branchesRes, vehiclesRes, modelsRes, agreementsRes] = await Promise.all([
       client.from('branches').select('*').eq('status', 'ACTIVE'),
@@ -249,7 +261,7 @@ export class TransferOrdersService {
           branch_id: branch.branch_id,
           branch_name: branch.branch_name,
           alert_type: 'NEAR_FULL',
-          message: `Branch '${branch.branch_name}' is at ${occupancyRate}% capacity (${parkedVehicles.length}/${maxCap}, threshold ${targetRate}%)`,
+          message: `Chi nhánh '${branch.branch_name}' đạt ${occupancyRate}% sức chứa (${parkedVehicles.length}/${maxCap}, ngưỡng ${targetRate}%)`,
           current_count: parkedVehicles.length,
           max_capacity: maxCap,
           occupancy_rate: occupancyRate,
@@ -277,7 +289,7 @@ export class TransferOrdersService {
             branch_id: branch.branch_id,
             branch_name: branch.branch_name,
             alert_type: 'MODEL_SHORTAGE',
-            message: `Model '${model.model_name}' at '${branch.branch_name}' has only ${avail.remainingSlots} available slot(s) for the next 3 days`,
+            message: `Dòng xe '${model.model_name}' tại '${branch.branch_name}' chỉ còn ${avail.remainingSlots} xe trống trong 3 ngày tới`,
             model_id: model.model_id,
             model_name: model.model_name,
             remaining_slots: avail.remainingSlots,
@@ -286,21 +298,30 @@ export class TransferOrdersService {
       }
     }
 
-    return alerts;
+    return scopedBranchId ? alerts.filter((a) => a.branch_id === scopedBranchId) : alerts;
   }
 
   /**
    * TODO [TRANSFER-01] Create Transfer Order Request
    * Assigned to: THUẬN
    */
-  async createTransferOrder(dto: CreateTransferOrderDto, staffId: string): Promise<any> {
+  async createTransferOrder(
+    dto: CreateTransferOrderDto,
+    staffId: string,
+    callerUser?: BranchScopedUser,
+  ): Promise<any> {
+    assertBranchAccess(
+      callerUser,
+      [dto.from_branch_id, dto.to_branch_id],
+      'Bạn không có quyền tạo lệnh điều chuyển không liên quan đến chi nhánh mình phụ trách',
+    );
     if (dto.from_branch_id === dto.to_branch_id) {
-      throw new BadRequestException('Source branch and destination branch must be different');
+      throw new BadRequestException('Chi nhánh nguồn và chi nhánh đích phải khác nhau');
     }
 
     const uniqueVehicleIds = Array.from(new Set(dto.vehicle_ids || []));
     if (uniqueVehicleIds.length === 0) {
-      throw new BadRequestException('vehicle_ids must contain at least one vehicle');
+      throw new BadRequestException('vehicle_ids phải có ít nhất một xe');
     }
 
     // 1. Destination branch max_capacity hard-block check ([TRANSFER-01])
@@ -310,7 +331,7 @@ export class TransferOrdersService {
     );
     if (!destCap.canAccept) {
       throw new ConflictException(
-        `Destination branch cannot accept ${uniqueVehicleIds.length} vehicle(s): only ${destCap.remainingSlots} parking slot(s) remaining (${destCap.currentCount}/${destCap.maxCapacity})`,
+        `Chi nhánh đích không thể nhận ${uniqueVehicleIds.length} xe: chỉ còn ${destCap.remainingSlots} chỗ đỗ (${destCap.currentCount}/${destCap.maxCapacity})`,
       );
     }
 
@@ -322,19 +343,19 @@ export class TransferOrdersService {
       .in('vehicle_id', uniqueVehicleIds);
 
     if (!selectedVehicles || selectedVehicles.length !== uniqueVehicleIds.length) {
-      throw new BadRequestException('One or more requested vehicles do not exist');
+      throw new BadRequestException('Một hoặc nhiều xe được yêu cầu không tồn tại');
     }
 
     const modelCounts = new Map<string, number>();
     for (const v of selectedVehicles) {
       if (v.current_branch_id !== dto.from_branch_id) {
         throw new BadRequestException(
-          `Vehicle '${v.license_plate}' is not currently located at source branch`,
+          `Xe '${v.license_plate}' hiện không ở chi nhánh nguồn`,
         );
       }
       if (v.status !== 'AVAILABLE') {
         throw new BadRequestException(
-          `Vehicle '${v.license_plate}' must be AVAILABLE to transfer (current status: '${v.status}')`,
+          `Xe '${v.license_plate}' phải ở trạng thái AVAILABLE để điều chuyển (trạng thái hiện tại: '${v.status}')`,
         );
       }
       modelCounts.set(v.model_id, (modelCounts.get(v.model_id) || 0) + 1);
@@ -367,7 +388,7 @@ export class TransferOrdersService {
       .single();
 
     if (orderError || !order) {
-      throw new BadRequestException(orderError?.message || 'Failed to create transfer order');
+      throw new BadRequestException(orderError?.message || 'Không thể tạo lệnh điều chuyển');
     }
 
     const itemsPayload = uniqueVehicleIds.map((vehicleId) => ({
@@ -388,10 +409,13 @@ export class TransferOrdersService {
   }
 
   /**
-   * TODO [TRANSFER-02] Approve Transfer Order (Manager / Admin)
-   * Assigned to: THUẬN
+   * [BE1-08] Update Pending Transfer Order (Admin / Manager)
    */
-  async approveTransferOrder(transferOrderId: string, approverStaffId: string): Promise<any> {
+  async updateTransferOrder(
+    transferOrderId: string,
+    dto: UpdateTransferOrderDto,
+    callerUser?: BranchScopedUser,
+  ): Promise<any> {
     const client = this.supabaseService.getClient();
     const { data: order } = await client
       .from('transfer_orders')
@@ -400,12 +424,149 @@ export class TransferOrdersService {
       .single();
 
     if (!order) {
-      throw new NotFoundException(`Transfer order '${transferOrderId}' not found`);
+      throw new NotFoundException(`Không tìm thấy lệnh điều chuyển '${transferOrderId}'`);
     }
+
+    assertBranchAccess(
+      callerUser,
+      [order.from_branch_id, order.to_branch_id],
+      'Bạn không có quyền cập nhật lệnh điều chuyển thuộc chi nhánh khác',
+    );
 
     if (order.status !== 'PENDING') {
       throw new BadRequestException(
-        `Cannot approve transfer order in status '${order.status}'. Must be PENDING.`,
+        `Không thể cập nhật lệnh điều chuyển ở trạng thái '${order.status}'. Chỉ lệnh PENDING mới được chỉnh sửa.`,
+      );
+    }
+
+    const nextDeparture = dto.expected_departure_at ?? order.expected_departure_at;
+    const nextArrival = dto.expected_arrival_at ?? order.expected_arrival_at;
+
+    let updatedItems = order.items || [];
+    if (dto.vehicle_ids !== undefined) {
+      const uniqueVehicleIds = Array.from(new Set(dto.vehicle_ids));
+      if (uniqueVehicleIds.length === 0) {
+        throw new BadRequestException('vehicle_ids phải có ít nhất một xe');
+      }
+
+      const destCap = await this.safeCheckBranchCapacity(
+        order.to_branch_id,
+        uniqueVehicleIds.length,
+      );
+      if (!destCap.canAccept) {
+        throw new ConflictException(
+          `Chi nhánh đích không thể nhận ${uniqueVehicleIds.length} xe: chỉ còn ${destCap.remainingSlots} chỗ đỗ (${destCap.currentCount}/${destCap.maxCapacity})`,
+        );
+      }
+
+      const { data: selectedVehicles } = await client
+        .from('vehicles')
+        .select('*')
+        .in('vehicle_id', uniqueVehicleIds);
+
+      if (!selectedVehicles || selectedVehicles.length !== uniqueVehicleIds.length) {
+        throw new BadRequestException('Một hoặc nhiều xe được yêu cầu không tồn tại');
+      }
+
+      const modelCounts = new Map<string, number>();
+      for (const v of selectedVehicles) {
+        if (v.current_branch_id !== order.from_branch_id) {
+          throw new BadRequestException(
+            `Xe '${v.license_plate}' hiện không ở chi nhánh nguồn`,
+          );
+        }
+        if (v.status !== 'AVAILABLE') {
+          throw new BadRequestException(
+            `Xe '${v.license_plate}' phải ở trạng thái AVAILABLE để điều chuyển (trạng thái hiện tại: '${v.status}')`,
+          );
+        }
+        modelCounts.set(v.model_id, (modelCounts.get(v.model_id) || 0) + 1);
+      }
+
+      await this.verifySourceBranchNoUpcomingShortage(
+        order.from_branch_id,
+        modelCounts,
+        nextDeparture || undefined,
+        nextArrival || undefined,
+        transferOrderId,
+      );
+
+      await client.from('transfer_order_items').delete().eq('transfer_order_id', transferOrderId);
+      const itemsPayload = uniqueVehicleIds.map((vehicleId) => ({
+        transfer_order_id: transferOrderId,
+        vehicle_id: vehicleId,
+        status: 'PLANNED',
+      }));
+      const { data: insertedItems } = await client
+        .from('transfer_order_items')
+        .insert(itemsPayload)
+        .select('*');
+      updatedItems = insertedItems || [];
+    }
+
+    const orderPayload: Record<string, any> = {};
+    if (dto.truck_license_plate !== undefined) {
+      orderPayload.truck_license_plate = dto.truck_license_plate;
+    }
+    if (dto.driver_name !== undefined) orderPayload.driver_name = dto.driver_name;
+    if (dto.driver_phone !== undefined) orderPayload.driver_phone = dto.driver_phone;
+    if (dto.expected_departure_at !== undefined) {
+      orderPayload.expected_departure_at = dto.expected_departure_at;
+    }
+    if (dto.expected_arrival_at !== undefined) {
+      orderPayload.expected_arrival_at = dto.expected_arrival_at;
+    }
+    if (dto.note !== undefined) orderPayload.note = dto.note;
+
+    let updatedOrder = order;
+    if (Object.keys(orderPayload).length > 0) {
+      const { data: savedOrder, error: updateErr } = await client
+        .from('transfer_orders')
+        .update(orderPayload)
+        .eq('transfer_order_id', transferOrderId)
+        .select('*')
+        .single();
+      if (updateErr || !savedOrder) {
+        throw new BadRequestException(updateErr?.message || 'Không thể cập nhật lệnh điều chuyển');
+      }
+      updatedOrder = savedOrder;
+    }
+
+    return {
+      ...updatedOrder,
+      items: updatedItems,
+    };
+  }
+
+  /**
+   * TODO [TRANSFER-02] Approve Transfer Order (Manager / Admin)
+   * Assigned to: THUẬN
+   */
+  async approveTransferOrder(
+    transferOrderId: string,
+    approverStaffId: string,
+    callerUser?: BranchScopedUser,
+  ): Promise<any> {
+    const client = this.supabaseService.getClient();
+    const { data: order } = await client
+      .from('transfer_orders')
+      .select('*, items:transfer_order_items(*)')
+      .eq('transfer_order_id', transferOrderId)
+      .single();
+
+    if (!order) {
+      throw new NotFoundException(`Không tìm thấy lệnh điều chuyển '${transferOrderId}'`);
+    }
+
+    assertBranchAccess(
+      callerUser,
+      [order.from_branch_id, order.to_branch_id],
+      'Bạn không có quyền phê duyệt lệnh điều chuyển thuộc chi nhánh khác',
+    );
+
+    if (order.status !== 'PENDING') {
+      throw new BadRequestException(
+        `Không thể duyệt lệnh điều chuyển ở trạng thái '${order.status}'. Phải ở trạng thái PENDING.`,
       );
     }
 
@@ -414,7 +575,7 @@ export class TransferOrdersService {
     const destCap = await this.safeCheckBranchCapacity(order.to_branch_id, items.length);
     if (!destCap.canAccept) {
       throw new ConflictException(
-        `Destination branch is full (${destCap.currentCount}/${destCap.maxCapacity}): cannot approve transfer of ${items.length} vehicle(s)`,
+        `Chi nhánh đích đã đầy (${destCap.currentCount}/${destCap.maxCapacity}): không thể duyệt điều chuyển ${items.length} xe`,
       );
     }
 
@@ -438,7 +599,7 @@ export class TransferOrdersService {
 
     return {
       success: true,
-      message: 'Transfer order approved and vehicles reserved for dispatch',
+      message: 'Đã duyệt lệnh điều chuyển và giữ xe để xuất phát',
       transfer_order_id: transferOrderId,
       status: 'APPROVED',
       approved_by: approverStaffId,
@@ -450,7 +611,11 @@ export class TransferOrdersService {
    * TODO [TRANSFER-03] Dispatch Vehicles (Outbound Departure)
    * Assigned to: THUẬN
    */
-  async dispatchTransfer(transferOrderId: string, dto: DispatchTransferOrderDto): Promise<any> {
+  async dispatchTransfer(
+    transferOrderId: string,
+    dto: DispatchTransferOrderDto,
+    callerUser?: BranchScopedUser,
+  ): Promise<any> {
     const client = this.supabaseService.getClient();
     const { data: order } = await client
       .from('transfer_orders')
@@ -459,12 +624,18 @@ export class TransferOrdersService {
       .single();
 
     if (!order) {
-      throw new NotFoundException(`Transfer order '${transferOrderId}' not found`);
+      throw new NotFoundException(`Không tìm thấy lệnh điều chuyển '${transferOrderId}'`);
     }
+
+    assertBranchAccess(
+      callerUser,
+      [order.from_branch_id],
+      'Chỉ nhân viên chi nhánh xuất bến mới được phép xác nhận xuất xe điều chuyển',
+    );
 
     if (order.status !== 'APPROVED') {
       throw new BadRequestException(
-        `Cannot dispatch transfer order in status '${order.status}'. Must be APPROVED.`,
+        `Không thể xuất phát lệnh điều chuyển ở trạng thái '${order.status}'. Phải ở trạng thái APPROVED.`,
       );
     }
 
@@ -475,7 +646,7 @@ export class TransferOrdersService {
       const matched = orderItems.find((it: any) => it.vehicle_id === dispatchItem.vehicle_id);
       if (!matched) {
         throw new BadRequestException(
-          `Vehicle '${dispatchItem.vehicle_id}' does not belong to transfer order '${transferOrderId}'`,
+          `Xe '${dispatchItem.vehicle_id}' không thuộc lệnh điều chuyển '${transferOrderId}'`,
         );
       }
 
@@ -487,7 +658,7 @@ export class TransferOrdersService {
 
       if (vehicle && dispatchItem.odometer_at_dispatch < Number(vehicle.odometer || 0)) {
         throw new BadRequestException(
-          `Dispatch odometer (${dispatchItem.odometer_at_dispatch}) cannot be less than current vehicle odometer (${vehicle.odometer})`,
+          `ODO lúc xuất phát (${dispatchItem.odometer_at_dispatch}) không được nhỏ hơn ODO hiện tại của xe (${vehicle.odometer})`,
         );
       }
 
@@ -516,7 +687,7 @@ export class TransferOrdersService {
 
     return {
       success: true,
-      message: 'Convoy dispatched and vehicles marked IN_TRANSIT',
+      message: 'Đã xuất phát đoàn xe, các xe chuyển sang IN_TRANSIT',
       transfer_order_id: transferOrderId,
       status: 'IN_TRANSIT',
     };
@@ -526,7 +697,11 @@ export class TransferOrdersService {
    * TODO [TRANSFER-04] Receive & Complete Transfer (Inbound Arrival)
    * Assigned to: THUẬN
    */
-  async receiveTransfer(transferOrderId: string, dto: ReceiveTransferOrderDto): Promise<any> {
+  async receiveTransfer(
+    transferOrderId: string,
+    dto: ReceiveTransferOrderDto,
+    callerUser?: BranchScopedUser,
+  ): Promise<any> {
     const client = this.supabaseService.getClient();
     const { data: order } = await client
       .from('transfer_orders')
@@ -535,12 +710,18 @@ export class TransferOrdersService {
       .single();
 
     if (!order) {
-      throw new NotFoundException(`Transfer order '${transferOrderId}' not found`);
+      throw new NotFoundException(`Không tìm thấy lệnh điều chuyển '${transferOrderId}'`);
     }
+
+    assertBranchAccess(
+      callerUser,
+      [order.to_branch_id],
+      'Chỉ nhân viên chi nhánh đích mới được phép tiếp nhận xe điều chuyển',
+    );
 
     if (order.status !== 'IN_TRANSIT') {
       throw new BadRequestException(
-        `Cannot receive transfer order in status '${order.status}'. Must be IN_TRANSIT.`,
+        `Không thể nhận lệnh điều chuyển ở trạng thái '${order.status}'. Phải ở trạng thái IN_TRANSIT.`,
       );
     }
 
@@ -552,14 +733,14 @@ export class TransferOrdersService {
       const matched = orderItems.find((it: any) => it.vehicle_id === recvItem.vehicle_id);
       if (!matched) {
         throw new BadRequestException(
-          `Vehicle '${recvItem.vehicle_id}' does not belong to transfer order '${transferOrderId}'`,
+          `Xe '${recvItem.vehicle_id}' không thuộc lệnh điều chuyển '${transferOrderId}'`,
         );
       }
 
       const dispatchOdo = Number(matched.odometer_at_dispatch ?? 0);
       if (recvItem.odometer_at_receipt < dispatchOdo) {
         throw new BadRequestException(
-          `Arrival odometer (${recvItem.odometer_at_receipt}) for vehicle '${recvItem.vehicle_id}' cannot be less than departure odometer (${dispatchOdo})`,
+          `ODO lúc đến (${recvItem.odometer_at_receipt}) của xe '${recvItem.vehicle_id}' không được nhỏ hơn ODO lúc xuất phát (${dispatchOdo})`,
         );
       }
     }
@@ -598,7 +779,7 @@ export class TransferOrdersService {
 
     return {
       success: true,
-      message: 'Transfer order completed and vehicles received at destination branch',
+      message: 'Đã hoàn tất lệnh điều chuyển và các xe đã đến chi nhánh đích',
       transfer_order_id: transferOrderId,
       status: 'COMPLETED',
       completed_at: nowIso,
@@ -609,7 +790,11 @@ export class TransferOrdersService {
    * TODO [TRANSFER-05] Cancel Transfer Order
    * Assigned to: THUẬN
    */
-  async cancelTransferOrder(transferOrderId: string, reason?: string): Promise<any> {
+  async cancelTransferOrder(
+    transferOrderId: string,
+    reason?: string,
+    callerUser?: BranchScopedUser,
+  ): Promise<any> {
     const client = this.supabaseService.getClient();
     const { data: order } = await client
       .from('transfer_orders')
@@ -618,12 +803,18 @@ export class TransferOrdersService {
       .single();
 
     if (!order) {
-      throw new NotFoundException(`Transfer order '${transferOrderId}' not found`);
+      throw new NotFoundException(`Không tìm thấy lệnh điều chuyển '${transferOrderId}'`);
     }
+
+    assertBranchAccess(
+      callerUser,
+      [order.from_branch_id, order.to_branch_id],
+      'Bạn không có quyền hủy lệnh điều chuyển thuộc chi nhánh khác',
+    );
 
     if (!['PENDING', 'APPROVED'].includes(order.status)) {
       throw new BadRequestException(
-        `Cannot cancel transfer order in status '${order.status}'. Only PENDING or APPROVED orders can be cancelled.`,
+        `Không thể hủy lệnh điều chuyển ở trạng thái '${order.status}'. Chỉ lệnh PENDING hoặc APPROVED mới được hủy.`,
       );
     }
 
@@ -653,7 +844,7 @@ export class TransferOrdersService {
 
     return {
       success: true,
-      message: 'Transfer order cancelled',
+      message: 'Đã hủy lệnh điều chuyển',
       transfer_order_id: transferOrderId,
       status: 'CANCELLED',
     };
@@ -663,11 +854,27 @@ export class TransferOrdersService {
    * TODO [TRANSFER-06] Query Transfer Orders with Filters
    * Assigned to: THUẬN
    */
-  async findAll(filters?: {
-    fromBranchId?: string;
-    toBranchId?: string;
-    status?: string;
-  }): Promise<any[]> {
+  async findAll(
+    filters?: {
+      fromBranchId?: string;
+      toBranchId?: string;
+      status?: string;
+    },
+    callerUser?: BranchScopedUser,
+  ): Promise<any[]> {
+    const scopedBranchId = getRestrictedBranchId(callerUser);
+    if (
+      scopedBranchId &&
+      ((filters?.fromBranchId &&
+        filters.fromBranchId !== scopedBranchId &&
+        filters.toBranchId !== scopedBranchId) ||
+        (filters?.toBranchId &&
+          filters.toBranchId !== scopedBranchId &&
+          filters.fromBranchId !== scopedBranchId))
+    ) {
+      throw new ForbiddenException('Bạn không có quyền xem lệnh điều chuyển của chi nhánh khác');
+    }
+
     const client = this.supabaseService.getClient();
     let req = client
       .from('transfer_orders')
@@ -689,14 +896,21 @@ export class TransferOrdersService {
     if (error) {
       throw new BadRequestException(error.message);
     }
-    return data || [];
+    let rows = data || [];
+    if (scopedBranchId) {
+      rows = rows.filter(
+        (order: any) =>
+          order.from_branch_id === scopedBranchId || order.to_branch_id === scopedBranchId,
+      );
+    }
+    return rows;
   }
 
   /**
    * TODO [TRANSFER-07] Get Single Transfer Order Detail
    * Assigned to: THUẬN
    */
-  async findOne(transferOrderId: string): Promise<any> {
+  async findOne(transferOrderId: string, callerUser?: BranchScopedUser): Promise<any> {
     const client = this.supabaseService.getClient();
     const { data, error } = await client
       .from('transfer_orders')
@@ -707,8 +921,13 @@ export class TransferOrdersService {
       .single();
 
     if (error || !data) {
-      throw new NotFoundException(`Transfer order '${transferOrderId}' not found`);
+      throw new NotFoundException(`Không tìm thấy lệnh điều chuyển '${transferOrderId}'`);
     }
+    assertBranchAccess(
+      callerUser,
+      [data.from_branch_id, data.to_branch_id],
+      'Bạn không có quyền xem lệnh điều chuyển thuộc chi nhánh khác',
+    );
     return data;
   }
 }

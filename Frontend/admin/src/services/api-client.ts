@@ -15,17 +15,23 @@ export const AUTH_USER_KEY = 'motorental_admin_user';
 
 export function getAdminToken(): string | null {
   if (typeof window === 'undefined') return null;
-  return localStorage.getItem(AUTH_TOKEN_KEY);
+  return localStorage.getItem(AUTH_TOKEN_KEY) || sessionStorage.getItem(AUTH_TOKEN_KEY);
 }
 
-export function setAdminToken(token: string): void {
+export function setAdminToken(token: string, remember = true): void {
   if (typeof window === 'undefined') return;
-  localStorage.setItem(AUTH_TOKEN_KEY, token);
+  if (remember) {
+    localStorage.setItem(AUTH_TOKEN_KEY, token);
+    sessionStorage.removeItem(AUTH_TOKEN_KEY);
+  } else {
+    sessionStorage.setItem(AUTH_TOKEN_KEY, token);
+    localStorage.removeItem(AUTH_TOKEN_KEY);
+  }
 }
 
 export function getAdminUser(): any | null {
   if (typeof window === 'undefined') return null;
-  const raw = localStorage.getItem(AUTH_USER_KEY);
+  const raw = localStorage.getItem(AUTH_USER_KEY) || sessionStorage.getItem(AUTH_USER_KEY);
   if (!raw) return null;
   try {
     return JSON.parse(raw);
@@ -34,15 +40,34 @@ export function getAdminUser(): any | null {
   }
 }
 
-export function setAdminUser(user: any): void {
+export function setAdminUser(user: any, remember = true): void {
   if (typeof window === 'undefined') return;
-  localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user));
+  const serialized = JSON.stringify(user);
+  if (remember) {
+    localStorage.setItem(AUTH_USER_KEY, serialized);
+    sessionStorage.removeItem(AUTH_USER_KEY);
+  } else {
+    sessionStorage.setItem(AUTH_USER_KEY, serialized);
+    localStorage.removeItem(AUTH_USER_KEY);
+  }
+}
+
+/**
+ * [FE-ADMIN-01] Chi nhanh bi khoa theo vai tro: MANAGER/STAFF chi thao tac tren chi nhanh
+ * cua minh (user.branchId). ADMIN tra ve null (xem tat ca chi nhanh).
+ */
+export function getLockedBranchId(): string | null {
+  const user = getAdminUser();
+  if (!user || user.role === 'ADMIN') return null;
+  return user.branchId || user.branch_id || null;
 }
 
 export function clearAdminAuth(): void {
   if (typeof window === 'undefined') return;
   localStorage.removeItem(AUTH_TOKEN_KEY);
   localStorage.removeItem(AUTH_USER_KEY);
+  sessionStorage.removeItem(AUTH_TOKEN_KEY);
+  sessionStorage.removeItem(AUTH_USER_KEY);
 }
 
 export async function adminApiClient<T>(
@@ -71,6 +96,13 @@ export async function adminApiClient<T>(
     if (response.status === 401) {
       // Unauthorized or token expired
       console.warn('Admin API 401 Unauthorized on:', endpoint);
+    }
+
+    if (response.status === 413) {
+      // Ảnh biên bản gửi dạng data URL trong JSON; backend hiện giới hạn body mặc định 100kb
+      throw new Error(
+        'Dữ liệu gửi lên (ảnh biên bản) vượt giới hạn dung lượng của máy chủ. Backend cần nâng giới hạn body hoặc có API tải ảnh riêng.',
+      );
     }
 
     if (!response.ok) {

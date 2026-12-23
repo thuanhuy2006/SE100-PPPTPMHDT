@@ -1,4 +1,10 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  ForbiddenException,
+  ConflictException,
+} from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { CheckoutAgreementDto } from './dto/checkout.dto';
 import { CheckinAgreementDto } from './dto/checkin.dto';
@@ -7,6 +13,8 @@ import { VehiclesService } from '../vehicles/vehicles.service';
 import { DebtsService } from '../debts/debts.service';
 import { SurchargePoliciesService } from '../surcharge-policies/surcharge-policies.service';
 import { SurchargeCalculationResult } from '@shared/types';
+import { assertBranchAccess, BranchScopedUser } from '../../core/auth/branch-scope.helper';
+import { applyWritePlan, WritePlanOp } from '../../core/supabase/write-plan';
 
 /**
  * ============================================================================
@@ -35,7 +43,11 @@ export class OperationsService {
    *
    * Input: `dto: CheckoutAgreementDto`, `staffId: string`
    */
-  async checkoutAgreement(dto: CheckoutAgreementDto, staffId: string): Promise<any> {
+  async checkoutAgreement(
+    dto: CheckoutAgreementDto,
+    staffId: string,
+    callerUser?: BranchScopedUser,
+  ): Promise<any> {
     // 1. Query agreement and verify status
     const { data: agreement, error: agError } = await this.supabaseService
       .getClient()
@@ -45,11 +57,18 @@ export class OperationsService {
       .single();
 
     if (agError || !agreement) {
-      throw new NotFoundException(`Rental agreement with ID ${dto.agreement_id} not found`);
+      throw new NotFoundException(`Không tìm thấy hợp đồng thuê có ID ${dto.agreement_id}`);
     }
 
+    // Branch isolation: STAFF/MANAGER can only check out agreements assigned to their pickup branch
+    assertBranchAccess(
+      callerUser,
+      [agreement.pickup_branch_id],
+      'Bạn không có quyền bàn giao (Check-out) hợp đồng của chi nhánh khác',
+    );
+
     if (agreement.status !== 'CONFIRMED') {
-      throw new BadRequestException('Agreement must be in CONFIRMED status to checkout');
+      throw new BadRequestException('Hợp đồng phải ở trạng thái CONFIRMED để giao xe');
     }
 
     // Resolve actual staff_id for database foreign key relation
@@ -63,12 +82,12 @@ export class OperationsService {
       );
 
       if (!dbItem) {
-        throw new NotFoundException(`Item with ID ${item.item_id} not found in this agreement`);
+        throw new NotFoundException(`Không tìm thấy hạng mục có ID ${item.item_id} trong hợp đồng này`);
       }
 
       const vehicleId = item.vehicle_id !== undefined ? item.vehicle_id : dbItem.vehicle_id;
       if (!vehicleId) {
-        throw new BadRequestException(`No physical vehicle assigned for item ${item.item_id}`);
+        throw new BadRequestException(`Chưa gán xe thực tế cho hạng mục ${item.item_id}`);
       }
 
       // Verify current vehicle odometer and availability
@@ -80,18 +99,18 @@ export class OperationsService {
         .single();
 
       if (vError || !vehicle) {
-        throw new NotFoundException(`Vehicle with ID ${vehicleId} not found`);
+        throw new NotFoundException(`Không tìm thấy xe có ID ${vehicleId}`);
       }
 
       if (!['AVAILABLE', 'RESERVED'].includes(vehicle.status)) {
         throw new BadRequestException(
-          `Vehicle with ID ${vehicleId} is currently in '${vehicle.status}' status and cannot be checked out`,
+          `Xe có ID ${vehicleId} đang ở trạng thái '${vehicle.status}' nên không thể giao xe`,
         );
       }
 
       if (item.checkout_odometer < vehicle.odometer) {
         throw new BadRequestException(
-          `Checkout odometer (${item.checkout_odometer}) cannot be less than vehicle current odometer (${vehicle.odometer})`,
+          `Số ODO lúc giao xe (${item.checkout_odometer}) không được nhỏ hơn ODO hiện tại của xe (${vehicle.odometer})`,
         );
       }
 
@@ -113,7 +132,7 @@ export class OperationsService {
         .eq('item_id', item.item_id);
 
       if (updateItemError) {
-        throw new BadRequestException(`Failed to update item ${item.item_id}: ${updateItemError.message}`);
+        throw new BadRequestException(`Không thể cập nhật hạng mục ${item.item_id}: ${updateItemError.message}`);
       }
 
       // Update vehicles status and odometer
@@ -128,7 +147,7 @@ export class OperationsService {
         .eq('vehicle_id', vehicleId);
 
       if (updateVehicleError) {
-        throw new BadRequestException(`Failed to update vehicle ${vehicleId}: ${updateVehicleError.message}`);
+        throw new BadRequestException(`Không thể cập nhật xe ${vehicleId}: ${updateVehicleError.message}`);
       }
     }
 
@@ -145,12 +164,12 @@ export class OperationsService {
       .single();
 
     if (updateAgError) {
-      throw new BadRequestException(`Failed to update agreement status: ${updateAgError.message}`);
+      throw new BadRequestException(`Không thể cập nhật trạng thái hợp đồng: ${updateAgError.message}`);
     }
 
     return {
       success: true,
-      message: 'Vehicle checkout completed successfully',
+      message: 'Giao xe thành công',
       agreement_id: dto.agreement_id,
       agreement: updatedAgreement,
     };
@@ -167,7 +186,11 @@ export class OperationsService {
    *
    * Input: `dto: CheckinAgreementDto`, `staffId: string`
    */
-  async checkinAgreement(dto: CheckinAgreementDto, staffId: string): Promise<any> {
+  async checkinAgreement(
+    dto: CheckinAgreementDto,
+    staffId: string,
+    callerUser?: BranchScopedUser,
+  ): Promise<any> {
     // 1. Query agreement and verify status
     const { data: agreement, error: agError } = await this.supabaseService
       .getClient()
@@ -177,11 +200,27 @@ export class OperationsService {
       .single();
 
     if (agError || !agreement) {
-      throw new NotFoundException(`Rental agreement with ID ${dto.agreement_id} not found`);
+      throw new NotFoundException(`Không tìm thấy hợp đồng thuê có ID ${dto.agreement_id}`);
     }
 
+    // Branch isolation: STAFF/MANAGER chỉ nhận xe trả cho hợp đồng có trạm trả hoặc trạm nhận là chi nhánh mình
+    assertBranchAccess(
+      callerUser,
+      [agreement.return_branch_id, agreement.pickup_branch_id],
+      'Bạn không có quyền nhận lại xe (Check-in) cho hợp đồng của chi nhánh khác',
+    );
+
     if (!['CHECKED_OUT', 'INCIDENT_PROCESSING'].includes(agreement.status)) {
-      throw new BadRequestException('Rental agreement must be in CHECKED_OUT or INCIDENT_PROCESSING status to check in');
+      throw new BadRequestException('Hợp đồng thuê phải ở trạng thái CHECKED_OUT hoặc INCIDENT_PROCESSING để nhận xe trả');
+    }
+
+    const requestItems = dto.items || [];
+    if (requestItems.length === 0) {
+      throw new BadRequestException('At least one item is required to check in');
+    }
+    const requestedIds = requestItems.map((it) => it.item_id);
+    if (new Set(requestedIds).size !== requestedIds.length) {
+      throw new BadRequestException('Each item can only appear once in a check-in request');
     }
 
     const actualStaffId = await this.resolveStaffId(staffId);
@@ -196,20 +235,30 @@ export class OperationsService {
       lateHours = diffMs / (1000 * 60 * 60);
     }
 
-    // 3. Process check-in for each item
-    for (const item of dto.items) {
-      const dbItem = (agreement.rental_agreement_items || []).find(
-        (i: any) => i.item_id === item.item_id,
-      );
+    const dbItems: any[] = agreement.rental_agreement_items || [];
+    const itemOps: WritePlanOp[] = [];
+    const vehicleOps: WritePlanOp[] = [];
+    const debtOps: WritePlanOp[] = [];
+
+    // 3. Build the check-in plan for each item (nothing is written until the whole plan is valid)
+    for (const item of requestItems) {
+      const dbItem = dbItems.find((i: any) => i.item_id === item.item_id);
 
       if (!dbItem) {
-        throw new NotFoundException(`Item with ID ${item.item_id} not found in this agreement`);
+        throw new NotFoundException(`Không tìm thấy hạng mục có ID ${item.item_id} trong hợp đồng này`);
+      }
+
+      // Chỉ nhận lại xe đang ở ngoài: chặn nhận trả hai lần (sinh công nợ trùng)
+      if (dbItem.status && dbItem.status !== 'CHECKED_OUT') {
+        throw new ConflictException(
+          `Item ${item.item_id} is in '${dbItem.status}' status and cannot be checked in again`,
+        );
       }
 
       const checkoutOdo = dbItem.checkout_odometer || 0;
       if (item.checkin_odometer < checkoutOdo) {
         throw new BadRequestException(
-          `Checkin odometer (${item.checkin_odometer}) cannot be less than checkout odometer (${checkoutOdo})`,
+          `Số ODO lúc nhận xe trả (${item.checkin_odometer}) không được nhỏ hơn ODO lúc giao xe (${checkoutOdo})`,
         );
       }
 
@@ -228,11 +277,14 @@ export class OperationsService {
       const damageFee = Number(item.damage_penalty) || 0;
       const totalItemPenalty = itemLateFee + damageFee;
 
-      // Update rental_agreement_items
-      const { error: updateItemError } = await this.supabaseService
-        .getClient()
-        .from('rental_agreement_items')
-        .update({
+      // Guard: chỉ cập nhật khi item vẫn còn CHECKED_OUT (hai yêu cầu đồng thời -> một cái bị 409)
+      itemOps.push({
+        op: 'update',
+        table: 'rental_agreement_items',
+        label: `check in item ${item.item_id}`,
+        match: { item_id: item.item_id, status: 'CHECKED_OUT' },
+        min_rows: 1,
+        values: {
           checkin_odometer: item.checkin_odometer,
           checkin_condition: item.checkin_condition || null,
           checkin_photos: item.checkin_photos || [],
@@ -241,81 +293,105 @@ export class OperationsService {
           penalty_amount: totalItemPenalty,
           status: 'CHECKED_IN',
           updated_at: nowIso,
-        })
-        .eq('item_id', item.item_id);
-
-      if (updateItemError) {
-        throw new BadRequestException(`Failed to update item ${item.item_id}: ${updateItemError.message}`);
-      }
+        },
+      });
 
       // Update vehicle location to return branch; route damaged vehicle to MAINTENANCE, healthy to CLEANING
       if (dbItem.vehicle_id) {
-        const targetVehicleStatus = damageFee > 0 ? 'MAINTENANCE' : 'CLEANING';
-        await this.supabaseService
-          .getClient()
-          .from('vehicles')
-          .update({
+        vehicleOps.push({
+          op: 'update',
+          table: 'vehicles',
+          match: { vehicle_id: dbItem.vehicle_id },
+          values: {
             current_branch_id: agreement.return_branch_id,
-            status: targetVehicleStatus,
+            status: damageFee > 0 ? 'MAINTENANCE' : 'CLEANING',
             odometer: item.checkin_odometer,
             updated_at: nowIso,
-          })
-          .eq('vehicle_id', dbItem.vehicle_id);
+          },
+        });
       }
 
       // Create penalty debts if damage or overtime occurred (Standard English descriptions)
       if (damageFee > 0) {
-        await this.debtsService.create({
-          customer_id: agreement.customer_id,
-          agreement_id: agreement.agreement_id,
-          item_id: dbItem.item_id,
-          debt_type: 'DAMAGE_COMPENSATION',
-          amount: damageFee,
-          description: item.penalty_reason || 'Compensation for vehicle damage or missing accessories upon return',
-        });
+        debtOps.push(
+          this.debtInsertOp({
+            customer_id: agreement.customer_id,
+            agreement_id: agreement.agreement_id,
+            item_id: dbItem.item_id,
+            debt_type: 'DAMAGE_COMPENSATION',
+            amount: damageFee,
+            description: item.penalty_reason || 'Compensation for vehicle damage or missing accessories upon return',
+          }),
+        );
       }
 
       if (itemLateFee > 0) {
-        await this.debtsService.create({
-          customer_id: agreement.customer_id,
-          agreement_id: agreement.agreement_id,
-          item_id: dbItem.item_id,
-          debt_type: 'LATE_RETURN',
-          amount: itemLateFee,
-          description: `Late return surcharge (${lateHours.toFixed(1)} hours overdue)`,
-        });
+        debtOps.push(
+          this.debtInsertOp({
+            customer_id: agreement.customer_id,
+            agreement_id: agreement.agreement_id,
+            item_id: dbItem.item_id,
+            debt_type: 'LATE_RETURN',
+            amount: itemLateFee,
+            description: `Late return surcharge (${lateHours.toFixed(1)} hours overdue)`,
+          }),
+        );
       }
     }
 
-    // 4. Check if all items in this agreement are now CHECKED_IN
-    const { data: remainingItems } = await this.supabaseService
-      .getClient()
-      .from('rental_agreement_items')
-      .select('item_id')
-      .eq('agreement_id', dto.agreement_id)
-      .neq('status', 'CHECKED_IN');
+    // 4. Are all (non-cancelled) items checked in after this request?
+    const isCompleted = dbItems
+      .filter((i: any) => i.status !== 'CANCELLED')
+      .every((i: any) => i.status === 'CHECKED_IN' || requestedIds.includes(i.item_id));
 
-    let isCompleted = false;
-    if (!remainingItems || remainingItems.length === 0) {
-      isCompleted = true;
-      await this.supabaseService
-        .getClient()
-        .from('rental_agreements')
-        .update({
-          status: 'COMPLETED',
-          updated_at: nowIso,
-        })
-        .eq('agreement_id', dto.agreement_id);
-    }
+    const agreementOps: WritePlanOp[] = isCompleted
+      ? [
+          {
+            op: 'update',
+            table: 'rental_agreements',
+            label: 'complete agreement',
+            match: {
+              agreement_id: dto.agreement_id,
+              status: { in: ['CHECKED_OUT', 'INCIDENT_PROCESSING'] },
+            },
+            min_rows: 1,
+            values: { status: 'COMPLETED', updated_at: nowIso },
+          },
+        ]
+      : [];
+
+    // Thứ tự: giành item trước, rồi hợp đồng COMPLETED (trigger đặt mọi xe về CLEANING),
+    // rồi mới đặt trạng thái từng xe để xe hư vẫn giữ MAINTENANCE. Tất cả trong một transaction.
+    await applyWritePlan(this.supabaseService.getClient(), [
+      ...itemOps,
+      ...agreementOps,
+      ...vehicleOps,
+      ...debtOps,
+    ]);
 
     return {
       success: true,
       message: isCompleted
-        ? 'All vehicles checked in and agreement marked COMPLETED'
-        : 'Vehicle checked in successfully',
+        ? 'Đã nhận lại tất cả xe và hợp đồng chuyển sang COMPLETED'
+        : 'Nhận xe trả thành công',
       agreement_id: dto.agreement_id,
       status: isCompleted ? 'COMPLETED' : 'CHECKED_OUT',
       lateHours: Math.round(lateHours * 10) / 10,
+    };
+  }
+
+  private debtInsertOp(debt: {
+    customer_id: string;
+    agreement_id: string;
+    item_id: string;
+    debt_type: string;
+    amount: number;
+    description: string;
+  }): WritePlanOp {
+    return {
+      op: 'insert',
+      table: 'receivable_debts',
+      values: { ...debt, status: 'UNPAID' },
     };
   }
 
@@ -347,7 +423,7 @@ export class OperationsService {
         Number(dto.garageRepairQuoteAmount) <= 0
       ) {
         throw new BadRequestException(
-          'New damage requires an approved Garage Repair Quote from repair workshop',
+          'Hư hỏng phát sinh cần có báo giá sửa chữa đã được duyệt từ xưởng sửa chữa',
         );
       }
     }
@@ -421,6 +497,87 @@ export class OperationsService {
   /**
    * Helper to resolve staff UUID from either staff_id or auth user_id
    */
+  /**
+   * [BE2-09] Read Inspection Records (Biên bản giao nhận)
+   * Trả về Phiếu giao (checkout_*) và Phiếu nhận (checkin_*) của từng xe trong hợp đồng.
+   * CUSTOMER chỉ xem được hợp đồng của chính mình.
+   */
+  async getInspection(
+    agreementId: string,
+    user?: { role?: string; profile?: { id?: string } },
+  ): Promise<any> {
+    const client = this.supabaseService.getClient();
+
+    const { data: agreement, error } = await client
+      .from('rental_agreements')
+      .select(
+        'agreement_id, customer_id, status, pickup_branch_id, return_branch_id, expected_pickup_at, expected_return_at, ' +
+          'items:rental_agreement_items(*, vehicle:vehicles(vehicle_id, license_plate, model_id))',
+      )
+      .eq('agreement_id', agreementId)
+      .single();
+
+    if (error || !agreement) {
+      throw new NotFoundException(`Không tìm thấy hợp đồng có ID ${agreementId}`);
+    }
+
+    const ag = agreement as any;
+    if (user?.role === 'CUSTOMER' && ag.customer_id !== user.profile?.id) {
+      throw new ForbiddenException('Bạn chỉ được xem biên bản giao nhận của hợp đồng của mình');
+    }
+    assertBranchAccess(
+      user as BranchScopedUser,
+      [ag.pickup_branch_id, ag.return_branch_id],
+      'Bạn không có quyền xem biên bản giao nhận của chi nhánh khác',
+    );
+
+    const items: any[] = ag.items || [];
+    const staffIds = [
+      ...new Set(items.flatMap((i) => [i.checkout_staff_id, i.checkin_staff_id]).filter(Boolean)),
+    ];
+    const staffNames = new Map<string, string>();
+    if (staffIds.length > 0) {
+      const { data: staffs } = await client
+        .from('staffs')
+        .select('staff_id, full_name')
+        .in('staff_id', staffIds);
+      (staffs || []).forEach((s: any) => staffNames.set(s.staff_id, s.full_name));
+    }
+
+    return {
+      agreement_id: ag.agreement_id,
+      customer_id: ag.customer_id,
+      status: ag.status,
+      pickup_branch_id: ag.pickup_branch_id,
+      return_branch_id: ag.return_branch_id,
+      expected_pickup_at: ag.expected_pickup_at,
+      expected_return_at: ag.expected_return_at,
+      items: items.map((i) => ({
+        item_id: i.item_id,
+        status: i.status,
+        vehicle: i.vehicle || null,
+        accessories: i.accessories || [],
+        checkout: {
+          odometer: i.checkout_odometer,
+          condition: i.checkout_condition,
+          photos: i.checkout_photos || [],
+          staff_id: i.checkout_staff_id,
+          staff_name: staffNames.get(i.checkout_staff_id) || null,
+          at: i.actual_pickup_at,
+        },
+        checkin: {
+          odometer: i.checkin_odometer,
+          condition: i.checkin_condition,
+          photos: i.checkin_photos || [],
+          staff_id: i.checkin_staff_id,
+          staff_name: staffNames.get(i.checkin_staff_id) || null,
+          at: i.actual_return_at,
+          penalty_amount: Number(i.penalty_amount || 0),
+        },
+      })),
+    };
+  }
+
   private async resolveStaffId(identifier: string): Promise<string | null> {
     if (!identifier) return null;
 

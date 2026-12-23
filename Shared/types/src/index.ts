@@ -41,6 +41,23 @@ export interface UserProfileResponse {
   branch_id?: string | null;
 }
 
+export type OtpPurpose = 'REGISTER' | 'RESET_PASSWORD';
+
+/** POST /auth/otp/send (REGISTER) và POST /auth/forgot-password (RESET_PASSWORD) */
+export interface SendOtpDto {
+  email: string;
+}
+
+/** POST /auth/verify-reset-otp: kiểm tra mã trước khi cho nhập mật khẩu mới */
+export interface VerifyOtpDto {
+  email: string;
+  otpCode: string;
+}
+
+export interface ResetPasswordDto extends VerifyOtpDto {
+  newPassword: string;
+}
+
 // ----------------------------------------------------------------------------
 // BRANCHES
 // ----------------------------------------------------------------------------
@@ -212,6 +229,33 @@ export interface CustomerEligibilityResponse {
   debts?: ReceivableDebt[];
 }
 
+export type OcrDocumentType = 'CCCD' | 'PASSPORT' | 'DRIVER_LICENSE';
+
+export interface OcrExtractRequestDto {
+  document_type: OcrDocumentType;
+  image_base64?: string;
+  image_url?: string;
+  raw_text?: string;
+}
+
+export interface OcrExtractResponse {
+  success: boolean;
+  document_type: OcrDocumentType;
+  provider: string;
+  full_name?: string | null;
+  id_number?: string | null;
+  date_of_birth?: string | null;
+  nationality?: string | null;
+  address?: string | null;
+  license_number?: string | null;
+  license_class?: LicenseClass | null;
+  issue_date?: string | null;
+  expiry_date?: string | null;
+  confidence: number;
+  warning?: string | null;
+  raw_text?: string | null;
+}
+
 // ----------------------------------------------------------------------------
 // STAFFS
 // ----------------------------------------------------------------------------
@@ -271,6 +315,10 @@ export interface CreatePromotionDto {
   usage_limit?: number;
   start_date: string;
   end_date: string;
+}
+
+export interface UpdatePromotionDto extends Partial<CreatePromotionDto> {
+  status?: 'ACTIVE' | 'EXPIRED' | 'DISABLED';
 }
 
 export interface ApplyPromotionDto {
@@ -393,6 +441,27 @@ export interface ExtendRentalDto {
   note?: string;
 }
 
+export interface ModifyBookingResponse {
+  message: string;
+  agreement_id: string;
+  total_rental_amount: number;
+  discount_amount: number;
+  deposit_amount: number;
+  additional_deposit_required: number;
+  remaining_amount: number;
+}
+
+export interface ExtendRentalResponse {
+  success: boolean;
+  message: string;
+  agreement_id: string;
+  extra_days: number;
+  additional_rental_amount: number;
+  total_rental_amount: number;
+  remaining_amount: number;
+  shortageWarning: boolean;
+}
+
 export interface SwapVehicleDto {
   item_id: string;
   new_vehicle_id: string;
@@ -492,6 +561,34 @@ export interface InspectionResponse {
   late_hours: number;
 }
 
+export interface InspectionSide {
+  odometer?: number | null;
+  condition?: string | null;
+  photos: string[];
+  staff_id?: string | null;
+  staff_name?: string | null;
+  at?: string | null;
+}
+
+/** GET /operations/inspections/:agreementId — biên bản giao/nhận theo từng xe. */
+export interface AgreementInspection {
+  agreement_id: string;
+  customer_id: string;
+  status: AgreementStatus;
+  pickup_branch_id: string;
+  return_branch_id: string;
+  expected_pickup_at: string;
+  expected_return_at: string;
+  items: {
+    item_id: string;
+    status: string;
+    vehicle: { vehicle_id: string; license_plate: string; model_id: string } | null;
+    accessories: { name: string; quantity: number }[];
+    checkout: InspectionSide;
+    checkin: InspectionSide & { penalty_amount: number };
+  }[];
+}
+
 // ----------------------------------------------------------------------------
 // PAYMENTS
 // ----------------------------------------------------------------------------
@@ -500,7 +597,8 @@ export type TransactionType =
   | 'RENTAL_PAYMENT'
   | 'SURCHARGE'
   | 'DEBT_PAYMENT'
-  | 'REFUND';
+  | 'REFUND'
+  | 'REVERSAL';
 
 export type PaymentMethod = 'CASH' | 'BANK_TRANSFER' | 'VNPAY';
 export type TransactionStatus = 'PENDING' | 'SUCCESS' | 'FAILED' | 'CANCELLED';
@@ -516,7 +614,23 @@ export interface PaymentTransaction {
   status: TransactionStatus;
   provider_transaction_id?: string | null;
   related_transaction_id?: string | null;
+  reason?: string | null;
+  created_by?: string | null;
   created_at: string;
+}
+
+export interface QueryPaymentDto {
+  branchId?: string;
+  paymentMethod?: PaymentMethod;
+  transactionType?: TransactionType;
+  status?: TransactionStatus;
+  agreementId?: string;
+  startDate?: string;
+  endDate?: string;
+}
+
+export interface ReversePaymentDto {
+  reason: string;
 }
 
 export interface CreatePaymentDto {
@@ -544,9 +658,14 @@ export interface VnPayCallbackDto {
   vnp_SecureHash?: string;
 }
 
-export interface PaymentResponse {
-  transaction: PaymentTransaction;
+/** Backend trả về bản ghi giao dịch (spread) kèm paymentUrl khi phương thức là VNPAY. */
+export interface PaymentResponse extends PaymentTransaction {
   paymentUrl?: string | null;
+}
+
+export interface VnPayCallbackResult {
+  success: boolean;
+  message: string;
 }
 
 // ----------------------------------------------------------------------------
@@ -569,8 +688,26 @@ export interface ReceivableDebt {
   due_date?: string | null;
   description?: string | null;
   evidence_url?: string | null;
+  provider_violation_id?: string | null;
+  violated_at?: string | null;
   status: 'UNPAID' | 'PAID' | 'CANCELLED';
   created_at: string;
+}
+
+/** Một vi phạm trả về từ nguồn tra cứu phạt nguội (BE2-06) */
+export interface TrafficViolation {
+  violation_code: string;
+  license_plate: string;
+  violated_at: string;
+  fine_amount: number;
+  location?: string | null;
+  evidence_url?: string | null;
+}
+
+export interface TrafficFineScanResult {
+  scannedVehicles: number;
+  violationsFound: number;
+  debtsCreated: number;
 }
 
 export interface CreateDebtDto {
@@ -644,6 +781,16 @@ export interface CreateTransferOrderDto {
   note?: string;
 }
 
+export interface UpdateTransferOrderDto {
+  vehicle_ids?: string[];
+  truck_license_plate?: string;
+  driver_name?: string;
+  driver_phone?: string;
+  expected_departure_at?: string;
+  expected_arrival_at?: string;
+  note?: string;
+}
+
 export interface DispatchTransferItemDto {
   vehicle_id: string;
   odometer_at_dispatch: number;
@@ -691,6 +838,84 @@ export interface RevenueByBranchResponse {
   branch_id: string;
   branch_name: string;
   total_revenue: number;
+}
+
+export interface BranchOccupancyItem {
+  branch_id: string;
+  branch_name: string;
+  actual_vehicles: number;
+  rented_vehicles: number;
+  max_capacity: number;
+  occupancy_rate: number;
+}
+
+export interface ModelUtilizationItem {
+  model_id: string;
+  model_name: string;
+  brand: string;
+  total_rentals: number;
+  online_rentals: number;
+  walk_in_rentals: number;
+  total_rental_days: number;
+}
+
+export interface OperationsReportResponse {
+  branch_id?: string | null;
+  start_date?: string | null;
+  end_date?: string | null;
+  branch_occupancy: BranchOccupancyItem[];
+  model_utilization: ModelUtilizationItem[];
+  transfer_summary: {
+    total_trips: number;
+    completed_trips: number;
+    total_vehicles_transferred: number;
+  };
+  maintenance_summary: {
+    completed_records_count: number;
+    in_progress_records_count: number;
+    total_maintenance_cost: number;
+  };
+}
+
+export interface CashflowByMethodItem {
+  payment_method: 'CASH' | 'BANK_TRANSFER' | 'VNPAY';
+  gross_inflow: number;
+  refund_amount: number;
+  reversal_amount: number;
+  net_amount: number;
+  transaction_count: number;
+}
+
+export interface FinanceReportResponse {
+  branch_id?: string | null;
+  start_date?: string | null;
+  end_date?: string | null;
+  revenue: {
+    gross_rental_revenue: number;
+    total_discount_amount: number;
+    net_rental_revenue: number;
+    surcharge_revenue: number;
+    total_net_revenue: number;
+  };
+  unapplied_deposits: {
+    confirmed_agreements_count: number;
+    total_deposit_amount: number;
+  };
+  debts: {
+    unpaid_total: number;
+    paid_total: number;
+    traffic_fine_unpaid: number;
+    traffic_fine_paid: number;
+    other_debts_unpaid: number;
+    other_debts_paid: number;
+  };
+  cashflow: {
+    gross_inflow: number;
+    total_refunds: number;
+    total_reversals: number;
+    net_collected: number;
+    by_method: CashflowByMethodItem[];
+  };
 }
 
 // ----------------------------------------------------------------------------
@@ -750,4 +975,181 @@ export interface SurchargeCalculationResult {
     phoneHolderFee: number;
     cleaningFee: number;
   };
+}
+
+// ----------------------------------------------------------------------------
+// INCIDENT REPORTS (BE1-06)
+// ----------------------------------------------------------------------------
+export type IncidentSeverity = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+export type IncidentFaultParty = 'CUSTOMER' | 'VEHICLE_TECHNICAL' | 'FORCE_MAJEURE';
+export type IncidentResolutionType =
+  | 'CONTINUE'
+  | 'SWAP_VEHICLE'
+  | 'TERMINATE_TRIP'
+  | 'VEHICLE_LOST';
+export type IncidentStatus = 'OPEN' | 'IN_PROGRESS' | 'RESOLVED' | 'CANCELLED';
+
+export interface IncidentReport {
+  incident_id: string;
+  agreement_id: string;
+  item_id?: string | null;
+  vehicle_id?: string | null;
+  reported_by?: string | null;
+  occurred_at: string;
+  location?: string | null;
+  description: string;
+  photos: string[];
+  severity: IncidentSeverity;
+  fault_party: IncidentFaultParty;
+  resolution_type?: IncidentResolutionType | null;
+  garage_quote_amount: number;
+  compensation_amount: number;
+  refund_amount: number;
+  resolution_note?: string | null;
+  status: IncidentStatus;
+  resolved_at?: string | null;
+  resolved_by?: string | null;
+  created_at: string;
+  updated_at: string;
+  agreement?: RentalAgreement;
+  vehicle?: Vehicle;
+}
+
+export interface CreateIncidentDto {
+  agreement_id: string;
+  item_id?: string;
+  vehicle_id?: string;
+  reported_by?: string;
+  occurred_at?: string;
+  location?: string;
+  description: string;
+  photos?: string[];
+  severity?: IncidentSeverity;
+  fault_party: IncidentFaultParty;
+  garage_quote_amount?: number;
+}
+
+export interface UpdateIncidentDto {
+  location?: string;
+  description?: string;
+  photos?: string[];
+  severity?: IncidentSeverity;
+  fault_party?: IncidentFaultParty;
+  garage_quote_amount?: number;
+  status?: 'OPEN' | 'IN_PROGRESS';
+}
+
+export interface ResolveIncidentDto {
+  resolution_type: IncidentResolutionType;
+  fault_party?: IncidentFaultParty;
+  new_vehicle_id?: string;
+  mark_old_vehicle_maintenance?: boolean;
+  compensation_amount?: number;
+  refund_amount?: number;
+  resolution_note?: string;
+}
+
+export interface QueryIncidentDto {
+  agreementId?: string;
+  branchId?: string;
+  status?: IncidentStatus;
+}
+
+// ----------------------------------------------------------------------------
+// VEHICLE GPS & GEOFENCE (BE1-07)
+// ----------------------------------------------------------------------------
+export type GpsStatus = 'ONLINE' | 'SIGNAL_LOST' | 'OUT_OF_ZONE';
+
+export interface VehicleGps {
+  vehicle_id: string;
+  lat: number;
+  lng: number;
+  speed_kmh: number;
+  battery_pct: number;
+  battery_percent?: number;
+  location_label?: string | null;
+  gps_status: GpsStatus;
+  last_ping_at: string;
+  updated_at: string;
+  distance_from_center_km?: number;
+  vehicle?: Vehicle;
+}
+
+export interface GpsPingDto {
+  lat: number;
+  lng: number;
+  speed_kmh?: number;
+  battery_pct?: number;
+  battery_percent?: number;
+  location_label?: string;
+}
+
+export interface UpdateGpsStatusDto {
+  gps_status: GpsStatus;
+  location_label?: string;
+  speed_kmh?: number;
+}
+
+export interface QueryVehicleGpsDto {
+  branchId?: string;
+  gpsStatus?: GpsStatus;
+}
+
+// ----------------------------------------------------------------------------
+// MAINTENANCE RECORDS (BE3-05 - EXTERNAL GARAGE)
+// ----------------------------------------------------------------------------
+export type MaintenanceStatus = 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED';
+
+export interface MaintenanceRecord {
+  record_id: string;
+  vehicle_id: string;
+  branch_id: string;
+  garage_name: string;
+  work_summary: string;
+  cost: number;
+  odo_at_maintenance: number;
+  next_maintenance_odo?: number | null;
+  status: MaintenanceStatus;
+  created_by?: string | null;
+  started_at: string;
+  completed_at?: string | null;
+  created_at: string;
+  updated_at?: string;
+  vehicle?: Vehicle;
+  branch?: Branch;
+}
+
+export interface CreateMaintenanceDto {
+  vehicle_id: string;
+  branch_id?: string;
+  garage_name: string;
+  work_summary: string;
+  cost?: number;
+  odo_at_maintenance?: number;
+  next_maintenance_odo?: number;
+  started_at?: string;
+}
+
+export interface UpdateMaintenanceDto {
+  garage_name?: string;
+  work_summary?: string;
+  cost?: number;
+  odo_at_maintenance?: number;
+  next_maintenance_odo?: number;
+}
+
+export interface CompleteMaintenanceDto {
+  cost?: number;
+  work_summary?: string;
+  odo_at_maintenance?: number;
+  next_maintenance_odo?: number;
+  completed_at?: string;
+}
+
+export interface QueryMaintenanceDto {
+  vehicleId?: string;
+  branchId?: string;
+  status?: MaintenanceStatus;
+  startDate?: string;
+  endDate?: string;
 }

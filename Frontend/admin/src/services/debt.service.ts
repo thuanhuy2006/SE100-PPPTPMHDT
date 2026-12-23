@@ -1,6 +1,15 @@
 import { adminApiClient } from './api-client';
 import { IS_DEMO_MODE, loadDemoDb, saveDemoDb, makeDemoId } from './demo-store';
-import type { ReceivableDebt, Customer, StandardActionResponse } from '@shared/types';
+import type {
+  ReceivableDebt,
+  Customer,
+  StandardActionResponse,
+  CreateDebtDto,
+  UpdateDebtDto,
+  PaymentMethod,
+  PaymentResponse,
+  TrafficFineScanResult,
+} from '@shared/types';
 
 export interface HydratedDebt extends ReceivableDebt {
   customer?: Customer;
@@ -40,7 +49,12 @@ export async function fetchDebtSummary(): Promise<{ total_unpaid_amount: number;
   return adminApiClient<{ total_unpaid_amount: number; count: number }>('/debts/summary');
 }
 
-export async function settleDebt(debtId: string): Promise<StandardActionResponse> {
+// [FE-ADMIN-08] Thu no qua POST /payments (DEBT_PAYMENT); backend tu chuyen cong no sang PAID
+export async function settleDebt(
+  debtId: string,
+  paymentMethod: PaymentMethod = 'CASH',
+  amount?: number,
+): Promise<StandardActionResponse> {
   if (IS_DEMO_MODE) {
     const db = loadDemoDb();
     const debt = db.debts.find((d) => d.debt_id === debtId);
@@ -53,7 +67,7 @@ export async function settleDebt(debtId: string): Promise<StandardActionResponse
       agreement_id: debt.agreement_id,
       branch_id: db.branches[0]?.branch_id || null,
       transaction_type: 'DEBT_PAYMENT',
-      payment_method: 'CASH',
+      payment_method: paymentMethod,
       amount: debt.amount,
       status: 'SUCCESS',
       created_at: new Date().toISOString(),
@@ -71,11 +85,89 @@ export async function settleDebt(debtId: string): Promise<StandardActionResponse
     return { success: true, message: 'Đã gạch nợ thành công' };
   }
 
-  await adminApiClient(`/debts/${debtId}`, {
-    method: 'PUT',
-    body: JSON.stringify({ status: 'PAID' }),
+  let debtAmount = amount;
+  if (debtAmount === undefined) {
+    const debt = await adminApiClient<ReceivableDebt>(`/debts/${debtId}`);
+    debtAmount = Number(debt.amount);
+  }
+  await adminApiClient<PaymentResponse>('/payments', {
+    method: 'POST',
+    body: JSON.stringify({
+      debt_id: debtId,
+      transaction_type: 'DEBT_PAYMENT',
+      payment_method: paymentMethod,
+      amount: debtAmount,
+    }),
   });
   return { success: true, message: 'Đã gạch nợ thành công' };
+}
+
+export async function createDebt(dto: CreateDebtDto): Promise<ReceivableDebt> {
+  if (IS_DEMO_MODE) {
+    const db = loadDemoDb();
+    const created: ReceivableDebt = {
+      debt_id: makeDemoId('debt'),
+      customer_id: dto.customer_id,
+      agreement_id: dto.agreement_id || null,
+      item_id: dto.item_id || null,
+      debt_type: dto.debt_type,
+      amount: Math.max(0, Number(dto.amount) || 0),
+      due_date: dto.due_date || new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10),
+      description: dto.description?.trim() || null,
+      evidence_url: dto.evidence_url || null,
+      status: 'UNPAID',
+      created_at: new Date().toISOString(),
+    };
+    db.debts.unshift(created);
+    const cust = db.customers.find((c) => c.customer_id === dto.customer_id);
+    if (cust) cust.is_restricted = true;
+    saveDemoDb(db);
+    return created;
+  }
+  return adminApiClient<ReceivableDebt>('/debts', {
+    method: 'POST',
+    body: JSON.stringify(dto),
+  });
+}
+
+export async function updateDebt(debtId: string, dto: UpdateDebtDto): Promise<ReceivableDebt> {
+  if (IS_DEMO_MODE) {
+    const db = loadDemoDb();
+    const idx = db.debts.findIndex((d) => d.debt_id === debtId);
+    if (idx === -1) throw new Error('Không tìm thấy khoản nợ');
+    db.debts[idx] = { ...db.debts[idx], ...dto };
+
+    const customerId = db.debts[idx].customer_id;
+    const remainingUnpaid = db.debts.filter(
+      (d) => d.customer_id === customerId && d.status === 'UNPAID',
+    ).length;
+    const cust = db.customers.find((c) => c.customer_id === customerId);
+    if (cust) cust.is_restricted = remainingUnpaid > 0;
+
+    saveDemoDb(db);
+    return db.debts[idx];
+  }
+  return adminApiClient<ReceivableDebt>(`/debts/${debtId}`, {
+    method: 'PUT',
+    body: JSON.stringify(dto),
+  });
+}
+
+export async function deleteDebt(debtId: string): Promise<void> {
+  if (IS_DEMO_MODE) {
+    const db = loadDemoDb();
+    const target = db.debts.find((d) => d.debt_id === debtId);
+    if (!target) throw new Error('Không tìm thấy khoản nợ');
+    db.debts = db.debts.filter((d) => d.debt_id !== debtId);
+    const remainingUnpaid = db.debts.filter(
+      (d) => d.customer_id === target.customer_id && d.status === 'UNPAID',
+    ).length;
+    const cust = db.customers.find((c) => c.customer_id === target.customer_id);
+    if (cust && remainingUnpaid === 0) cust.is_restricted = false;
+    saveDemoDb(db);
+    return;
+  }
+  await adminApiClient(`/debts/${debtId}`, { method: 'DELETE' });
 }
 
 /**
@@ -122,7 +214,7 @@ export async function runAutoTrafficFineScan(): Promise<{
       due_date: new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10),
       description:
         '[Tự động quét CSGT] Vượt quá tốc độ quy định (58/50 km/h) tại Đèo Prenn, TP. Đà Lạt — Biển số 49-B1 666.66 (kèm ảnh camera phạt nguội).',
-      evidence_url: 'https://images.unsplash.com/photo-1558981403-c5f9899a28bc?w=400',
+      evidence_url: undefined,
       status: 'UNPAID',
       created_at: nowIso,
     });
@@ -137,4 +229,21 @@ export async function runAutoTrafficFineScan(): Promise<{
     scannedAt: nowIso,
     summary: `Hệ thống đã tự động quét ${db.vehicles.length} biển số: phát hiện 01 vi phạm phạt nguội mới tại Đèo Prenn (49-B1 666.66) và tự động tạo công nợ 350.000 đ.`,
   };
+}
+
+// [FE-ADMIN-08] Quet phat nguoi tu dong: POST /debts/scan-traffic-fines (ADMIN/MANAGER)
+export async function scanTrafficFines(licensePlate?: string): Promise<TrafficFineScanResult> {
+  if (IS_DEMO_MODE) {
+    const res = await runAutoTrafficFineScan();
+    return {
+      scannedVehicles: licensePlate ? 1 : res.scannedVehicles,
+      violationsFound: res.newViolations,
+      debtsCreated: res.newViolations,
+    };
+  }
+  const plate = licensePlate?.trim();
+  return adminApiClient<TrafficFineScanResult>('/debts/scan-traffic-fines', {
+    method: 'POST',
+    body: JSON.stringify(plate ? { license_plate: plate } : {}),
+  });
 }

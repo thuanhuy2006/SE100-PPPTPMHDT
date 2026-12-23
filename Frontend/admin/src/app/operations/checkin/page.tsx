@@ -8,17 +8,38 @@ import {
   AlertCircle,
   RefreshCw,
 } from 'lucide-react';
-import { fetchRentalAgreements } from '@/services/rental.service';
+import {
+  fetchRentalAgreements,
+  fetchRentalAgreementById,
+  recordAgreementPayment,
+} from '@/services/rental.service';
 import {
   checkinRentalAgreement,
   calculateCheckinSurcharge,
+  fetchAgreementInspection,
+  type AgreementInspection,
 } from '@/services/operation.service';
+import { fetchDebts, settleDebt, type HydratedDebt } from '@/services/debt.service';
+import { IS_DEMO_MODE } from '@/services/demo-store';
+import VehiclePhotoGrid, {
+  VEHICLE_PHOTO_ANGLES,
+  countVehiclePhotos,
+  vehiclePhotoList,
+  type VehiclePhotoMap,
+} from '@/components/VehiclePhotoGrid';
 import SignaturePad from '@/components/SignaturePad';
 import ConfirmModal from '@/components/ConfirmModal';
 import { ValidationMessage } from '@/components/AlertBanner';
 import { useToast } from '@/components/ToastProvider';
 import { AGREEMENT_STATUS_META, StatusBadge } from '@/lib/labels';
 import type { RentalAgreement, SurchargeCalculationResult } from '@shared/types';
+
+const DEBT_TYPE_LABEL: Record<string, string> = {
+  LATE_RETURN: 'Trễ hạn',
+  DAMAGE_COMPENSATION: 'Hư hại / phụ kiện',
+  TRAFFIC_FINE: 'Phạt nguội',
+  OTHER: 'Phụ thu khác',
+};
 
 export default function CheckinWizardPage() {
   const toast = useToast();
@@ -29,8 +50,8 @@ export default function CheckinWizardPage() {
   const [agreement, setAgreement] = useState<RentalAgreement | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Return inspection & surcharge data
-  const [checkinOdo, setCheckinOdo] = useState<number>(1450);
+  // Return inspection & surcharge data (supports multi-vehicle agreements)
+  const [itemCheckinOdos, setItemCheckinOdos] = useState<Record<string, number>>({});
   const [hoursLate, setHoursLate] = useState<number>(0);
   const [hasDamage, setHasDamage] = useState<boolean>(false);
   const [damagePenalty, setDamagePenalty] = useState<number>(250000);
@@ -39,20 +60,36 @@ export default function CheckinWizardPage() {
   const [missingRaincoats, setMissingRaincoats] = useState<number>(0);
   const [missingPhoneHolders, setMissingPhoneHolders] = useState<number>(0);
   const [isHeavyDirt, setIsHeavyDirt] = useState<boolean>(false);
-  const [surchargePaidNow, setSurchargePaidNow] = useState<boolean>(true);
   const [surchargePreview, setSurchargePreview] = useState<SurchargeCalculationResult | null>(null);
+  // [FE-ADMIN-03] Ảnh thật 4 góc lúc nhận lại, phương thức thu tiền tại quầy, biên bản lúc giao
+  const [itemPhotos, setItemPhotos] = useState<Record<string, VehiclePhotoMap>>({});
+  const [counterMethod, setCounterMethod] = useState<'CASH' | 'BANK_TRANSFER'>('CASH');
+  const [inspection, setInspection] = useState<AgreementInspection | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  // Sau khi nhận xe: tiền thuê còn lại chưa ghi được, và các khoản phụ thu chờ nhân viên xác nhận thu
+  const [rentalPaymentError, setRentalPaymentError] = useState<string | null>(null);
+  const [retryingRentalPayment, setRetryingRentalPayment] = useState(false);
+  const [surchargeDebts, setSurchargeDebts] = useState<HydratedDebt[]>([]);
+  const [debtsLoading, setDebtsLoading] = useState(false);
+  const [settlingDebtId, setSettlingDebtId] = useState<string | null>(null);
+  const [returnedVehicleStatus, setReturnedVehicleStatus] = useState<'MAINTENANCE' | 'CLEANING'>(
+    'CLEANING',
+  );
   const [confirmOpen, setConfirmOpen] = useState(false);
 
   const loadActiveRentals = async () => {
     try {
-      const list = await fetchRentalAgreements({ status: 'CHECKED_OUT' });
-      setActiveRentals(list || []);
+      const [checkedOutList, incidentList] = await Promise.all([
+        fetchRentalAgreements({ status: 'CHECKED_OUT' }),
+        fetchRentalAgreements({ status: 'INCIDENT_PROCESSING' }),
+      ]);
+      const list = [...(checkedOutList || []), ...(incidentList || [])];
+      setActiveRentals(list);
       const preselectId =
         typeof window !== 'undefined'
           ? new URLSearchParams(window.location.search).get('id')
           : null;
-      if (preselectId && list) {
+      if (preselectId && list.length > 0) {
         const found = list.find((a) => a.agreement_id === preselectId);
         if (found) selectAgreement(found);
       }
@@ -67,9 +104,12 @@ export default function CheckinWizardPage() {
 
   const selectAgreement = (ag: RentalAgreement) => {
     setAgreement(ag);
-    const baseOdo =
-      ag.items?.[0]?.checkout_odometer ?? ag.items?.[0]?.vehicle?.odometer ?? 1200;
-    setCheckinOdo(baseOdo + 120);
+    const odoMap: Record<string, number> = {};
+    for (const item of ag.items || []) {
+      const baseOdo = item.checkout_odometer ?? item.vehicle?.odometer ?? 1200;
+      odoMap[item.item_id] = baseOdo + 120;
+    }
+    setItemCheckinOdos(odoMap);
     setHoursLate(0);
     setHasDamage(false);
     setMissingHelmets(0);
@@ -77,6 +117,14 @@ export default function CheckinWizardPage() {
     setMissingPhoneHolders(0);
     setIsHeavyDirt(false);
     setPenaltyReason('');
+    setItemPhotos({});
+    setCounterMethod('CASH');
+    setInspection(null);
+    setRentalPaymentError(null);
+    setSurchargeDebts([]);
+    fetchAgreementInspection(ag.agreement_id)
+      .then(setInspection)
+      .catch(() => setInspection(null));
     setErrorMsg(null);
     setStep(2);
   };
@@ -123,7 +171,7 @@ export default function CheckinWizardPage() {
       const all = await fetchRentalAgreements();
       const match = all.find(
         (a) =>
-          a.status === 'CHECKED_OUT' &&
+          (a.status === 'CHECKED_OUT' || a.status === 'INCIDENT_PROCESSING') &&
           (a.agreement_id.toLowerCase().includes(searchQuery.toLowerCase()) ||
             a.customer?.phone?.includes(searchQuery.trim()) ||
             a.customer?.full_name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -133,7 +181,7 @@ export default function CheckinWizardPage() {
       );
 
       if (!match) {
-        setErrorMsg('Không tìm thấy hợp đồng đang thuê xe (CHECKED_OUT) phù hợp với thông tin tra cứu.');
+        setErrorMsg('Không tìm thấy hợp đồng đang thuê hoặc đang xử lý sự cố phù hợp với thông tin tra cứu.');
       } else {
         selectAgreement(match);
       }
@@ -147,9 +195,9 @@ export default function CheckinWizardPage() {
   const handleCheckinSubmit = async () => {
     if (!agreement) return;
 
-    const firstItem = agreement.items?.[0];
-    if (!firstItem) {
-      alert('Không tìm thấy chi tiết xe thuê.');
+    const agItems = agreement.items || [];
+    if (agItems.length === 0) {
+      toast.error('Không tìm thấy chi tiết xe thuê.');
       return;
     }
 
@@ -162,38 +210,151 @@ export default function CheckinWizardPage() {
     if (missingPhoneHolders > 0) reasons.push(`Thiếu ${missingPhoneHolders} giá đỡ ĐT`);
     if (isHeavyDirt) reasons.push('Vệ sinh bùn đất nặng');
 
+    if (!allPhotosReady) {
+      toast.warning('Thiếu ảnh nhận xe', 'Bắt buộc chụp đủ 4 góc cho từng xe khi nhận lại.');
+      return;
+    }
+
+    // Backend tự tính phí trễ hạn theo giờ trả thực tế, nên chỉ gửi phần phụ thu còn lại
+    // (hư hại / phụ kiện / vệ sinh) để không tính trùng. Chế độ demo vẫn gửi toàn bộ.
+    const penaltyToSend = IS_DEMO_MODE
+      ? totalPenalty
+      : Math.max(0, totalPenalty - Number(surchargePreview?.lateFee ?? 0));
+
     setSubmitting(true);
     try {
+      // 1. Nhận xe trước. Chỉ khi backend nhận xe thành công mới ghi tiền, để thử lại
+      //    sau lỗi không thu khách hai lần.
       await checkinRentalAgreement({
         agreement_id: agreement.agreement_id,
         has_new_damage: hasDamage,
-        surcharge_paid_now: surchargePaidNow,
-        items: [
-          {
-            item_id: firstItem.item_id,
-            checkin_odometer: Number(checkinOdo),
-            checkin_condition:
-              reasons.length > 0 ? `Phát sinh: ${reasons.join(', ')}` : 'Ngoại quan bình thường',
-            damage_penalty: totalPenalty,
-            penalty_reason: reasons.join(' | ') || undefined,
-          },
-        ],
+        items: agItems.map((item, idx) => ({
+          item_id: item.item_id,
+          checkin_odometer: Number(
+            itemCheckinOdos[item.item_id] ??
+              item.checkout_odometer ??
+              item.vehicle?.odometer ??
+              0,
+          ),
+          checkin_condition:
+            reasons.length > 0 ? `Phát sinh: ${reasons.join(', ')}` : 'Ngoại quan bình thường',
+          checkin_photos: vehiclePhotoList(itemPhotos[item.item_id] || {}),
+          damage_penalty: idx === 0 ? penaltyToSend : 0,
+          penalty_reason: idx === 0 ? reasons.join(' | ') || undefined : undefined,
+        })),
       });
-
-      await loadActiveRentals();
-      toast.success(
-        'Tiếp nhận trả xe hoàn tất',
-        `Xe đã chuyển sang ${hasDamage ? 'Bảo dưỡng' : 'Chờ vệ sinh'} và đóng hợp đồng thành công.`,
-      );
-      setStep(4);
     } catch (err: any) {
-      toast.error('Lỗi quyết toán trả xe', err.message || 'Vui lòng kiểm tra lại thông tin.');
-    } finally {
+      toast.error('Lỗi nhận xe', err.message || 'Vui lòng kiểm tra lại thông tin.');
       setSubmitting(false);
+      return;
+    }
+
+    // Backend hiện đưa xe vào Bảo dưỡng khi có bất kỳ khoản phụ thu nào (damage_penalty > 0)
+    const vehicleStatus: 'MAINTENANCE' | 'CLEANING' = IS_DEMO_MODE
+      ? hasDamage
+        ? 'MAINTENANCE'
+        : 'CLEANING'
+      : penaltyToSend > 0
+        ? 'MAINTENANCE'
+        : 'CLEANING';
+    setReturnedVehicleStatus(vehicleStatus);
+    toast.success(
+      'Đã nhận xe',
+      `Xe đã chuyển sang ${vehicleStatus === 'MAINTENANCE' ? 'Bảo dưỡng' : 'Chờ vệ sinh'}.`,
+    );
+
+    // 2. Thu nốt tiền thuê còn lại tại quầy (POST /payments RENTAL_PAYMENT)
+    const remaining = Number(agreement.remaining_amount || 0);
+    if (remaining > 0) {
+      try {
+        await recordAgreementPayment({
+          agreement_id: agreement.agreement_id,
+          transaction_type: 'RENTAL_PAYMENT',
+          payment_method: counterMethod,
+          amount: remaining,
+        });
+        setRentalPaymentError(null);
+      } catch (err: any) {
+        setRentalPaymentError(err.message || 'Không ghi được tiền thuê còn lại.');
+        toast.error(
+          'Đã nhận xe nhưng chưa ghi được tiền thuê còn lại',
+          'Bấm Ghi lại khoản thu ở màn hình kết quả, không nhận xe lại.',
+        );
+      }
+    }
+
+    // 3. Phụ thu backend vừa ghi thành công nợ: nhân viên xác nhận thu từng khoản ở bước 4
+    await loadSurchargeDebts(agreement);
+    await loadActiveRentals();
+    setStep(4);
+    setSubmitting(false);
+  };
+
+  const loadSurchargeDebts = async (ag: RentalAgreement) => {
+    setDebtsLoading(true);
+    try {
+      const debts = await fetchDebts(ag.customer_id, 'UNPAID');
+      setSurchargeDebts(debts.filter((d) => d.agreement_id === ag.agreement_id));
+    } catch {
+      setSurchargeDebts([]);
+    } finally {
+      setDebtsLoading(false);
     }
   };
 
-  const checkoutOdo = agreement?.items?.[0]?.checkout_odometer ?? 0;
+  const retryRentalPayment = async () => {
+    if (!agreement) return;
+    setRetryingRentalPayment(true);
+    try {
+      // Kiểm tra lại trước khi ghi, phòng lần trước đã ghi được nhưng không nhận được phản hồi
+      const fresh = await fetchRentalAgreementById(agreement.agreement_id);
+      const remaining = Number(fresh?.remaining_amount ?? agreement.remaining_amount ?? 0);
+      if (remaining > 0) {
+        await recordAgreementPayment({
+          agreement_id: agreement.agreement_id,
+          transaction_type: 'RENTAL_PAYMENT',
+          payment_method: counterMethod,
+          amount: remaining,
+        });
+      }
+      setRentalPaymentError(null);
+      toast.success('Đã ghi nhận tiền thuê còn lại');
+    } catch (err: any) {
+      setRentalPaymentError(err.message || 'Không ghi được tiền thuê còn lại.');
+      toast.error('Vẫn chưa ghi được tiền thuê còn lại', err.message);
+    } finally {
+      setRetryingRentalPayment(false);
+    }
+  };
+
+  const confirmDebtCollected = async (debt: HydratedDebt) => {
+    setSettlingDebtId(debt.debt_id);
+    try {
+      await settleDebt(debt.debt_id, counterMethod, Number(debt.amount));
+      setSurchargeDebts((prev) => prev.filter((d) => d.debt_id !== debt.debt_id));
+      toast.success(
+        'Đã thu khoản phụ thu',
+        `${Number(debt.amount).toLocaleString('vi-VN')} đ (${DEBT_TYPE_LABEL[debt.debt_type] || debt.debt_type})`,
+      );
+    } catch (err: any) {
+      toast.error('Không ghi nhận được khoản thu', err.message);
+    } finally {
+      setSettlingDebtId(null);
+    }
+  };
+
+  const photoItems = agreement?.items || [];
+  const allPhotosReady =
+    photoItems.length > 0 &&
+    photoItems.every(
+      (i) => countVehiclePhotos(itemPhotos[i.item_id] || {}) === VEHICLE_PHOTO_ANGLES.length,
+    );
+  const isOtherBranchReturn =
+    !!agreement && agreement.return_branch_id !== agreement.pickup_branch_id;
+
+  const hasInvalidCheckinOdo = (agreement?.items || []).some(
+    (item) => (itemCheckinOdos[item.item_id] ?? 0) < (item.checkout_odometer ?? 0),
+  );
 
   return (
     <div className="max-w-4xl mx-auto space-y-8 font-sans">
@@ -227,10 +388,10 @@ export default function CheckinWizardPage() {
         <div className="bg-canvas p-8 rounded-md border border-hairline shadow-subtle space-y-6">
           <div className="space-y-1">
             <h2 className="text-base font-medium text-ink">
-              Bước 1: Tra cứu hợp đồng đang cho thuê (CHECKED_OUT)
+              Bước 1: Tra cứu hợp đồng đang cho thuê
             </h2>
             <p className="text-xs text-muted">
-              Nhập biển số xe (VD: 59-B1...), số điện thoại, mã đơn hoặc chọn nhanh đơn đang thuê bên dưới
+              Nhập biển số xe (VD: 49-B1...), số điện thoại, mã đơn hoặc chọn nhanh đơn đang thuê / xử lý sự cố bên dưới
             </p>
           </div>
 
@@ -268,7 +429,7 @@ export default function CheckinWizardPage() {
             </span>
             {activeRentals.length === 0 ? (
               <div className="p-4 text-xs text-subtle bg-surface-soft rounded-sm border border-hairline">
-                Hiện chưa có xe nào đang ở trạng thái CHECKED_OUT. Hãy thử Check-out một đơn trước!
+                Hiện chưa có xe nào đang cho thuê cần thu hồi.
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -317,39 +478,96 @@ export default function CheckinWizardPage() {
             <StatusBadge meta={AGREEMENT_STATUS_META[agreement.status]} fallback={agreement.status} />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="p-3.5 bg-surface-soft border border-hairline rounded-sm">
-              <span className="text-xs text-muted block">ODO lúc bàn giao (Check-out):</span>
-              <span className="text-lg font-mono font-medium text-ink tabular-nums">
-                {checkoutOdo.toLocaleString('vi-VN')} km
-              </span>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-muted">
-                Số Odometer khi trả (km) <span className="text-danger">*</span>
-              </label>
-              <input
-                type="number"
-                min={checkoutOdo}
-                value={checkinOdo}
-                onChange={(e) => setCheckinOdo(Number(e.target.value))}
-                className="w-full h-10 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono tabular-nums text-sm focus:border-info-border"
-              />
-            </div>
+          <div className="space-y-3">
+            {(agreement.items || []).map((item, idx) => {
+              const outOdo = item.checkout_odometer ?? 0;
+              const inOdo = itemCheckinOdos[item.item_id] ?? outOdo;
+              const invalid = inOdo < outOdo;
+              return (
+                <div
+                  key={item.item_id}
+                  className="p-3.5 bg-surface-soft/50 border border-hairline rounded-sm space-y-2.5"
+                >
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-ink">
+                      Xe #{idx + 1}: {item.model?.model_name || 'Xe máy'}
+                    </span>
+                    <span className="font-mono font-semibold text-ink px-2 py-0.5 rounded-xs bg-canvas border border-border-strong">
+                      {item.vehicle?.license_plate || 'Xe tại trạm'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="p-3 bg-canvas border border-hairline rounded-sm">
+                      <span className="text-xs text-muted block">ODO lúc bàn giao (Check-out):</span>
+                      <span className="text-base font-mono font-medium text-ink tabular-nums">
+                        {outOdo.toLocaleString('vi-VN')} km
+                      </span>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-xs font-medium text-muted">
+                        Số Odometer khi trả (km) <span className="text-danger">*</span>
+                      </label>
+                      <input
+                        type="number"
+                        min={outOdo}
+                        value={inOdo}
+                        onChange={(e) =>
+                          setItemCheckinOdos((prev) => ({
+                            ...prev,
+                            [item.item_id]: Number(e.target.value),
+                          }))
+                        }
+                        className={`w-full h-10 px-3 border rounded-sm text-ink bg-canvas font-mono tabular-nums text-sm focus:border-info-border ${
+                          invalid ? 'border-danger' : 'border-hairline'
+                        }`}
+                      />
+                    </div>
+                  </div>
+                  <p className="text-xs text-subtle">
+                    Quãng đường di chuyển:{' '}
+                    <strong className="font-mono text-ink">
+                      {Math.max(0, inOdo - outOdo).toLocaleString('vi-VN')} km
+                    </strong>
+                  </p>
+                  {(() => {
+                    const outPhotos =
+                      inspection?.items.find((i) => i.item_id === item.item_id)?.checkout
+                        .photos || [];
+                    const realPhotos = outPhotos.filter(
+                      (src) => src.startsWith('data:image') || src.startsWith('http'),
+                    );
+                    if (realPhotos.length === 0) return null;
+                    return (
+                      <div className="space-y-1">
+                        <span className="text-xs text-muted block">
+                          Ảnh hiện trạng lúc giao xe (để đối chiếu):
+                        </span>
+                        <div className="grid grid-cols-4 gap-2">
+                          {realPhotos.map((src, pIdx) => (
+                            <a key={pIdx} href={src} target="_blank" rel="noreferrer">
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={src}
+                                alt={`Ảnh lúc giao ${pIdx + 1}`}
+                                className="h-16 w-full object-cover rounded-xs border border-hairline"
+                              />
+                            </a>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
+                  <ValidationMessage
+                    message={
+                      invalid
+                        ? `Số ODO trả xe (${inOdo.toLocaleString('vi-VN')} km) không được nhỏ hơn ODO lúc giao (${outOdo.toLocaleString('vi-VN')} km).`
+                        : null
+                    }
+                  />
+                </div>
+              );
+            })}
           </div>
-
-          <p className="text-xs text-subtle">
-            Quãng đường khách đã di chuyển: <strong className="font-mono text-ink">{Math.max(0, checkinOdo - checkoutOdo).toLocaleString('vi-VN')} km</strong>
-          </p>
-
-          <ValidationMessage
-            message={
-              checkinOdo < checkoutOdo
-                ? `Số ODO trả xe (${checkinOdo.toLocaleString('vi-VN')} km) không được nhỏ hơn ODO lúc giao (${checkoutOdo.toLocaleString('vi-VN')} km).`
-                : null
-            }
-          />
 
           <div className="flex justify-between pt-4 border-t border-hairline">
             <button
@@ -359,11 +577,11 @@ export default function CheckinWizardPage() {
               &larr; Tìm đơn khác
             </button>
             <button
-              disabled={checkinOdo < checkoutOdo}
+              disabled={hasInvalidCheckinOdo}
               onClick={() => setStep(3)}
               className="h-10 px-5 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium disabled:opacity-50"
             >
-              Tiếp tục: Giám định & Phụ phí &rarr;
+              Tiếp tục: Giám định &amp; Phụ phí &rarr;
             </button>
           </div>
         </div>
@@ -376,6 +594,33 @@ export default function CheckinWizardPage() {
             Bước 3: Giám định ngoại quan, phụ kiện & Tính phụ thu tự động
           </h2>
 
+          {isOtherBranchReturn && (
+            <div className="p-3 bg-info-bg/50 border border-info-border rounded-sm text-xs text-ink">
+              Hợp đồng nhận xe và trả xe ở hai chi nhánh khác nhau. Không tính phụ phí khác trạm; xe sẽ được ghi nhận về chi nhánh trả.
+            </div>
+          )}
+
+          <div className="space-y-4">
+            {photoItems.map((item) => {
+              const photos = itemPhotos[item.item_id] || {};
+              return (
+                <div key={item.item_id} className="space-y-2">
+                  <span className="text-xs font-medium text-muted block">
+                    Ảnh hiện trạng khi nhận lại xe {item.vehicle?.license_plate || ''} (
+                    {countVehiclePhotos(photos)}/{VEHICLE_PHOTO_ANGLES.length} góc)
+                  </span>
+                  <VehiclePhotoGrid
+                    photos={photos}
+                    onChange={(next) =>
+                      setItemPhotos((prev) => ({ ...prev, [item.item_id]: next }))
+                    }
+                    onError={(msg) => toast.error('Lỗi ảnh', msg)}
+                  />
+                </div>
+              );
+            })}
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="p-3 bg-surface-soft border border-hairline rounded-sm space-y-1">
               <label className="text-xs font-medium text-muted block">Số giờ trả trễ (giờ)</label>
@@ -386,7 +631,9 @@ export default function CheckinWizardPage() {
                 onChange={(e) => setHoursLate(Number(e.target.value))}
                 className="w-full h-8 px-2 border border-hairline rounded-xs text-xs font-mono text-ink bg-canvas"
               />
-              <span className="text-[11px] text-subtle block">&le; 2h miễn phí</span>
+              <span className="text-[11px] text-subtle block">
+                &le; 2h miễn phí. {IS_DEMO_MODE ? '' : 'Khi lưu, hệ thống tính lại theo giờ trả thực tế.'}
+              </span>
             </div>
 
             <div className="p-3 bg-surface-soft border border-hairline rounded-sm space-y-1">
@@ -501,39 +748,39 @@ export default function CheckinWizardPage() {
                 đ
               </span>
             </div>
+            {(Number(agreement.remaining_amount || 0) > 0 ||
+              (surchargePreview?.totalSurcharge ?? 0) > 0) && (
+              <div className="pt-2 border-t border-hairline flex flex-wrap items-center gap-2">
+                <span className="text-xs font-medium text-ink">Thu tại quầy bằng:</span>
+                {(
+                  [
+                    { value: 'CASH', label: 'Tiền mặt' },
+                    { value: 'BANK_TRANSFER', label: 'Chuyển khoản' },
+                  ] as const
+                ).map((opt) => (
+                  <label
+                    key={opt.value}
+                    className={`px-3 h-8 rounded-sm border cursor-pointer inline-flex items-center gap-1.5 ${
+                      counterMethod === opt.value
+                        ? 'border-info-border bg-info-bg/50 text-ink'
+                        : 'border-hairline bg-canvas text-muted'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="counterMethod"
+                      checked={counterMethod === opt.value}
+                      onChange={() => setCounterMethod(opt.value)}
+                    />
+                    {opt.label}
+                  </label>
+                ))}
+              </div>
+            )}
             {(surchargePreview?.totalSurcharge ?? 0) > 0 && (
-              <div className="pt-2 border-t border-hairline space-y-2">
-                <span className="text-xs font-medium text-ink block">
-                  Phương thức xử lý khoản phụ thu ({Number(surchargePreview?.totalSurcharge ?? 0).toLocaleString('vi-VN')} đ):
-                </span>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <label className={`p-2.5 rounded-sm border cursor-pointer flex items-start gap-2 ${surchargePaidNow ? 'border-info-border bg-info-bg/50' : 'border-hairline bg-canvas'}`}>
-                    <input
-                      type="radio"
-                      name="surchargeMode"
-                      checked={surchargePaidNow}
-                      onChange={() => setSurchargePaidNow(true)}
-                      className="mt-0.5"
-                    />
-                    <span>
-                      <strong className="block text-ink">Thu phụ thu ngay tại quầy</strong>
-                      <span className="text-[11px] text-subtle">Ghi nhận giao dịch SURCHARGE, không khóa khách</span>
-                    </span>
-                  </label>
-                  <label className={`p-2.5 rounded-sm border cursor-pointer flex items-start gap-2 ${!surchargePaidNow ? 'border-danger-border bg-danger-bg/50' : 'border-hairline bg-canvas'}`}>
-                    <input
-                      type="radio"
-                      name="surchargeMode"
-                      checked={!surchargePaidNow}
-                      onChange={() => setSurchargePaidNow(false)}
-                      className="mt-0.5"
-                    />
-                    <span>
-                      <strong className="block text-danger">Ghi nợ phải thu (UNPAID)</strong>
-                      <span className="text-[11px] text-subtle">Tạo công nợ & tạm khóa khách đến khi tất toán</span>
-                    </span>
-                  </label>
-                </div>
+              <div className="pt-2 border-t border-hairline text-[11px] text-subtle">
+                Khoản phụ thu được ghi thành công nợ khi nhận xe. Ở bước sau, bạn xác nhận thu
+                từng khoản khách trả tại quầy; khoản chưa thu sẽ ở trang Công nợ.
               </div>
             )}
           </div>
@@ -543,6 +790,14 @@ export default function CheckinWizardPage() {
               Khi đánh dấu xe có hư hại mới, vui lòng nhập số tiền báo giá Garage (&gt; 0) và mô tả chi tiết hư hại.
             </div>
           )}
+
+          <ValidationMessage
+            message={
+              !allPhotosReady
+                ? `Bắt buộc chụp đủ ${VEHICLE_PHOTO_ANGLES.length} góc cho từng xe khi nhận lại.`
+                : null
+            }
+          />
 
           {/* Electronic Signatures on Return Report */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-hairline">
@@ -558,7 +813,11 @@ export default function CheckinWizardPage() {
               &larr; Quay lại
             </button>
             <button
-              disabled={submitting || (hasDamage && (damagePenalty <= 0 || !penaltyReason.trim()))}
+              disabled={
+                submitting ||
+                !allPhotosReady ||
+                (hasDamage && (damagePenalty <= 0 || !penaltyReason.trim()))
+              }
               onClick={() => setConfirmOpen(true)}
               className="h-10 px-5 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium flex items-center gap-2 disabled:opacity-50"
             >
@@ -579,21 +838,77 @@ export default function CheckinWizardPage() {
           </h2>
           <p className="text-xs text-muted max-w-md mx-auto">
             Hợp đồng đã chuyển sang trạng thái <strong>Hoàn tất</strong>. Xe vật lý đã chuyển về trạm trả với trạng thái{' '}
-            <strong>{hasDamage ? 'Bảo dưỡng' : 'Chờ vệ sinh'}</strong>.
-            {(surchargePreview?.totalSurcharge ?? 0) > 0 && (
-              <>
-                {' '}Khoản phụ thu đã được{' '}
-                <strong>{surchargePaidNow ? 'thu trực tiếp tại quầy' : 'chuyển sang Công nợ bồi thường (Chưa thu)'}</strong>.
-              </>
-            )}
+            <strong>{returnedVehicleStatus === 'MAINTENANCE' ? 'Bảo dưỡng' : 'Chờ vệ sinh'}</strong>.
           </p>
+
+          {rentalPaymentError && (
+            <div className="max-w-xl mx-auto p-3 bg-danger-bg border border-danger-border text-danger text-xs rounded-sm text-left space-y-2">
+              <div>
+                Xe đã nhận nhưng chưa ghi được tiền thuê còn lại
+                {agreement ? ` (${Number(agreement.remaining_amount || 0).toLocaleString('vi-VN')} đ)` : ''}:{' '}
+                {rentalPaymentError}
+              </div>
+              <button
+                type="button"
+                disabled={retryingRentalPayment}
+                onClick={retryRentalPayment}
+                className="h-8 px-3 rounded-sm bg-danger text-on-primary text-xs font-medium disabled:opacity-50"
+              >
+                {retryingRentalPayment ? 'Đang ghi...' : 'Ghi lại khoản thu'}
+              </button>
+            </div>
+          )}
+
+          {(debtsLoading || surchargeDebts.length > 0) && (
+            <div className="max-w-xl mx-auto p-4 bg-surface-soft border border-hairline rounded-sm text-left space-y-3 text-xs">
+              <div className="font-medium text-ink">
+                Phụ thu chờ thu ({surchargeDebts.length} khoản)
+              </div>
+              <p className="text-[11px] text-subtle">
+                Xác nhận từng khoản khách đã trả tại quầy bằng{' '}
+                {counterMethod === 'CASH' ? 'tiền mặt' : 'chuyển khoản'}. Khoản không xác nhận vẫn là
+                công nợ của khách.
+              </p>
+              {debtsLoading ? (
+                <div className="text-subtle">Đang tải các khoản phụ thu...</div>
+              ) : (
+                surchargeDebts.map((debt) => (
+                  <div
+                    key={debt.debt_id}
+                    className="flex items-center justify-between gap-3 p-2.5 bg-canvas border border-hairline rounded-sm"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium text-ink">
+                        {DEBT_TYPE_LABEL[debt.debt_type] || debt.debt_type}:{' '}
+                        <span className="font-mono">
+                          {Number(debt.amount).toLocaleString('vi-VN')} đ
+                        </span>
+                      </div>
+                      {debt.description && (
+                        <div className="text-[11px] text-subtle truncate">{debt.description}</div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={settlingDebtId !== null}
+                      onClick={() => confirmDebtCollected(debt)}
+                      className="h-8 px-3 shrink-0 rounded-sm bg-primary text-on-primary text-xs font-medium disabled:opacity-50"
+                    >
+                      {settlingDebtId === debt.debt_id ? 'Đang ghi...' : 'Xác nhận đã thu'}
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
           <div className="pt-4 flex flex-wrap justify-center gap-3">
-            {(surchargePreview?.totalSurcharge ?? 0) > 0 && !surchargePaidNow && (
+            {surchargeDebts.length > 0 && (
               <Link
                 href="/debts"
                 className="h-10 px-4 rounded-md bg-danger-bg border border-danger-border text-danger text-xs font-medium inline-flex items-center"
               >
-                Xem & Gạch nợ phát sinh
+                Xem công nợ phát sinh
               </Link>
             )}
             <Link
@@ -620,7 +935,7 @@ export default function CheckinWizardPage() {
         variant={hasDamage ? 'warning' : 'primary'}
         loading={submitting}
         title="Xác nhận thu hồi xe & Đóng hợp đồng?"
-        description={`Thu hồi xe ${agreement?.items?.[0]?.vehicle?.license_plate || ''} với ODO ${checkinOdo.toLocaleString('vi-VN')} km. Xe sẽ chuyển sang trạng thái ${hasDamage ? 'Bảo dưỡng' : 'Chờ vệ sinh'} và tổng quyết toán là ${(Number(agreement?.remaining_amount || 0) + Number(surchargePreview?.totalSurcharge ?? 0)).toLocaleString('vi-VN')} đ.`}
+        description={`Thu hồi ${(agreement?.items || []).length} xe (${(agreement?.items || []).map((i) => i.vehicle?.license_plate).filter(Boolean).join(', ')}). Hệ thống nhận xe trước, sau đó mới ghi tiền thuê còn lại; phụ thu (${Number(surchargePreview?.totalSurcharge ?? 0).toLocaleString('vi-VN')} đ) được ghi thành công nợ để bạn xác nhận thu từng khoản.`}
         confirmLabel="Hoàn tất Check-in"
         onCancel={() => setConfirmOpen(false)}
         onConfirm={async () => {

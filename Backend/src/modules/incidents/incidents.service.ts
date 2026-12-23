@@ -1,0 +1,541 @@
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { IncidentReport } from '@shared/types';
+import { SupabaseService } from '../../core/supabase/supabase.service';
+import { applyWritePlan, WritePlanOp } from '../../core/supabase/write-plan';
+import { RentalAgreementsService } from '../rental-agreements/rental-agreements.service';
+import { DebtsService } from '../debts/debts.service';
+import { CreateIncidentDto } from './dto/create-incident.dto';
+import { UpdateIncidentDto } from './dto/update-incident.dto';
+import { ResolveIncidentDto } from './dto/resolve-incident.dto';
+import { QueryIncidentDto } from './dto/query-incident.dto';
+import {
+  assertBranchAccess,
+  BranchScopedUser,
+  resolveScopedBranchId,
+} from '../../core/auth/branch-scope.helper';
+
+const HOUR_MS = 3_600_000;
+const INCIDENT_BRANCH_DENIED = 'Bạn không có quyền xử lý biên bản sự cố thuộc chi nhánh khác';
+
+/** Chi nhánh liên quan tới biên bản: trạm nhận/trả của hợp đồng và trạm hiện tại của xe. */
+function incidentBranchIds(incident: Partial<IncidentReport>): Array<string | null | undefined> {
+  return [
+    incident.agreement?.pickup_branch_id,
+    incident.agreement?.return_branch_id,
+    incident.vehicle?.current_branch_id,
+  ];
+}
+
+@Injectable()
+export class IncidentsService {
+  constructor(
+    private readonly supabaseService: SupabaseService,
+    private readonly rentalAgreementsService: RentalAgreementsService,
+    private readonly debtsService: DebtsService,
+  ) {}
+
+  async findAll(query: QueryIncidentDto = {}, user?: BranchScopedUser): Promise<IncidentReport[]> {
+    const branchId = resolveScopedBranchId(user, query.branchId);
+    const client = this.supabaseService.getClient();
+    let req = client
+      .from('incident_reports')
+      .select(
+        '*, agreement:rental_agreements(*), vehicle:vehicles(*, model:vehicle_models(*), branch:branches(*))',
+      );
+
+    if (query.agreementId) {
+      req = req.eq('agreement_id', query.agreementId);
+    }
+    if (query.status) {
+      req = req.eq('status', query.status);
+    }
+
+    const { data, error } = await req.order('created_at', { ascending: false });
+    if (error) {
+      throw new BadRequestException(`Không thể lấy danh sách báo cáo sự cố: ${error.message}`);
+    }
+
+    let rows = (data || []) as IncidentReport[];
+    if (branchId) {
+      rows = rows.filter((inc) => incidentBranchIds(inc).includes(branchId));
+    }
+
+    return rows;
+  }
+
+  async findOne(incidentId: string, user?: BranchScopedUser): Promise<IncidentReport> {
+    const client = this.supabaseService.getClient();
+    const { data, error } = await client
+      .from('incident_reports')
+      .select(
+        '*, agreement:rental_agreements(*, items:rental_agreement_items(*)), vehicle:vehicles(*, model:vehicle_models(*), branch:branches(*))',
+      )
+      .eq('incident_id', incidentId)
+      .single();
+
+    if (error || !data) {
+      throw new NotFoundException(`Không tìm thấy báo cáo sự cố '${incidentId}'`);
+    }
+
+    assertBranchAccess(user, incidentBranchIds(data as IncidentReport), INCIDENT_BRANCH_DENIED);
+    return data as IncidentReport;
+  }
+
+  async create(dto: CreateIncidentDto, user?: BranchScopedUser): Promise<IncidentReport> {
+    const client = this.supabaseService.getClient();
+
+    const { data: agreement, error: agError } = await client
+      .from('rental_agreements')
+      .select('*, items:rental_agreement_items(*)')
+      .eq('agreement_id', dto.agreement_id)
+      .single();
+
+    if (agError || !agreement) {
+      throw new NotFoundException(`Không tìm thấy hợp đồng thuê '${dto.agreement_id}'`);
+    }
+
+    assertBranchAccess(
+      user,
+      [agreement.pickup_branch_id, agreement.return_branch_id],
+      INCIDENT_BRANCH_DENIED,
+    );
+
+    if (!['CHECKED_OUT', 'INCIDENT_PROCESSING'].includes(agreement.status)) {
+      throw new BadRequestException(
+        `Không thể báo cáo sự cố cho hợp đồng ở trạng thái '${agreement.status}'. Hợp đồng phải ở trạng thái CHECKED_OUT hoặc INCIDENT_PROCESSING.`,
+      );
+    }
+
+    const items: any[] = agreement.items || [];
+    let resolvedItemId: string | null = dto.item_id || null;
+    let resolvedVehicleId: string | null = dto.vehicle_id || null;
+
+    if (resolvedItemId) {
+      const matchedItem = items.find((it) => it.item_id === resolvedItemId);
+      if (!matchedItem) {
+        throw new BadRequestException(
+          `Hạng mục '${resolvedItemId}' không thuộc hợp đồng '${dto.agreement_id}'`,
+        );
+      }
+      resolvedVehicleId = resolvedVehicleId || matchedItem.vehicle_id || null;
+    } else if (resolvedVehicleId) {
+      const matchedItem = items.find((it) => it.vehicle_id === resolvedVehicleId);
+      if (matchedItem) {
+        resolvedItemId = matchedItem.item_id;
+      }
+    } else if (items.length === 1) {
+      resolvedItemId = items[0].item_id;
+      resolvedVehicleId = items[0].vehicle_id || null;
+    }
+
+    const { data: created, error: insertError } = await client
+      .from('incident_reports')
+      .insert({
+        agreement_id: dto.agreement_id,
+        item_id: resolvedItemId,
+        vehicle_id: resolvedVehicleId,
+        reported_by: dto.reported_by || user?.profile?.id || null,
+        occurred_at: dto.occurred_at || new Date().toISOString(),
+        location: dto.location || null,
+        description: dto.description,
+        photos: dto.photos || [],
+        severity: dto.severity || 'MEDIUM',
+        fault_party: dto.fault_party,
+        garage_quote_amount: dto.garage_quote_amount ?? 0,
+        status: 'OPEN',
+      })
+      .select('*')
+      .single();
+
+    if (insertError || !created) {
+      throw new BadRequestException(insertError?.message || 'Không thể tạo báo cáo sự cố');
+    }
+
+    if (agreement.status === 'CHECKED_OUT') {
+      await client
+        .from('rental_agreements')
+        .update({ status: 'INCIDENT_PROCESSING' })
+        .eq('agreement_id', dto.agreement_id);
+    }
+
+    return created as IncidentReport;
+  }
+
+  async update(
+    incidentId: string,
+    dto: UpdateIncidentDto,
+    user?: BranchScopedUser,
+  ): Promise<IncidentReport> {
+    const existing = await this.findOne(incidentId, user);
+
+    if (['RESOLVED', 'CANCELLED'].includes(existing.status)) {
+      throw new BadRequestException(`Không thể cập nhật sự cố ở trạng thái '${existing.status}'`);
+    }
+
+    const payload: Record<string, any> = {};
+    if (dto.location !== undefined) payload.location = dto.location;
+    if (dto.description !== undefined) payload.description = dto.description;
+    if (dto.photos !== undefined) payload.photos = dto.photos;
+    if (dto.severity !== undefined) payload.severity = dto.severity;
+    if (dto.fault_party !== undefined) payload.fault_party = dto.fault_party;
+    if (dto.garage_quote_amount !== undefined) payload.garage_quote_amount = dto.garage_quote_amount;
+    if (dto.status !== undefined) payload.status = dto.status;
+
+    const { data, error } = await this.supabaseService
+      .getClient()
+      .from('incident_reports')
+      .update(payload)
+      .eq('incident_id', incidentId)
+      .select('*')
+      .single();
+
+    if (error || !data) {
+      throw new BadRequestException(error?.message || 'Không thể cập nhật báo cáo sự cố');
+    }
+
+    return data as IncidentReport;
+  }
+
+  async resolve(
+    incidentId: string,
+    dto: ResolveIncidentDto,
+    user?: BranchScopedUser,
+  ): Promise<IncidentReport> {
+    const existing = await this.findOne(incidentId, user);
+    if (['RESOLVED', 'CANCELLED'].includes(existing.status)) {
+      throw new BadRequestException(`Sự cố '${incidentId}' đã ở trạng thái '${existing.status}'`);
+    }
+
+    const client = this.supabaseService.getClient();
+    const { data: agreement } = await client
+      .from('rental_agreements')
+      .select('*, items:rental_agreement_items(*)')
+      .eq('agreement_id', existing.agreement_id)
+      .single();
+
+    if (!agreement) {
+      throw new NotFoundException(`Không tìm thấy hợp đồng thuê '${existing.agreement_id}'`);
+    }
+
+    const faultParty = dto.fault_party ?? existing.fault_party;
+    const resolvedAt = new Date();
+    const resolvedAtIso = resolvedAt.toISOString();
+    const items: any[] = agreement.items || [];
+    const matchedItem = existing.item_id
+      ? items.find((it) => it.item_id === existing.item_id)
+      : items[0];
+
+    const targetVehicleIds = existing.vehicle_id
+      ? [existing.vehicle_id]
+      : items.map((it) => it.vehicle_id).filter(Boolean);
+
+    let compensationAmount = Number(dto.compensation_amount ?? 0);
+    let refundAmount = Number(dto.refund_amount ?? 0);
+
+    // Mọi thay đổi của việc xử lý sự cố được gom vào MỘT transaction (fn_apply_write_plan).
+    const ops: WritePlanOp[] = [];
+    const debtOp = (amount: number, itemId: string | null | undefined, description: string): WritePlanOp => ({
+      op: 'insert',
+      table: 'receivable_debts',
+      values: {
+        customer_id: agreement.customer_id,
+        agreement_id: agreement.agreement_id,
+        item_id: itemId || null,
+        debt_type: 'DAMAGE_COMPENSATION',
+        amount,
+        description,
+        status: 'UNPAID',
+      },
+    });
+    const refundOp = (amount: number): WritePlanOp => ({
+      op: 'insert',
+      table: 'payment_transactions',
+      values: {
+        agreement_id: agreement.agreement_id,
+        branch_id: agreement.pickup_branch_id,
+        transaction_type: 'REFUND',
+        payment_method: 'BANK_TRANSFER',
+        amount,
+        status: 'SUCCESS',
+      },
+    });
+    const completeAgreementOp = (values: Record<string, any>): WritePlanOp => ({
+      op: 'update',
+      table: 'rental_agreements',
+      label: 'complete agreement',
+      match: { agreement_id: agreement.agreement_id, status: { neq: 'COMPLETED' } },
+      min_rows: 1,
+      values: { status: 'COMPLETED', ...values },
+    });
+    const checkInItemsOp: WritePlanOp = {
+      op: 'update',
+      table: 'rental_agreement_items',
+      match: { agreement_id: agreement.agreement_id, status: { neq: 'CANCELLED' } },
+      values: { status: 'CHECKED_IN', actual_return_at: resolvedAtIso },
+    };
+    const vehiclesOps = (status: string): WritePlanOp[] =>
+      targetVehicleIds.map((vehicleId: string) => ({
+        op: 'update' as const,
+        table: 'vehicles' as const,
+        match: { vehicle_id: vehicleId },
+        values: { status },
+      }));
+
+    if (dto.resolution_type === 'CONTINUE') {
+      refundAmount = 0;
+      if (compensationAmount > 0) {
+        ops.push(
+          debtOp(compensationAmount, existing.item_id, dto.resolution_note || `Incident compensation (${incidentId})`),
+        );
+      }
+      const revertOp = await this.buildRevertToCheckedOutOp(agreement.agreement_id, incidentId);
+      if (revertOp) ops.push(revertOp);
+    } else if (dto.resolution_type === 'SWAP_VEHICLE') {
+      const targetItemId = existing.item_id || matchedItem?.item_id;
+      if (!dto.new_vehicle_id || !targetItemId) {
+        throw new BadRequestException(
+          'Cần new_vehicle_id và hạng mục hợp đồng để xử lý SWAP_VEHICLE',
+        );
+      }
+
+      // Đổi xe dùng lại kiểm tra của API đổi xe (chi nhánh, trạng thái xe mới), còn các bước ghi
+      // được gộp vào cùng transaction với công nợ + đóng sự cố bên dưới.
+      const swap = await this.rentalAgreementsService.prepareSwapVehicle(
+        agreement.agreement_id,
+        {
+          item_id: targetItemId,
+          new_vehicle_id: dto.new_vehicle_id,
+          reason: dto.resolution_note || existing.description,
+          mark_old_vehicle_maintenance: dto.mark_old_vehicle_maintenance ?? true,
+        },
+        user,
+      );
+      ops.push(...swap.ops);
+
+      refundAmount = 0;
+      if (compensationAmount > 0) {
+        ops.push(
+          debtOp(
+            compensationAmount,
+            targetItemId,
+            dto.resolution_note || `Incident compensation on swap (${incidentId})`,
+          ),
+        );
+      }
+    } else if (dto.resolution_type === 'TERMINATE_TRIP') {
+      const activeItems = items.filter((it) => it.status !== 'CANCELLED');
+
+      if (faultParty === 'VEHICLE_TECHNICAL') {
+        compensationAmount = 0;
+        const startIso = matchedItem?.actual_pickup_at || agreement.expected_pickup_at;
+        const elapsedHours = Math.max(0, (resolvedAt.getTime() - new Date(startIso).getTime()) / HOUR_MS);
+        const plannedDays = Math.max(
+          1,
+          ...activeItems.map((it) => Number(it.rental_days || 1)),
+        );
+        const usedDays =
+          elapsedHours < 2
+            ? 0
+            : Math.min(plannedDays, Math.max(1, Math.ceil(elapsedHours / 24)));
+        const dailySum = activeItems.reduce((sum, it) => sum + Number(it.daily_price || 0), 0);
+        const usedAmount = Math.round(usedDays * dailySum);
+
+        const paidAmount = await this.computeAgreementPaidAmount(
+          agreement.agreement_id,
+          Number(agreement.total_rental_amount || 0),
+          Number(agreement.remaining_amount || 0),
+        );
+
+        refundAmount =
+          dto.refund_amount !== undefined
+            ? Number(dto.refund_amount)
+            : Math.max(0, Math.round(paidAmount - usedAmount));
+
+        if (refundAmount > 0) ops.push(refundOp(refundAmount));
+
+        // Agreement -> COMPLETED trước, rồi mới đặt xe MAINTENANCE để ghi đè trigger (CLEANING)
+        ops.push(
+          completeAgreementOp({
+            total_rental_amount: usedAmount,
+            remaining_amount: 0,
+            payment_status: 'FULLY_PAID',
+          }),
+        );
+        ops.push(checkInItemsOp);
+        ops.push(...vehiclesOps('MAINTENANCE'));
+      } else {
+        compensationAmount = Number(dto.compensation_amount ?? existing.garage_quote_amount ?? 0);
+        refundAmount = Number(dto.refund_amount ?? 0);
+
+        if (refundAmount > 0) ops.push(refundOp(refundAmount));
+
+        if (compensationAmount > 0) {
+          ops.push(
+            debtOp(
+              compensationAmount,
+              existing.item_id,
+              dto.resolution_note || `Early trip termination incident compensation (${incidentId})`,
+            ),
+          );
+        }
+
+        ops.push(completeAgreementOp({}));
+        ops.push(checkInItemsOp);
+
+        const markMaintenance = dto.mark_old_vehicle_maintenance ?? faultParty === 'CUSTOMER';
+        if (markMaintenance) ops.push(...vehiclesOps('MAINTENANCE'));
+      }
+    } else if (dto.resolution_type === 'VEHICLE_LOST') {
+      compensationAmount = Number(dto.compensation_amount ?? existing.garage_quote_amount ?? 0);
+      if (compensationAmount <= 0) {
+        throw new BadRequestException(
+          'Cần compensation_amount (> 0) khi xử lý VEHICLE_LOST',
+        );
+      }
+      refundAmount = 0;
+
+      // Agreement -> COMPLETED first, then vehicles -> LOST to override trigger CLEANING
+      ops.push(completeAgreementOp({}));
+      ops.push(checkInItemsOp);
+      ops.push(...vehiclesOps('LOST'));
+      ops.push({
+        op: 'update',
+        table: 'customers',
+        match: { customer_id: agreement.customer_id },
+        values: { is_restricted: true },
+      });
+      ops.push(
+        debtOp(compensationAmount, existing.item_id, dto.resolution_note || `Vehicle lost compensation (${incidentId})`),
+      );
+    }
+
+    // Đóng sự cố là bước "chặn" đặt đầu kế hoạch: xử lý trùng (hai lần bấm) -> 409, không sinh công nợ / hoàn tiền lặp
+    const resolveIncidentOp: WritePlanOp = {
+      op: 'update',
+      table: 'incident_reports',
+      label: 'resolve incident',
+      match: { incident_id: incidentId, status: { in: ['OPEN', 'IN_PROGRESS'] } },
+      min_rows: 1,
+      values: {
+        resolution_type: dto.resolution_type,
+        fault_party: faultParty,
+        compensation_amount: compensationAmount,
+        refund_amount: refundAmount,
+        resolution_note: dto.resolution_note || null,
+        status: 'RESOLVED',
+        resolved_at: resolvedAtIso,
+        resolved_by: user?.profile?.id || null,
+      },
+    };
+
+    await applyWritePlan(client, [resolveIncidentOp, ...ops]);
+
+    const { data: updated, error: updateErr } = await client
+      .from('incident_reports')
+      .select('*')
+      .eq('incident_id', incidentId)
+      .single();
+
+    if (updateErr || !updated) {
+      throw new BadRequestException(updateErr?.message || 'Không thể xử lý báo cáo sự cố');
+    }
+
+    return updated as IncidentReport;
+  }
+
+  async remove(
+    incidentId: string,
+    user?: BranchScopedUser,
+  ): Promise<{ success: boolean; message: string }> {
+    const existing = await this.findOne(incidentId, user);
+    if (existing.status === 'RESOLVED') {
+      throw new BadRequestException('Không thể xóa báo cáo sự cố đã được xử lý');
+    }
+
+    const client = this.supabaseService.getClient();
+    const { error } = await client
+      .from('incident_reports')
+      .delete()
+      .eq('incident_id', incidentId);
+
+    if (error) {
+      throw new BadRequestException(`Không thể xóa báo cáo sự cố: ${error.message}`);
+    }
+
+    await this.revertAgreementToCheckedOutIfNoOtherOpenIncidents(
+      existing.agreement_id,
+      incidentId,
+    );
+
+    return {
+      success: true,
+      message: `Đã xóa báo cáo sự cố '${incidentId}'`,
+    };
+  }
+
+  private async computeAgreementPaidAmount(
+    agreementId: string,
+    totalRentalAmount: number,
+    remainingAmount: number,
+  ): Promise<number> {
+    const { data: txs } = await this.supabaseService
+      .getClient()
+      .from('payment_transactions')
+      .select('transaction_type, amount, status')
+      .eq('agreement_id', agreementId)
+      .eq('status', 'SUCCESS')
+      .in('transaction_type', ['DEPOSIT', 'RENTAL_PAYMENT']);
+
+    if (txs && txs.length > 0) {
+      return txs.reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+    }
+
+    return Math.max(0, totalRentalAmount - remainingAmount);
+  }
+
+  private async buildRevertToCheckedOutOp(
+    agreementId: string,
+    excludingIncidentId: string,
+  ): Promise<WritePlanOp | null> {
+    const { data: openIncidents } = await this.supabaseService
+      .getClient()
+      .from('incident_reports')
+      .select('incident_id')
+      .eq('agreement_id', agreementId)
+      .in('status', ['OPEN', 'IN_PROGRESS'])
+      .neq('incident_id', excludingIncidentId);
+
+    if (openIncidents && openIncidents.length > 0) return null;
+    return {
+      op: 'update',
+      table: 'rental_agreements',
+      match: { agreement_id: agreementId, status: 'INCIDENT_PROCESSING' },
+      values: { status: 'CHECKED_OUT' },
+    };
+  }
+
+  private async revertAgreementToCheckedOutIfNoOtherOpenIncidents(
+    agreementId: string,
+    excludingIncidentId: string,
+  ): Promise<void> {
+    const client = this.supabaseService.getClient();
+    const { data: openIncidents } = await client
+      .from('incident_reports')
+      .select('incident_id')
+      .eq('agreement_id', agreementId)
+      .in('status', ['OPEN', 'IN_PROGRESS'])
+      .neq('incident_id', excludingIncidentId);
+
+    if (!openIncidents || openIncidents.length === 0) {
+      await client
+        .from('rental_agreements')
+        .update({ status: 'CHECKED_OUT' })
+        .eq('agreement_id', agreementId)
+        .eq('status', 'INCIDENT_PROCESSING');
+    }
+  }
+}

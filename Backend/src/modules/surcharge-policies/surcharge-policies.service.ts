@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+import { pgrstQuote } from '../../core/supabase/postgrest-filter';
 import { CreateSurchargePolicyDto } from './dto/create-surcharge-policy.dto';
 import { UpdateSurchargePolicyDto } from './dto/update-surcharge-policy.dto';
 import { SurchargePolicy } from '@shared/types';
@@ -18,18 +19,23 @@ export class SurchargePoliciesService {
 
   /**
    * [POLICY-01] Get all surcharge policies, optionally filtered by branch
+   * [BE2-09] includeInactive = true để Admin xem & bật lại chính sách đã vô hiệu hóa.
    */
-  async findAll(branchId?: string): Promise<SurchargePolicy[]> {
+  async findAll(branchId?: string, includeInactive = false): Promise<SurchargePolicy[]> {
     const client = this.supabaseService.getClient();
-    let query = client.from('surcharge_policies').select('*').eq('is_active', true);
+    let query = client.from('surcharge_policies').select('*');
+
+    if (!includeInactive) {
+      query = query.eq('is_active', true);
+    }
 
     if (branchId) {
-      query = query.or(`branch_id.is.null,branch_id.eq.${branchId}`);
+      query = query.or(`branch_id.is.null,branch_id.eq.${pgrstQuote(branchId)}`);
     }
 
     const { data, error } = await query.order('policy_code', { ascending: true });
     if (error) {
-      throw new BadRequestException(`Failed to retrieve surcharge policies: ${error.message}`);
+      throw new BadRequestException(`Không thể lấy danh sách chính sách phụ phí: ${error.message}`);
     }
     return (data || []) as SurchargePolicy[];
   }
@@ -72,7 +78,7 @@ export class SurchargePoliciesService {
       .single();
 
     if (error || !data) {
-      throw new NotFoundException(`Surcharge policy with ID ${id} not found`);
+      throw new NotFoundException(`Không tìm thấy chính sách phụ phí có ID ${id}`);
     }
     return data as SurchargePolicy;
   }
@@ -99,7 +105,7 @@ export class SurchargePoliciesService {
       .single();
 
     if (error) {
-      throw new BadRequestException(`Failed to create surcharge policy: ${error.message}`);
+      throw new BadRequestException(`Không thể tạo chính sách phụ phí: ${error.message}`);
     }
     return data as SurchargePolicy;
   }
@@ -128,7 +134,7 @@ export class SurchargePoliciesService {
       .single();
 
     if (error) {
-      throw new BadRequestException(`Failed to update surcharge policy: ${error.message}`);
+      throw new BadRequestException(`Không thể cập nhật chính sách phụ phí: ${error.message}`);
     }
     return data as SurchargePolicy;
   }
@@ -145,9 +151,9 @@ export class SurchargePoliciesService {
       .eq('policy_id', id);
 
     if (error) {
-      throw new BadRequestException(`Failed to deactivate surcharge policy: ${error.message}`);
+      throw new BadRequestException(`Không thể vô hiệu hóa chính sách phụ phí: ${error.message}`);
     }
-    return { success: true, message: `Surcharge policy ${id} deactivated successfully` };
+    return { success: true, message: `Đã vô hiệu hóa chính sách phụ phí ${id}` };
   }
 }
 

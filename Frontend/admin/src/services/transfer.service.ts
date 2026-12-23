@@ -4,10 +4,51 @@ import type {
   TransferOrder,
   BranchAlertItem,
   CreateTransferOrderDto,
+  UpdateTransferOrderDto,
   DispatchTransferOrderDto,
   ReceiveTransferOrderDto,
   StandardActionResponse,
 } from '@shared/types';
+
+/**
+ * [FE-ADMIN-04] Backend trả lỗi 409 bằng tiếng Anh; đổi sang thông báo tiếng Việt dễ hiểu
+ * cho trường hợp vượt sức chứa trạm đích (max_capacity) hoặc làm hụt suất đặt trước trạm nguồn.
+ */
+export function translateTransferError(err: unknown): Error {
+  const msg = err instanceof Error ? err.message : String(err);
+  let m = msg.match(
+    /Destination branch cannot accept (\d+) vehicle\(s\): only (-?\d+) parking slot\(s\) remaining \((\d+)\/(\d+)\)/,
+  );
+  if (m) {
+    return new Error(
+      `Trạm đích không đủ chỗ đỗ: cần ${m[1]} chỗ nhưng chỉ còn ${Math.max(0, Number(m[2]))} chỗ trống (đang có ${m[3]}/${m[4]} xe, vượt sức chứa tối đa). Hãy bớt xe hoặc chọn trạm đích khác.`,
+    );
+  }
+  m = msg.match(/Destination branch is full \((\d+)\/(\d+)\): cannot approve transfer of (\d+)/);
+  if (m) {
+    return new Error(
+      `Trạm đích đã đầy (${m[1]}/${m[2]} xe), không thể duyệt lệnh chuyển ${m[3]} xe. Hãy sửa lệnh bớt xe hoặc giải phóng chỗ ở trạm đích trước.`,
+    );
+  }
+  m = msg.match(/Cannot transfer (\d+) vehicle\(s\) of model .* only (-?\d+) unreserved slot/);
+  if (m) {
+    return new Error(
+      `Không thể rút ${m[1]} xe của dòng xe này khỏi trạm nguồn: chỉ còn ${Math.max(0, Number(m[2]))} xe chưa giữ cho các đơn đặt trước sắp tới, chuyển đi sẽ làm hụt suất đặt trước.`,
+    );
+  }
+  if (/Only PENDING orders can be modified/.test(msg)) {
+    return new Error('Chỉ sửa được lệnh điều chuyển đang ở trạng thái Chờ duyệt.');
+  }
+  return err instanceof Error ? err : new Error(msg);
+}
+
+async function withTransferErrors<T>(request: Promise<T>): Promise<T> {
+  try {
+    return await request;
+  } catch (err) {
+    throw translateTransferError(err);
+  }
+}
 
 export async function fetchTransferOrders(branchId?: string, status?: string): Promise<TransferOrder[]> {
   if (IS_DEMO_MODE) {
@@ -123,10 +164,44 @@ export async function createTransferOrder(dto: CreateTransferOrderDto): Promise<
     return hydrateTransfer(db, created);
   }
 
-  return adminApiClient<TransferOrder>('/transfer-orders', {
-    method: 'POST',
-    body: JSON.stringify(dto),
-  });
+  return withTransferErrors(
+    adminApiClient<TransferOrder>('/transfer-orders', {
+      method: 'POST',
+      body: JSON.stringify(dto),
+    }),
+  );
+}
+
+/**
+ * [FE-ADMIN-04] Sửa thông tin xe tải, tài xế, thời gian, ghi chú khi lệnh còn PENDING (PUT /transfer-orders/:id).
+ */
+export async function updateTransferOrder(
+  orderId: string,
+  dto: UpdateTransferOrderDto,
+): Promise<TransferOrder> {
+  if (IS_DEMO_MODE) {
+    const db = loadDemoDb();
+    const tr = db.transfers.find((item) => item.transfer_order_id === orderId);
+    if (!tr) throw new Error('Không tìm thấy lệnh điều chuyển');
+    if (tr.status !== 'PENDING') {
+      throw new Error('Chỉ sửa được lệnh điều chuyển đang ở trạng thái Chờ duyệt.');
+    }
+    if (dto.truck_license_plate !== undefined) tr.truck_license_plate = dto.truck_license_plate;
+    if (dto.driver_name !== undefined) tr.driver_name = dto.driver_name;
+    if (dto.driver_phone !== undefined) tr.driver_phone = dto.driver_phone;
+    if (dto.expected_departure_at !== undefined) tr.expected_departure_at = dto.expected_departure_at;
+    if (dto.expected_arrival_at !== undefined) tr.expected_arrival_at = dto.expected_arrival_at;
+    if (dto.note !== undefined) tr.note = dto.note;
+    saveDemoDb(db);
+    return hydrateTransfer(db, tr);
+  }
+
+  return withTransferErrors(
+    adminApiClient<TransferOrder>(`/transfer-orders/${orderId}`, {
+      method: 'PUT',
+      body: JSON.stringify(dto),
+    }),
+  );
 }
 
 export async function approveTransferOrder(orderId: string): Promise<StandardActionResponse> {
@@ -134,6 +209,23 @@ export async function approveTransferOrder(orderId: string): Promise<StandardAct
     const db = loadDemoDb();
     const tr = db.transfers.find((item) => item.transfer_order_id === orderId);
     if (!tr) throw new Error('Không tìm thấy lệnh điều chuyển');
+
+    // [TRANSFER-02] Hard-check target branch capacity before approving
+    const targetBranch = db.branches.find((b) => b.branch_id === tr.to_branch_id);
+    if (targetBranch) {
+      const parkedAtTarget = db.vehicles.filter(
+        (v) =>
+          v.current_branch_id === tr.to_branch_id &&
+          ['AVAILABLE', 'RESERVED', 'MAINTENANCE', 'CLEANING'].includes(v.status),
+      ).length;
+      const incomingCount = (tr.items || []).filter((i) => i.status !== 'CANCELLED').length;
+      if (parkedAtTarget + incomingCount > targetBranch.max_capacity) {
+        throw new Error(
+          `Không thể duyệt: ${targetBranch.branch_name} chỉ còn ${Math.max(0, targetBranch.max_capacity - parkedAtTarget)} chỗ trống, không đủ nhận ${incomingCount} xe.`,
+        );
+      }
+    }
+
     tr.status = 'APPROVED';
     tr.approved_at = new Date().toISOString();
     tr.approved_by = 's0000000-0000-0000-0000-000000000000';
@@ -141,9 +233,11 @@ export async function approveTransferOrder(orderId: string): Promise<StandardAct
     return { success: true, message: 'Đã phê duyệt lệnh điều chuyển' };
   }
 
-  return adminApiClient<StandardActionResponse>(`/transfer-orders/${orderId}/approve`, {
-    method: 'PUT',
-  });
+  return withTransferErrors(
+    adminApiClient<StandardActionResponse>(`/transfer-orders/${orderId}/approve`, {
+      method: 'PUT',
+    }),
+  );
 }
 
 export async function dispatchTransferOrder(
@@ -155,6 +249,15 @@ export async function dispatchTransferOrder(
     const tr = db.transfers.find((item) => item.transfer_order_id === orderId);
     if (!tr) throw new Error('Không tìm thấy lệnh điều chuyển');
     const nowIso = new Date().toISOString();
+
+    for (const dItem of dto.items) {
+      const v = db.vehicles.find((veh) => veh.vehicle_id === dItem.vehicle_id);
+      if (v && dItem.odometer_at_dispatch < v.odometer) {
+        throw new Error(
+          `ODO xuất bến của xe ${v.license_plate} (${dItem.odometer_at_dispatch} km) không được nhỏ hơn ODO hiện tại (${v.odometer} km).`,
+        );
+      }
+    }
 
     for (const dItem of dto.items) {
       const item = (tr.items || []).find((i) => i.vehicle_id === dItem.vehicle_id);
@@ -189,6 +292,17 @@ export async function receiveTransferOrder(
     const tr = db.transfers.find((item) => item.transfer_order_id === orderId);
     if (!tr) throw new Error('Không tìm thấy lệnh điều chuyển');
     const nowIso = new Date().toISOString();
+
+    for (const rItem of dto.items) {
+      const item = (tr.items || []).find((i) => i.vehicle_id === rItem.vehicle_id);
+      const v = db.vehicles.find((veh) => veh.vehicle_id === rItem.vehicle_id);
+      const minOdo = item?.odometer_at_dispatch ?? v?.odometer ?? 0;
+      if (rItem.odometer_at_receipt < minOdo) {
+        throw new Error(
+          `ODO nhập bến của xe ${v?.license_plate || rItem.vehicle_id.slice(0, 6)} (${rItem.odometer_at_receipt} km) không được nhỏ hơn ODO xuất bến (${minOdo} km).`,
+        );
+      }
+    }
 
     for (const rItem of dto.items) {
       const item = (tr.items || []).find((i) => i.vehicle_id === rItem.vehicle_id);

@@ -56,7 +56,7 @@ export default function TransfersListPage() {
             Lệnh điều chuyển xe giữa các chi nhánh
           </h1>
           <p className="text-sm text-muted mt-0.5">
-            Dữ liệu trực tiếp: theo dõi tiến độ xe tải vận chuyển để cân bằng cung cầu các bãi xe
+            Theo dõi tiến độ vận chuyển xe để cân bằng cung cầu giữa các chi nhánh
           </p>
         </div>
 
@@ -85,46 +85,45 @@ export default function TransfersListPage() {
           <table className="w-full text-left text-sm">
             <thead className="bg-surface-soft border-b border-hairline text-xs font-medium text-muted">
               <tr>
-                <th className="px-4 py-3 text-left whitespace-nowrap">Mã lệnh</th>
-                <th className="px-4 py-3 text-left whitespace-nowrap">Hành trình vận chuyển</th>
-                <th className="px-4 py-3 text-left whitespace-nowrap">Phương tiện &amp; Tài xế</th>
-                <th className="px-4 py-3 text-right whitespace-nowrap">Số lượng xe</th>
-                <th className="px-4 py-3 text-center whitespace-nowrap">Trạng thái</th>
-                <th className="px-4 py-3 text-right whitespace-nowrap">Thao tác</th>
+                <th className="px-3 py-3 text-left whitespace-nowrap">Mã lệnh</th>
+                <th className="px-3 py-3 text-left whitespace-nowrap">Hành trình</th>
+                <th className="px-3 py-3 text-left whitespace-nowrap">Xe tải &amp; Tài xế</th>
+                <th className="px-3 py-3 text-right whitespace-nowrap">SL xe</th>
+                <th className="px-3 py-3 text-center whitespace-nowrap">Trạng thái</th>
+                <th className="px-3 py-3 text-right whitespace-nowrap">Thao tác</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-hairline">
               {loading ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-12 text-center text-xs text-subtle">
+                  <td colSpan={6} className="px-3 py-12 text-center text-xs text-subtle">
                     <RefreshCw className="w-5 h-5 text-muted animate-spin mx-auto mb-2" />
-                    <span>Đang tải danh sách lệnh điều chuyển từ Backend...</span>
+                    <span>Đang tải danh sách lệnh điều chuyển...</span>
                   </td>
                 </tr>
               ) : transfers.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-12 text-center text-xs text-subtle">
+                  <td colSpan={6} className="px-3 py-12 text-center text-xs text-subtle">
                     Chưa có lệnh điều chuyển nào đang chạy trong hệ thống.
                   </td>
                 </tr>
               ) : (
                 transfers.map((tr) => (
                   <tr key={tr.transfer_order_id} className="hover:bg-surface-soft/60 transition-colors">
-                    <td className="px-4 py-3 text-left whitespace-nowrap">
+                    <td className="px-3 py-3 text-left whitespace-nowrap">
                       <span className="inline-block font-mono text-link font-semibold text-xs bg-info-bg/60 border border-info-border/40 px-1.5 py-0.5 rounded-xs">
                         #{tr.transfer_order_id.slice(0, 8).toUpperCase()}
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-left text-xs text-body whitespace-nowrap">
-                      <div className="flex items-center gap-2">
+                    <td className="px-3 py-3 text-left text-xs text-body whitespace-nowrap">
+                      <div className="flex items-center gap-1.5">
                         <span className="font-medium text-ink">{getBranchName(tr.from_branch_id)}</span>
                         <ArrowRight className="w-3.5 h-3.5 text-muted shrink-0" />
                         <span className="font-medium text-ink">{getBranchName(tr.to_branch_id)}</span>
                       </div>
                     </td>
-                    <td className="px-4 py-3 text-left text-xs text-subtle whitespace-nowrap">
+                    <td className="px-3 py-3 text-left text-xs text-subtle whitespace-nowrap">
                       <div className="flex items-center gap-1.5">
-                        <span className="text-muted">Xe tải:</span>
                         {tr.truck_license_plate ? (
                           <span className="font-mono font-medium text-ink bg-surface-soft border border-border-strong px-1.5 py-0.5 rounded-xs text-[11px]">
                             {tr.truck_license_plate}
@@ -136,21 +135,21 @@ export default function TransfersListPage() {
                         )}
                       </div>
                       <div className="text-[11px] mt-0.5">
-                        Tài xế: <span className="text-body">{tr.driver_name || 'Đội vận chuyển nội bộ'}</span>
+                        <span className="text-body">{tr.driver_name || 'Đội vận chuyển nội bộ'}</span>
                       </div>
                     </td>
-                    <td className="px-4 py-3 text-xs text-right font-mono tabular-nums font-semibold text-ink whitespace-nowrap">
+                    <td className="px-3 py-3 text-xs text-right font-mono tabular-nums font-semibold text-ink whitespace-nowrap">
                       {tr.items?.length || 0}&nbsp;xe
                     </td>
-                    <td className="px-4 py-3 text-xs text-center whitespace-nowrap">
+                    <td className="px-3 py-3 text-xs text-center whitespace-nowrap">
                       <StatusBadge meta={TRANSFER_STATUS_META[tr.status]} fallback={tr.status} />
                     </td>
-                    <td className="px-4 py-3 text-xs text-right whitespace-nowrap">
+                    <td className="px-3 py-3 text-xs text-right whitespace-nowrap">
                       <Link
                         href={`/transfers/${tr.transfer_order_id}`}
                         className="px-2.5 py-1 rounded-sm bg-info-bg text-info border border-info-border hover:bg-info-bg/80 text-xs font-medium inline-block transition-colors"
                       >
-                        Xử lý lệnh &rarr;
+                        Chi tiết &rarr;
                       </Link>
                     </td>
                   </tr>

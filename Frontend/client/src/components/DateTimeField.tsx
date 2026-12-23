@@ -2,6 +2,7 @@
 
 import { useRef } from 'react';
 import { CalendarDays } from 'lucide-react';
+import { useLanguage } from '@/i18n/LanguageContext';
 
 /**
  * O chon ngay gio hien thi co dinh dd/mm/yyyy + gio 24h (khong phu thuoc locale trinh duyet).
@@ -19,12 +20,14 @@ interface DateTimeFieldProps {
 const pad = (n: number) => String(n).padStart(2, '0');
 const TIME_OPTIONS = Array.from({ length: 48 }, (_, i) => `${pad(Math.floor(i / 2))}:${i % 2 ? '30' : '00'}`);
 
-function toDisplayDate(isoDate: string): string {
+function toDisplayDate(isoDate: string, placeholder: string): string {
   const [y, m, d] = isoDate.split('-');
-  return y && m && d ? `${d}/${m}/${y}` : 'dd/mm/yyyy';
+  return y && m && d ? `${d}/${m}/${y}` : placeholder;
 }
 
 export default function DateTimeField({ value, onChange, min, label, controlClassName = '' }: DateTimeFieldProps) {
+  const { t } = useLanguage();
+  const tdt = t.account.dateTime;
   const dateRef = useRef<HTMLInputElement>(null);
   const [date = '', time = ''] = value.split('T');
   const [minDate = '', minTime = ''] = (min || '').split('T');
@@ -48,10 +51,10 @@ export default function DateTimeField({ value, onChange, min, label, controlClas
         <button
           type="button"
           onClick={openPicker}
-          aria-label={`${label} – ngày (dd/mm/yyyy)`}
+          aria-label={tdt.dateAria(label)}
           className={`w-full flex items-center justify-between gap-2 text-left ${controlClassName}`}
         >
-          <span>{toDisplayDate(date)}</span>
+          <span>{toDisplayDate(date, tdt.datePlaceholder)}</span>
           <CalendarDays className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
         </button>
         <input
@@ -66,7 +69,7 @@ export default function DateTimeField({ value, onChange, min, label, controlClas
         />
       </div>
       <select
-        aria-label={`${label} – giờ`}
+        aria-label={tdt.timeAria(label)}
         value={time}
         onChange={(e) => onChange(`${date}T${e.target.value}`)}
         className={`w-auto shrink-0 ${controlClassName}`}

@@ -122,6 +122,25 @@ describe('CustomersService (UTC-01 to UTC-06 & Customer Eligibility)', () => {
       expect(customers.length).toBeGreaterThan(0);
     });
 
+    it('findAll đặt từ khoá tìm kiếm trong dấu nháy để không đổi được điều kiện lọc', async () => {
+      const or = jest.fn();
+      const chain: any = {
+        or: (f: string) => {
+          or(f);
+          return chain;
+        },
+        order: jest.fn().mockResolvedValue({ data: [], error: null }),
+      };
+      mockSupabaseService.getClient.mockReturnValue({
+        from: jest.fn().mockReturnValue({ select: jest.fn().mockReturnValue(chain) }),
+      });
+
+      await service.findAll('a,is_restricted.eq.true');
+      expect(or).toHaveBeenCalledWith(
+        'full_name.ilike."%a,is_restricted.eq.true%",phone.ilike."%a,is_restricted.eq.true%",id_number.ilike."%a,is_restricted.eq.true%"',
+      );
+    });
+
     it('Phải tạo được thông tin khách hàng mới từ create', async () => {
       const dto = {
         full_name: 'Trần Văn Test',
@@ -146,6 +165,15 @@ describe('CustomersService (UTC-01 to UTC-06 & Customer Eligibility)', () => {
       const created = await service.create(dto);
       expect(created.full_name).toBe(dto.full_name);
       expect(created.customer_id).toBeDefined();
+    });
+
+    it('Phải chặn CUSTOMER xem/cập nhật/kiểm tra tín nhiệm hồ sơ của khách hàng khác (IDOR)', async () => {
+      const caller = { role: 'CUSTOMER', profile: { id: 'c-1' } };
+      await expect(service.findOne('c-other', caller)).rejects.toThrow('chính mình');
+      await expect(service.checkEligibility('c-other', caller)).rejects.toThrow('chính mình');
+      await expect(service.update('c-other', { full_name: 'Hack' } as any, caller)).rejects.toThrow(
+        'chính mình',
+      );
     });
   });
 });

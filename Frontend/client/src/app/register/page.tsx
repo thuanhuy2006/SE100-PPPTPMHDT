@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, Suspense } from 'react';
+import { useEffect, useState, Suspense } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ArrowRight, CheckCircle2 } from 'lucide-react';
@@ -8,13 +8,21 @@ import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import BrandLogo from '@/components/BrandLogo';
 import { useAuth } from '@/context/auth-context';
+import { useToast } from '@/components/ToastProvider';
+import { useLanguage } from '@/i18n/LanguageContext';
+import { sendRegisterOtpApi } from '@/services/api';
 
 function RegisterForm() {
+  const { t } = useLanguage();
+  const r = t.public.register;
   const router = useRouter();
   const searchParams = useSearchParams();
-  const redirectUrl = searchParams.get('redirect') || '/';
+  // `next` (from api-client 401) or `redirect`; only same-site paths are honoured.
+  const target = searchParams.get('next') || searchParams.get('redirect') || '/';
+  const redirectUrl = target.startsWith('/') && !target.startsWith('//') ? target : '/';
 
   const { register } = useAuth();
+  const toast = useToast();
 
   const [formData, setFormData] = useState({
     fullName: '',
@@ -29,6 +37,32 @@ function RegisterForm() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
+  const [cooldown, setCooldown] = useState(0);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = setTimeout(() => setCooldown((s) => s - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [cooldown]);
+
+  const sendOtp = async () => {
+    setError('');
+    try {
+      setIsSubmitting(true);
+      await sendRegisterOtpApi(formData.email.trim());
+      setOtpSent(true);
+      setCooldown(60);
+      toast.success(r.otpSentTitle, r.otpSentDesc(formData.email.trim()));
+    } catch (err: any) {
+      const msg = err?.message || r.errFallback;
+      setError(msg);
+      toast.error(r.errTitle, msg);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const { name, value } = e.target;
@@ -41,23 +75,31 @@ function RegisterForm() {
     setSuccess('');
 
     if (!formData.fullName.trim()) {
-      setError('Vui lòng nhập Họ và tên.');
+      setError(r.errName);
       return;
     }
     if (!formData.phone.trim() || formData.phone.length < 9) {
-      setError('Số điện thoại không hợp lệ (tối thiểu 9 chữ số).');
+      setError(r.errPhone);
       return;
     }
     if (!formData.email.trim() || !formData.email.includes('@')) {
-      setError('Địa chỉ Email không hợp lệ.');
+      setError(r.errEmail);
       return;
     }
     if (!formData.password || formData.password.length < 6) {
-      setError('Mật khẩu phải có tối thiểu 6 ký tự.');
+      setError(r.errPassword);
       return;
     }
     if (formData.password !== formData.confirmPassword) {
-      setError('Mật khẩu xác nhận không khớp.');
+      setError(r.errConfirm);
+      return;
+    }
+    if (!otpSent) {
+      await sendOtp();
+      return;
+    }
+    if (!/^\d{6}$/.test(otpCode)) {
+      setError(r.errOtp);
       return;
     }
 
@@ -68,16 +110,20 @@ function RegisterForm() {
         phone: formData.phone,
         email: formData.email,
         password: formData.password,
+        otpCode,
         idNumber: formData.idNumber || undefined,
         address: formData.address || undefined,
       });
 
-      setSuccess('Đăng ký tài khoản thành công! Đang chuyển hướng...');
+      setSuccess(r.success);
+      toast.success(r.successTitle, r.successDesc);
       setTimeout(() => {
         router.push(redirectUrl);
       }, 1000);
     } catch (err: any) {
-      setError(err?.message || 'Đăng ký không thành công. Vui lòng kiểm tra lại thông tin.');
+      const msg = err?.message || r.errFallback;
+      setError(msg);
+      toast.error(r.errTitle, msg);
     } finally {
       setIsSubmitting(false);
     }
@@ -107,34 +153,34 @@ function RegisterForm() {
             <div className="relative z-10 space-y-5">
               <BrandLogo variant="light" />
               <h2 className="text-xl font-bold leading-snug">
-                Trở thành thành viên MotoRental
+                {r.panelTitle}
               </h2>
               <p className="text-xs text-white/75 leading-relaxed">
-                Tạo tài khoản một lần để đặt xe nhanh chóng, lưu hồ sơ bằng lái và theo dõi hành trình thuận tiện.
+                {r.panelDesc}
               </p>
               <ul className="space-y-3 pt-2 text-xs text-white/90">
                 <li className="flex items-start gap-2">
                   <CheckCircle2 className="w-4 h-4 text-[#ffc709] shrink-0 mt-0.5" />
-                  <span>Giữ xe trực tuyến 15 phút, cọc chỉ 30%</span>
+                  <span>{r.perks[0]}</span>
                 </li>
                 <li className="flex items-start gap-2">
                   <CheckCircle2 className="w-4 h-4 text-[#ffc709] shrink-0 mt-0.5" />
-                  <span>Xác minh giấy tờ trước để nhận xe nhanh tại trạm</span>
+                  <span>{r.perks[1]}</span>
                 </li>
                 <li className="flex items-start gap-2">
                   <CheckCircle2 className="w-4 h-4 text-[#ffc709] shrink-0 mt-0.5" />
-                  <span>Tặng kèm 2 mũ bảo hiểm, áo mưa và giá đỡ điện thoại</span>
+                  <span>{r.perks[2]}</span>
                 </li>
               </ul>
             </div>
 
             <div className="relative z-10 mt-8 pt-5 border-t border-white/15 text-xs text-white/70">
-              Đã có tài khoản?{' '}
+              {r.haveAccount}{' '}
               <Link
                 href={`/login?redirect=${encodeURIComponent(redirectUrl)}`}
                 className="text-[#ffc709] font-bold hover:underline"
               >
-                Đăng nhập ngay
+                {r.loginNow}
               </Link>
             </div>
           </div>
@@ -143,13 +189,13 @@ function RegisterForm() {
           <div className="lg:col-span-8 p-7 sm:p-10">
             <div className="mb-6 space-y-1">
               <span className="text-xs font-bold uppercase tracking-wider text-[#ff8800]">
-                Đăng ký thành viên
+                {r.kicker}
               </span>
               <h1 className="text-2xl sm:text-3xl font-bold text-[#141419]">
-                Tạo tài khoản mới
+                {r.title}
               </h1>
               <p className="text-sm text-[#6a6a74]">
-                Điền thông tin cá nhân để bắt đầu thuê xe cùng MotoRental.
+                {r.desc}
               </p>
             </div>
 
@@ -166,17 +212,18 @@ function RegisterForm() {
             )}
 
             <form onSubmit={handleSubmit} className="space-y-4">
+              <fieldset disabled={otpSent} className="space-y-4 disabled:opacity-60">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-[#141419] mb-1.5">
-                    Họ và tên <span className="text-rose-500">*</span>
+                    {r.fullName} <span className="text-rose-500">*</span>
                   </label>
                   <input
                     type="text"
                     name="fullName"
                     value={formData.fullName}
                     onChange={handleChange}
-                    placeholder="Nhập họ và tên"
+                    placeholder={r.fullNamePlaceholder}
                     className={inputClass}
                     required
                   />
@@ -184,14 +231,14 @@ function RegisterForm() {
 
                 <div>
                   <label className="block text-xs font-bold text-[#141419] mb-1.5">
-                    Số điện thoại <span className="text-rose-500">*</span>
+                    {r.phone} <span className="text-rose-500">*</span>
                   </label>
                   <input
                     type="tel"
                     name="phone"
                     value={formData.phone}
                     onChange={handleChange}
-                    placeholder="VD: 0912 345 678"
+                    placeholder={r.phonePlaceholder}
                     className={inputClass}
                     required
                   />
@@ -201,14 +248,14 @@ function RegisterForm() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-[#141419] mb-1.5">
-                    Email <span className="text-rose-500">*</span>
+                    {r.email} <span className="text-rose-500">*</span>
                   </label>
                   <input
                     type="email"
                     name="email"
                     value={formData.email}
                     onChange={handleChange}
-                    placeholder="VD: email@domain.com"
+                    placeholder={r.emailPlaceholder}
                     className={inputClass}
                     required
                   />
@@ -216,14 +263,14 @@ function RegisterForm() {
 
                 <div>
                   <label className="block text-xs font-bold text-[#141419] mb-1.5">
-                    Số CCCD / Hộ chiếu
+                    {r.idNumber}
                   </label>
                   <input
                     type="text"
                     name="idNumber"
                     value={formData.idNumber}
                     onChange={handleChange}
-                    placeholder="Nhập số CCCD hoặc Hộ chiếu"
+                    placeholder={r.idNumberPlaceholder}
                     className={inputClass}
                   />
                 </div>
@@ -231,14 +278,14 @@ function RegisterForm() {
 
               <div>
                 <label className="block text-xs font-bold text-[#141419] mb-1.5">
-                  Nhập mật khẩu <span className="text-rose-500">*</span>
+                  {r.password} <span className="text-rose-500">*</span>
                 </label>
                 <input
                   type="password"
                   name="password"
                   value={formData.password}
                   onChange={handleChange}
-                  placeholder="Tối thiểu 6 ký tự"
+                  placeholder={r.passwordPlaceholder}
                   className={inputClass}
                   required
                 />
@@ -246,14 +293,14 @@ function RegisterForm() {
 
               <div>
                 <label className="block text-xs font-bold text-[#141419] mb-1.5">
-                  Nhập lại mật khẩu <span className="text-rose-500">*</span>
+                  {r.confirmPassword} <span className="text-rose-500">*</span>
                 </label>
                 <input
                   type="password"
                   name="confirmPassword"
                   value={formData.confirmPassword}
                   onChange={handleChange}
-                  placeholder="Nhập lại mật khẩu để xác nhận"
+                  placeholder={r.confirmPasswordPlaceholder}
                   className={inputClass}
                   required
                 />
@@ -261,17 +308,58 @@ function RegisterForm() {
 
               <div>
                 <label className="block text-xs font-bold text-[#141419] mb-1.5">
-                  Địa chỉ liên hệ
+                  {r.address}
                 </label>
                 <input
                   type="text"
                   name="address"
                   value={formData.address}
                   onChange={handleChange}
-                  placeholder="Nhập tỉnh/thành phố hoặc địa chỉ hiện tại"
+                  placeholder={r.addressPlaceholder}
                   className={inputClass}
                 />
               </div>
+              </fieldset>
+
+              {otpSent && (
+                <div className="p-4 rounded-xl bg-[#ffc709]/10 border border-[#ffc709]/40 space-y-3">
+                  <p className="text-xs text-[#141419]">{r.otpSentDesc(formData.email.trim())}</p>
+                  <label htmlFor="otpCode" className="block text-xs font-bold text-[#141419]">
+                    {r.otpLabel} <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    id="otpCode"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    value={otpCode}
+                    onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ''))}
+                    placeholder={r.otpPlaceholder}
+                    className={`${inputClass} tracking-[0.5em] font-bold text-center`}
+                    required
+                  />
+                  <div className="flex justify-between text-xs font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOtpSent(false);
+                        setOtpCode('');
+                      }}
+                      className="text-[#6a6a74] hover:underline"
+                    >
+                      {r.editInfo}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={sendOtp}
+                      disabled={cooldown > 0 || isSubmitting}
+                      className="text-[#ff8800] hover:underline disabled:text-[#6a6a74] disabled:no-underline"
+                    >
+                      {cooldown > 0 ? r.resendIn(cooldown) : r.resend}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <div className="pt-2">
                 <button
@@ -279,7 +367,11 @@ function RegisterForm() {
                   disabled={isSubmitting}
                   className="w-full py-3.5 bg-[#ffc709] hover:bg-[#f2ac00] text-[#141419] font-bold text-sm rounded-xl shadow-sm transition disabled:opacity-50 inline-flex items-center justify-center gap-2"
                 >
-                  <span>{isSubmitting ? 'Đang tạo tài khoản...' : 'Hoàn tất đăng ký'}</span>
+                  <span>
+                    {otpSent
+                      ? isSubmitting ? r.submitting : r.submit
+                      : isSubmitting ? r.sendingOtp : r.sendOtp}
+                  </span>
                   {!isSubmitting && <ArrowRight className="w-4 h-4" />}
                 </button>
               </div>
@@ -294,11 +386,12 @@ function RegisterForm() {
 }
 
 export default function RegisterPage() {
+  const { t } = useLanguage();
   return (
     <Suspense
       fallback={
         <div className="min-h-screen bg-[#fafafa] flex items-center justify-center text-[#6a6a74]">
-          Đang tải...
+          {t.public.register.loading}
         </div>
       }
     >
