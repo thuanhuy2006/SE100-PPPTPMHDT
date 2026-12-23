@@ -421,7 +421,6 @@ export interface CreateBookingDto {
   promotion_code?: string;
   rental_channel?: RentalChannel;
   immediate_checkout?: boolean;
-  buffer_days?: number;
   items: BookingItemDto[];
   note?: string;
 }

@@ -41,6 +41,11 @@ import {
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
+/**
+ * [BE1-14] Số ngày đệm giữa hai hợp đồng của cùng một xe. Database không có cột lưu
+ * số ngày đệm riêng cho từng đơn, nên mọi lần tính dùng chung giá trị này.
+ */
+const BUFFER_DAYS = 1;
 /** Giờ Việt Nam (Asia/Ho_Chi_Minh) là UTC+7, không có giờ mùa hè. */
 const VN_UTC_OFFSET_HOURS = 7;
 const STAFF_ROLES = ['ADMIN', 'MANAGER', 'STAFF'];
@@ -170,7 +175,7 @@ export class RentalAgreementsService {
             return_branch_id: ag.return_branch_id,
             expected_pickup_at: ag.expected_pickup_at,
             expected_return_at: ag.expected_return_at,
-            buffer_days: ag.buffer_days ?? 1,
+            buffer_days: BUFFER_DAYS,
           });
         }
       }
@@ -480,7 +485,7 @@ export class RentalAgreementsService {
     }
 
     const rentalDays = Math.max(1, Math.ceil((returnMs - pickupMs) / DAY_MS));
-    const bufferDays = dto.buffer_days ?? 1;
+    const bufferDays = BUFFER_DAYS;
     const client = this.supabaseService.getClient();
 
     // Group requested quantities by model_id
@@ -807,7 +812,7 @@ export class RentalAgreementsService {
     }
 
     const rentalDays = Math.max(1, Math.ceil((returnMs - pickupMs) / DAY_MS));
-    const bufferDays = agreement.buffer_days ?? 1;
+    const bufferDays = BUFFER_DAYS;
 
     const targetItems: { model_id: string; accessories?: any[] }[] =
       dto.items && dto.items.length > 0
@@ -1348,7 +1353,7 @@ export class RentalAgreementsService {
 
     // Check if extending causes an upcoming slot shortage at return_branch_id (Scenario 3 & 10 warning)
     let shortageWarning = false;
-    const bufferDays = agreement.buffer_days ?? 1;
+    const bufferDays = BUFFER_DAYS;
     const warningWindowEndIso = new Date(newReturnMs + (bufferDays + 2) * DAY_MS).toISOString();
 
     for (const item of items) {
