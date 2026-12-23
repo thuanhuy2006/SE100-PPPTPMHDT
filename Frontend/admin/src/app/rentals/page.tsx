@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import {
   FileText,
   Search,
@@ -37,6 +38,7 @@ import { fetchCustomers, verifyCustomerOriginal } from '@/services/customer.serv
 import { getLockedBranchId } from '@/services/api-client';
 import { fetchBranches } from '@/services/branch.service';
 import { AGREEMENT_STATUS_META, StatusBadge } from '@/lib/labels';
+import { AlertBanner } from '@/components/AlertBanner';
 import ConfirmModal from '@/components/ConfirmModal';
 import Modal from '@/components/Modal';
 import { useToast } from '@/components/ToastProvider';
@@ -60,10 +62,20 @@ const STATUS_TABS: { label: string; value?: AgreementStatus }[] = [
   { label: 'Đã hủy', value: 'CANCELLED' },
 ];
 
+// useSearchParams cần Suspense để Next.js build được trang tĩnh
 export default function RentalsAdminPage() {
+  return (
+    <Suspense fallback={null}>
+      <RentalsContent />
+    </Suspense>
+  );
+}
+
+function RentalsContent() {
   const toast = useToast();
   const [agreements, setAgreements] = useState<RentalAgreement[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<AgreementStatus | undefined>(undefined);
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -133,6 +145,7 @@ export default function RentalsAdminPage() {
   // [FE-ADMIN-02] Walk-in that: tra xe, xe vat ly, nhan ngay (100%) hoac coc 30%
   const [walkInReturnBranchId, setWalkInReturnBranchId] = useState('');
   const [walkInVehicles, setWalkInVehicles] = useState<Vehicle[]>([]);
+  const [walkInVehiclesFailed, setWalkInVehiclesFailed] = useState(false);
   const [walkInVehicleId, setWalkInVehicleId] = useState('');
   const [walkInImmediate, setWalkInImmediate] = useState(true);
   const [walkInPayMethod, setWalkInPayMethod] = useState<PaymentMethod>('CASH');
@@ -154,6 +167,19 @@ export default function RentalsAdminPage() {
     confirmLabel: string;
     onConfirm: () => Promise<void>;
   } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+
+  const runConfirmAction = async () => {
+    if (!confirmState) return;
+    setConfirmBusy(true);
+    try {
+      await confirmState.onConfirm();
+    } catch (err: any) {
+      toast.error(`Chưa thực hiện được: ${confirmState.confirmLabel}`, err.message);
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
 
   // [FE-ADMIN-08] Bien ban su co duoc lap tai trang Bien ban su co (API /incidents)
   const handleOpenIncidentModal = (ag: RentalAgreement) => {
@@ -191,20 +217,28 @@ export default function RentalsAdminPage() {
     });
   };
 
+  // Ô tìm kiếm trên thanh đầu trang chuyển đến /rentals?q=..., kể cả khi đang ở trang này
+  const urlQuery = useSearchParams().get('q');
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const q = new URLSearchParams(window.location.search).get('q');
-      if (q) setSearchQuery(q);
-    }
-  }, []);
+    if (!urlQuery) return;
+    setSearchQuery(urlQuery);
+    setActiveTab(undefined);
+  }, [urlQuery]);
 
   const handleOpenCreateModal = async () => {
     setCreateModalOpen(true);
-    const [cList, bList, mList] = await Promise.all([
-      fetchCustomers(),
-      fetchBranches(),
-      fetchVehicleModels(),
-    ]);
+    let cList: Customer[], bList: Branch[], mList: VehicleModel[];
+    try {
+      [cList, bList, mList] = await Promise.all([
+        fetchCustomers(),
+        fetchBranches(),
+        fetchVehicleModels(),
+      ]);
+    } catch (err: any) {
+      setCreateModalOpen(false);
+      toast.error('Không mở được form tạo đơn', err.message);
+      return;
+    }
     const eligibleCusts = (cList || []).filter((c) => !c.is_restricted);
     const activeModels = (mList || []).filter((m) => m.status === 'ACTIVE');
     setCustomers(eligibleCusts);
@@ -227,11 +261,13 @@ export default function RentalsAdminPage() {
     fetchVehicles({ status: 'AVAILABLE', branchId: walkInBranchId, modelId: walkInModelId })
       .then((list) => {
         if (cancelled) return;
+        setWalkInVehiclesFailed(false);
         setWalkInVehicles(list || []);
         setWalkInVehicleId(list?.[0]?.vehicle_id || '');
       })
       .catch(() => {
         if (!cancelled) {
+          setWalkInVehiclesFailed(true);
           setWalkInVehicles([]);
           setWalkInVehicleId('');
         }
@@ -356,8 +392,9 @@ export default function RentalsAdminPage() {
     try {
       const data = await fetchRentalAgreements(activeTab ? { status: activeTab } : undefined);
       setAgreements(data || []);
+      setLoadError(null);
     } catch (err: any) {
-      console.warn('Lỗi tải danh sách hợp đồng:', err.message);
+      setLoadError(err.message || 'Lỗi không xác định');
     } finally {
       setLoading(false);
     }
@@ -554,7 +591,11 @@ export default function RentalsAdminPage() {
           <input
             type="text"
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              // Bỏ ?q= cũ để tìm lại đúng từ khóa đó từ thanh đầu trang vẫn có tác dụng
+              if (urlQuery) window.history.replaceState(null, '', '/rentals');
+            }}
             placeholder="Tìm theo mã đơn, tên khách, SĐT..."
             className="w-full h-9 pl-9 pr-3 text-xs bg-canvas border border-hairline rounded-sm text-ink placeholder:text-subtle focus:border-info-border transition-colors"
           />
@@ -585,6 +626,26 @@ export default function RentalsAdminPage() {
                       <RefreshCw className="w-5 h-5 text-muted animate-spin" />
                       <span>Đang tải danh sách hợp đồng...</span>
                     </div>
+                  </td>
+                </tr>
+              ) : loadError ? (
+                <tr>
+                  <td colSpan={8} className="p-4">
+                    <AlertBanner
+                      variant="danger"
+                      title="Không tải được danh sách hợp đồng"
+                      action={
+                        <button
+                          type="button"
+                          onClick={loadAgreements}
+                          className="h-8 px-3 rounded-sm border border-danger-border bg-canvas text-danger text-xs font-medium"
+                        >
+                          Thử lại
+                        </button>
+                      }
+                    >
+                      {loadError}
+                    </AlertBanner>
                   </td>
                 </tr>
               ) : filteredAgreements.length === 0 ? (
@@ -1181,7 +1242,11 @@ export default function RentalsAdminPage() {
                   ))}
                 </select>
                 {walkInVehicles.length === 0 && (
-                  <p className="mt-1 text-[11px] text-warning">Chi nhánh hiện không còn xe sẵn sàng của dòng này.</p>
+                  <p className="mt-1 text-[11px] text-warning">
+                    {walkInVehiclesFailed
+                      ? 'Không tải được danh sách xe. Chọn lại dòng xe hoặc chi nhánh để thử lại.'
+                      : 'Chi nhánh hiện không còn xe sẵn sàng của dòng này.'}
+                  </p>
                 )}
               </div>
               <div className="grid grid-cols-2 gap-2">
@@ -1336,8 +1401,9 @@ export default function RentalsAdminPage() {
           title={confirmState.title}
           description={confirmState.description}
           confirmLabel={confirmState.confirmLabel}
+          loading={confirmBusy}
           onCancel={() => setConfirmState(null)}
-          onConfirm={confirmState.onConfirm}
+          onConfirm={runConfirmAction}
         />
       )}
     </div>
