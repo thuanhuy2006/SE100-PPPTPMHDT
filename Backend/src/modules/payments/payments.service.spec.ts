@@ -8,12 +8,12 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { PaymentsService } from './payments.service';
+import { PaymentsService, formatVnPayDateGmt7 } from './payments.service';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { RentalAgreementsService } from '../rental-agreements/rental-agreements.service';
 import { DebtsService } from '../debts/debts.service';
 
-describe('PaymentsService (Cash, Transfer & VNPAY Flow)', () => {
+describe('PaymentsService (Cash, Transfer & VNPAY Flow – BE2-13 & BE2-14)', () => {
   let service: PaymentsService;
   let mockSupabaseService: any;
   let mockRentalService: any;
@@ -22,8 +22,10 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow)', () => {
   let txnRow: any;
   let agreementRow: any;
   let debtRow: any;
+  let otherUnpaidDebts: any[];
   let insertedRows: any[];
   let updateCalls: any[];
+  let rpcCalls: any[];
   let pendingUpdateAffects: number;
 
   const signedCallback = (params: Record<string, string>, secret = 'TEST_SECRET') => {
@@ -39,6 +41,7 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow)', () => {
     txnRow = {
       transaction_id: 'txn-123',
       agreement_id: 'agr-1',
+      branch_id: 'b-1',
       transaction_type: 'DEPOSIT',
       payment_method: 'VNPAY',
       amount: 150000,
@@ -48,13 +51,17 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow)', () => {
       agreement_id: 'agr-1',
       customer_id: 'c-1',
       pickup_branch_id: 'b-1',
+      return_branch_id: 'b-1',
       status: 'PENDING_DEPOSIT',
       deposit_amount: 150000,
       remaining_amount: 350000,
+      booking_expires_at: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
     };
-    debtRow = { debt_id: 'debt-1', customer_id: 'c-1', amount: 200000, status: 'UNPAID' };
+    debtRow = { debt_id: 'debt-1', customer_id: 'c-1', amount: 500000, status: 'UNPAID' };
+    otherUnpaidDebts = [];
     insertedRows = [];
     updateCalls = [];
+    rpcCalls = [];
     pendingUpdateAffects = 1;
 
     const rowFor = (table: string) =>
@@ -62,6 +69,24 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow)', () => {
 
     mockSupabaseService = {
       getClient: jest.fn().mockReturnValue({
+        rpc: jest.fn().mockImplementation((fn: string, args: any) => {
+          rpcCalls.push({ fn, ops: args.p_ops });
+          if (pendingUpdateAffects === 0) {
+            return Promise.resolve({
+              data: null,
+              error: { code: 'P0001', message: 'WRITE_PLAN_GUARD: matched 0 row(s)' },
+            });
+          }
+          const results = args.p_ops.map((op: any) => {
+            if (op.op === 'insert') {
+              insertedRows.push({ table: op.table, ...op.values });
+              return { transaction_id: 'txn-123', ...op.values };
+            }
+            updateCalls.push({ table: op.table, payload: op.values, match: op.match });
+            return { rows: 1 };
+          });
+          return Promise.resolve({ data: results, error: null });
+        }),
         from: jest.fn().mockImplementation((table: string) => ({
           insert: jest.fn().mockImplementation((insertData: any) => {
             insertedRows.push({ table, ...insertData });
@@ -70,8 +95,7 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow)', () => {
                 single: jest.fn().mockResolvedValue({
                   data: {
                     transaction_id: 'txn-123',
-                    status: insertData.status || 'SUCCESS',
-                    amount: insertData.amount || 300000,
+                    ...insertData,
                   },
                   error: null,
                 }),
@@ -96,10 +120,22 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow)', () => {
             };
             return chain;
           }),
-          select: jest.fn().mockReturnValue({
-            eq: jest.fn().mockReturnValue({
-              single: jest.fn().mockImplementation(() => Promise.resolve({ data: rowFor(table), error: null })),
-            }),
+          select: jest.fn().mockImplementation(() => {
+            const chain: any = {
+              eq: jest.fn().mockImplementation(() => chain),
+              single: jest.fn().mockImplementation(() => {
+                const row = rowFor(table);
+                return Promise.resolve(
+                  row ? { data: row, error: null } : { data: null, error: { message: 'not found' } },
+                );
+              }),
+              then: (resolve: any, reject: any) =>
+                Promise.resolve({
+                  data: table === 'receivable_debts' ? otherUnpaidDebts : [],
+                  error: null,
+                }).then(resolve, reject),
+            };
+            return chain;
           }),
         })),
       }),
@@ -139,18 +175,108 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow)', () => {
     service = module.get<PaymentsService>(PaymentsService);
   });
 
-  describe('createPayment & Callback', () => {
-    it('Phải tạo giao dịch tiền mặt trực tiếp thành công (status = SUCCESS)', async () => {
+  describe('BE2-14: Direct Cash & Bank Transfer Atomic Write & Amount Validation', () => {
+    it('Tạo giao dịch tiền mặt cọc đúng số tiền -> ghi hợp đồng + giao dịch trong MỘT applyWritePlan', async () => {
       const res = await service.createPayment({
         agreement_id: 'agr-1',
-        amount: 300000,
+        amount: 150000,
         payment_method: 'CASH',
         transaction_type: 'DEPOSIT',
       });
 
       expect(res.status).toBe('SUCCESS');
-      expect(res.amount).toBe(300000);
+      expect(res.amount).toBe(150000);
       expect(res.paymentUrl).toBeUndefined();
+      expect(rpcCalls).toHaveLength(1);
+      expect(rpcCalls[0].fn).toBe('fn_apply_write_plan');
+      expect(rpcCalls[0].ops).toEqual([
+        expect.objectContaining({
+          op: 'update',
+          table: 'rental_agreements',
+          match: { agreement_id: 'agr-1', status: 'PENDING_DEPOSIT' },
+          min_rows: 1,
+          values: expect.objectContaining({ status: 'CONFIRMED', payment_status: 'DEPOSITED' }),
+        }),
+        expect.objectContaining({
+          op: 'insert',
+          table: 'payment_transactions',
+          values: expect.objectContaining({ status: 'SUCCESS', amount: 150000 }),
+        }),
+      ]);
+    });
+
+    it('[BE2-14] Trả 1.000 đ cho công nợ 500.000 đ bị từ chối (400), không ghi giao dịch và không thành PAID', async () => {
+      await expect(
+        service.createPayment({
+          debt_id: 'debt-1',
+          amount: 1000,
+          payment_method: 'CASH',
+          transaction_type: 'DEBT_PAYMENT',
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(rpcCalls).toHaveLength(0);
+      expect(insertedRows).toHaveLength(0);
+    });
+
+    it('[BE2-14] Trả đúng 500.000 đ cho công nợ -> gạch nợ PAID, ghi giao dịch & mở khóa khách trong MỘT transaction', async () => {
+      const res = await service.createPayment({
+        debt_id: 'debt-1',
+        amount: 500000,
+        payment_method: 'BANK_TRANSFER',
+        transaction_type: 'DEBT_PAYMENT',
+      });
+
+      expect(res.status).toBe('SUCCESS');
+      expect(rpcCalls).toHaveLength(1);
+      expect(rpcCalls[0].ops).toEqual([
+        expect.objectContaining({
+          op: 'update',
+          table: 'receivable_debts',
+          match: { debt_id: 'debt-1', status: 'UNPAID' },
+          min_rows: 1,
+          values: expect.objectContaining({ status: 'PAID' }),
+        }),
+        expect.objectContaining({
+          op: 'insert',
+          table: 'payment_transactions',
+          values: expect.objectContaining({
+            debt_id: 'debt-1',
+            transaction_type: 'DEBT_PAYMENT',
+            amount: 500000,
+            status: 'SUCCESS',
+          }),
+        }),
+        expect.objectContaining({
+          op: 'update',
+          table: 'customers',
+          match: { customer_id: 'c-1' },
+          values: expect.objectContaining({ is_restricted: false }),
+        }),
+      ]);
+    });
+
+    it('[BE2-14] Nộp cọc tiền mặt sai số tiền hoặc cho đơn đã hủy -> 400 và không tạo giao dịch thừa', async () => {
+      await expect(
+        service.createPayment({
+          agreement_id: 'agr-1',
+          amount: 50000,
+          payment_method: 'CASH',
+          transaction_type: 'DEPOSIT',
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      agreementRow.status = 'CANCELLED';
+      await expect(
+        service.createPayment({
+          agreement_id: 'agr-1',
+          amount: 150000,
+          payment_method: 'CASH',
+          transaction_type: 'DEPOSIT',
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(rpcCalls).toHaveLength(0);
     });
 
     it('Phải chặn CUSTOMER tự tạo thanh toán CASH/BANK_TRANSFER (ForbiddenException)', async () => {
@@ -158,7 +284,7 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow)', () => {
         service.createPayment(
           {
             agreement_id: 'agr-1',
-            amount: 300000,
+            amount: 150000,
             payment_method: 'CASH',
             transaction_type: 'DEPOSIT',
           },
@@ -167,46 +293,194 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow)', () => {
       ).rejects.toThrow('Chỉ nhân viên trạm hoặc quản trị viên');
     });
 
-    it('Phải sinh URL thanh toán VNPAY khi chọn phương thức VNPAY (status = PENDING)', async () => {
-      const res = await service.createPayment({
-        agreement_id: 'agr-1',
-        amount: 150000,
-        payment_method: 'VNPAY',
-        transaction_type: 'DEPOSIT',
-      });
+    it('Nhân viên chi nhánh khác không được ghi nhận tiền mặt cho hợp đồng', async () => {
+      await expect(
+        service.createPayment(
+          { agreement_id: 'agr-1', amount: 150000, payment_method: 'CASH', transaction_type: 'DEPOSIT' },
+          { role: 'STAFF', branch_id: 'b-9' },
+        ),
+      ).rejects.toThrow(ForbiddenException);
+      expect(insertedRows).toHaveLength(0);
+    });
+
+    it('Tiền mặt do nhân viên ghi nhận luôn mang chi nhánh của nhân viên', async () => {
+      await service.createPayment(
+        { agreement_id: 'agr-1', amount: 150000, payment_method: 'CASH', transaction_type: 'DEPOSIT' },
+        { role: 'STAFF', branch_id: 'b-1' },
+      );
+      expect(insertedRows[0]).toMatchObject({ table: 'payment_transactions', branch_id: 'b-1' });
+
+      await expect(
+        service.createPayment(
+          {
+            agreement_id: 'agr-1',
+            branch_id: 'b-2',
+            amount: 150000,
+            payment_method: 'CASH',
+            transaction_type: 'DEPOSIT',
+          },
+          { role: 'STAFF', branch_id: 'b-1' },
+        ),
+      ).rejects.toThrow(ForbiddenException);
+    });
+  });
+
+  describe('BE2-13: VNPAY URL (GMT+7, vnp_ExpireDate, Real IP), IPN & Late Payment Refund', () => {
+    it('[BE2-13] formatVnPayDateGmt7 quy đổi chuẩn múi giờ GMT+7 bất kể timezone máy chủ', () => {
+      // 2026-12-23 17:30:05 UTC == 2026-12-24 00:30:05 GMT+7
+      expect(formatVnPayDateGmt7(new Date('2026-12-23T17:30:05Z'))).toBe('20261224003005');
+    });
+
+    it('[BE2-13] Sinh URL VNPAY có đủ vnp_CreateDate (GMT+7), vnp_ExpireDate theo hạn giữ chỗ và IP thật của khách', async () => {
+      const expireIso = new Date(Date.now() + 12 * 60 * 1000).toISOString();
+      agreementRow.booking_expires_at = expireIso;
+
+      const res = await service.createPayment(
+        {
+          agreement_id: 'agr-1',
+          amount: 150000,
+          payment_method: 'VNPAY',
+          transaction_type: 'DEPOSIT',
+        },
+        { role: 'CUSTOMER', profile: { id: 'c-1' } },
+        '203.113.152.10',
+      );
 
       expect(res.status).toBe('PENDING');
-      expect(res.paymentUrl).toBeDefined();
       expect(res.paymentUrl).toContain('vnpayment.vn');
-      expect(res.paymentUrl).toContain('vnp_Amount=15000000'); // Nhân 100 theo chuẩn VNPAY
+      expect(res.paymentUrl).toContain('vnp_Amount=15000000');
+      expect(res.paymentUrl).toContain('vnp_IpAddr=203.113.152.10');
+      expect(res.paymentUrl).toContain(`vnp_ExpireDate=${formatVnPayDateGmt7(new Date(expireIso))}`);
+      expect(insertedRows[0].expires_at).toBe(expireIso);
+    });
+
+    it('[BE2-13] Không cho khởi tạo VNPAY cọc nếu hợp đồng đã quá hạn booking_expires_at', async () => {
+      agreementRow.booking_expires_at = new Date(Date.now() - 60 * 1000).toISOString();
+
+      await expect(
+        service.createPayment(
+          { agreement_id: 'agr-1', amount: 150000, payment_method: 'VNPAY', transaction_type: 'DEPOSIT' },
+          { role: 'CUSTOMER', profile: { id: 'c-1' } },
+        ),
+      ).rejects.toThrow(BadRequestException);
+      expect(insertedRows).toHaveLength(0);
+    });
+
+    it('[BE2-13] GET /payments/vnpay-ipn trả đúng mã chuẩn VNPAY (00, 01, 02, 04, 97)', async () => {
+      // 97: Sai chữ ký
+      expect(
+        await service.handleVnPayIpn({
+          vnp_Amount: '15000000',
+          vnp_ResponseCode: '00',
+          vnp_TxnRef: 'txn-123',
+          vnp_SecureHash: 'bad-hash',
+        }),
+      ).toEqual({ RspCode: '97', Message: 'Invalid Checksum' });
+
+      // 01: Không tìm thấy đơn
+      const savedTxn = txnRow;
+      txnRow = null;
+      expect(
+        await service.handleVnPayIpn(
+          signedCallback({ vnp_Amount: '15000000', vnp_ResponseCode: '00', vnp_TxnRef: 'missing' }),
+        ),
+      ).toEqual({ RspCode: '01', Message: 'Order not found' });
+      txnRow = savedTxn;
+
+      // 04: Sai số tiền
+      expect(
+        await service.handleVnPayIpn(
+          signedCallback({ vnp_Amount: '99900', vnp_ResponseCode: '00', vnp_TxnRef: 'txn-123' }),
+        ),
+      ).toEqual({ RspCode: '04', Message: 'Invalid amount' });
+
+      // 00: Hợp lệ -> xác nhận đơn & giao dịch trong một applyWritePlan
+      rpcCalls = [];
+      expect(
+        await service.handleVnPayIpn(
+          signedCallback({
+            vnp_Amount: '15000000',
+            vnp_ResponseCode: '00',
+            vnp_TransactionStatus: '00',
+            vnp_TransactionNo: 'VNP-999',
+            vnp_TxnRef: 'txn-123',
+          }),
+        ),
+      ).toEqual({ RspCode: '00', Message: 'Confirm Success' });
+      expect(rpcCalls).toHaveLength(1);
+
+      // 02: Gọi lại IPN lần 2 (đã SUCCESS) -> không ghi tiền lần 2
+      txnRow.status = 'SUCCESS';
+      expect(
+        await service.handleVnPayIpn(
+          signedCallback({ vnp_Amount: '15000000', vnp_ResponseCode: '00', vnp_TxnRef: 'txn-123' }),
+        ),
+      ).toEqual({ RspCode: '02', Message: 'Order already confirmed' });
+      expect(rpcCalls).toHaveLength(1);
+    });
+
+    it('[BE2-13 #4] Tiền VNPAY đến khi đơn đã CANCELLED: vẫn ghi nhận đã thu (SUCCESS), tạo khoản REFUND PENDING cần hoàn và KHÔNG làm sống lại đơn', async () => {
+      agreementRow.status = 'CANCELLED';
+
+      const callbackRes = await service.handleVnPayCallback(
+        signedCallback({
+          vnp_Amount: '15000000',
+          vnp_ResponseCode: '00',
+          vnp_TransactionNo: 'VNP-LATE-01',
+          vnp_TxnRef: 'txn-123',
+        }),
+      );
+
+      expect(callbackRes.success).toBe(true);
+      expect(callbackRes.refund_required).toBe(true);
+      expect(callbackRes.message).toContain('hoàn tiền');
+
+      expect(rpcCalls).toHaveLength(1);
+      const ops = rpcCalls[0].ops;
+      // Không được update rental_agreements sang CONFIRMED
+      expect(ops.some((o: any) => o.table === 'rental_agreements')).toBe(false);
+      // Giao dịch gốc ghi nhận SUCCESS đã thu tiền
+      expect(ops[0]).toMatchObject({
+        op: 'update',
+        table: 'payment_transactions',
+        match: { transaction_id: 'txn-123', status: 'PENDING' },
+        values: expect.objectContaining({ status: 'SUCCESS', provider_transaction_id: 'VNP-LATE-01' }),
+      });
+      // Tạo bản ghi REFUND PENDING để nhân viên hoàn tiền tay
+      expect(ops[1]).toMatchObject({
+        op: 'insert',
+        table: 'payment_transactions',
+        values: expect.objectContaining({
+          agreement_id: 'agr-1',
+          transaction_type: 'REFUND',
+          payment_method: 'BANK_TRANSFER',
+          amount: 150000,
+          status: 'PENDING',
+          related_transaction_id: 'txn-123',
+        }),
+      });
     });
 
     it('Phải xử lý callback VNPAY thành công khi responseCode = 00', async () => {
-      const params: Record<string, string> = {
-        vnp_Amount: '15000000',
-        vnp_ResponseCode: '00',
-        vnp_TxnRef: 'txn-123',
-      };
-      const signData = `vnp_Amount=15000000&vnp_ResponseCode=00&vnp_TxnRef=txn-123`;
-      const hash = crypto.createHmac('sha512', 'TEST_SECRET').update(Buffer.from(signData, 'utf-8')).digest('hex');
-      params.vnp_SecureHash = hash;
-
-      const callback = await service.handleVnPayCallback(params as any);
+      const callback = await service.handleVnPayCallback(
+        signedCallback({
+          vnp_Amount: '15000000',
+          vnp_ResponseCode: '00',
+          vnp_TxnRef: 'txn-123',
+        }),
+      );
 
       expect(callback.success).toBe(true);
       expect(callback.message).toContain('thành công');
     });
 
     it('Phải xử lý callback VNPAY thất bại khi responseCode != 00', async () => {
-      const params: Record<string, string> = {
-        vnp_ResponseCode: '24', // Khách hủy giao dịch
-        vnp_TxnRef: 'txn-123',
-      };
-      const signData = `vnp_ResponseCode=24&vnp_TxnRef=txn-123`;
-      const hash = crypto.createHmac('sha512', 'TEST_SECRET').update(Buffer.from(signData, 'utf-8')).digest('hex');
-      params.vnp_SecureHash = hash;
-
-      const callback = await service.handleVnPayCallback(params as any);
+      const callback = await service.handleVnPayCallback(
+        signedCallback({
+          vnp_ResponseCode: '24',
+          vnp_TxnRef: 'txn-123',
+        }),
+      );
 
       expect(callback.success).toBe(false);
       expect(callback.message).toContain('thất bại');
@@ -229,8 +503,7 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow)', () => {
         signedCallback({ vnp_Amount: '15000000', vnp_ResponseCode: '00', vnp_TxnRef: 'txn-123' }),
       );
       expect(res.message).toContain('already processed');
-      expect(mockRentalService.confirmRentalPayment).not.toHaveBeenCalled();
-      expect(updateCalls).toHaveLength(0);
+      expect(rpcCalls).toHaveLength(0);
     });
 
     it('Hai callback song song: chỉ bản cập nhật được PENDING -> SUCCESS mới cộng tiền', async () => {
@@ -248,7 +521,7 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow)', () => {
         signedCallback({ vnp_Amount: '100000', vnp_ResponseCode: '00', vnp_TxnRef: 'txn-123' }),
       );
       expect(res.success).toBe(false);
-      expect(mockRentalService.confirmDeposit).not.toHaveBeenCalled();
+      expect(rpcCalls).toHaveLength(0);
       expect(updateCalls[0].payload.status).toBe('FAILED');
     });
 
@@ -285,7 +558,7 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow)', () => {
         { debt_id: 'debt-1', amount: 1000, payment_method: 'VNPAY', transaction_type: 'DEBT_PAYMENT' },
         { role: 'CUSTOMER', profile: { id: 'c-1' } },
       );
-      expect(insertedRows[0].amount).toBe(200000);
+      expect(insertedRows[0].amount).toBe(500000);
     });
 
     it('Thanh toán tiền thuê vượt số còn lại bị từ chối', async () => {
@@ -295,37 +568,6 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow)', () => {
           { role: 'CUSTOMER', profile: { id: 'c-1' } },
         ),
       ).rejects.toThrow(BadRequestException);
-    });
-
-    it('Nhân viên chi nhánh khác không được ghi nhận tiền mặt cho hợp đồng', async () => {
-      await expect(
-        service.createPayment(
-          { agreement_id: 'agr-1', amount: 150000, payment_method: 'CASH', transaction_type: 'DEPOSIT' },
-          { role: 'STAFF', branch_id: 'b-9' },
-        ),
-      ).rejects.toThrow(ForbiddenException);
-      expect(insertedRows).toHaveLength(0);
-    });
-
-    it('Tiền mặt do nhân viên ghi nhận luôn mang chi nhánh của nhân viên', async () => {
-      await service.createPayment(
-        { agreement_id: 'agr-1', amount: 150000, payment_method: 'CASH', transaction_type: 'DEPOSIT' },
-        { role: 'STAFF', branch_id: 'b-1' },
-      );
-      expect(insertedRows[0]).toMatchObject({ table: 'payment_transactions', branch_id: 'b-1' });
-
-      await expect(
-        service.createPayment(
-          {
-            agreement_id: 'agr-1',
-            branch_id: 'b-2',
-            amount: 150000,
-            payment_method: 'CASH',
-            transaction_type: 'DEPOSIT',
-          },
-          { role: 'STAFF', branch_id: 'b-1' },
-        ),
-      ).rejects.toThrow(ForbiddenException);
     });
 
     it('CUSTOMER không được tự tạo giao dịch REFUND', async () => {

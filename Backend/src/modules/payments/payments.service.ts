@@ -1,10 +1,10 @@
 import {
   Injectable,
+  Logger,
   NotFoundException,
   BadRequestException,
   ForbiddenException,
   ConflictException,
-  NotImplementedException,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -13,7 +13,7 @@ import { SupabaseService } from '../../core/supabase/supabase.service';
 import { CreatePaymentDto } from './dto/create-payment.dto';
 import { VnPayCallbackDto } from './dto/vnpay-callback.dto';
 import { QueryPaymentDto } from './dto/query-payment.dto';
-import { PaymentTransaction } from '@shared/types';
+import { PaymentTransaction, VnPayCallbackResult, VnPayIpnResponse } from '@shared/types';
 import { RentalAgreementsService } from '../rental-agreements/rental-agreements.service';
 import { DebtsService } from '../debts/debts.service';
 import {
@@ -21,6 +21,47 @@ import {
   getRestrictedBranchId,
   resolveScopedBranchId,
 } from '../../core/auth/branch-scope.helper';
+import { applyWritePlan, WritePlanOp } from '../../core/supabase/write-plan';
+
+const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
+const DEFAULT_VNPAY_EXPIRE_MINUTES = 15;
+
+export function formatVnPayDateGmt7(date: Date): string {
+  const vn = new Date(date.getTime() + VN_OFFSET_MS);
+  const pad = (n: number) => n.toString().padStart(2, '0');
+  return (
+    `${vn.getUTCFullYear()}${pad(vn.getUTCMonth() + 1)}${pad(vn.getUTCDate())}` +
+    `${pad(vn.getUTCHours())}${pad(vn.getUTCMinutes())}${pad(vn.getUTCSeconds())}`
+  );
+}
+
+function normalizeClientIp(ip?: string): string {
+  if (!ip) return '127.0.0.1';
+  const cleaned = ip.split(',')[0].trim().replace(/^::ffff:/, '');
+  if (!cleaned || cleaned === '::1') return '127.0.0.1';
+  return cleaned;
+}
+
+type VnPayOutcomeCode =
+  | 'CONFIG_MISSING'
+  | 'MISSING_HASH'
+  | 'INVALID_SIGNATURE'
+  | 'MISSING_TXN_REF'
+  | 'ORDER_NOT_FOUND'
+  | 'INVALID_METHOD'
+  | 'ALREADY_PROCESSED'
+  | 'INVALID_AMOUNT'
+  | 'GATEWAY_FAILED'
+  | 'CONFIRMED_SUCCESS'
+  | 'CONFIRMED_LATE_REFUND_REQUIRED'
+  | 'INTERNAL_ERROR';
+
+interface VnPaySettlementOutcome {
+  code: VnPayOutcomeCode;
+  transactionStatus?: string;
+  responseCode?: string;
+  detail?: string;
+}
 
 /**
  * ============================================================================
@@ -32,6 +73,8 @@ import {
  */
 @Injectable()
 export class PaymentsService {
+  private readonly logger = new Logger(PaymentsService.name);
+
   constructor(
     private supabaseService: SupabaseService,
     private rentalAgreementsService: RentalAgreementsService,
@@ -45,11 +88,13 @@ export class PaymentsService {
    *
    * Objective:
    * Record payment attempt for Deposit, Rental Payment, Surcharge, or Debt.
-   * If VNPAY is selected, generate checkout URL. If CASH/TRANSFER, record direct success.
+   * If VNPAY is selected, generate checkout URL (GMT+7 + vnp_ExpireDate + real IP).
+   * If CASH/TRANSFER, validate status & amount first, then commit transaction + agreement/debt
+   * atomically in a single applyWritePlan (BE2-14).
    *
    * Input: `dto: CreatePaymentDto`
    */
-  async createPayment(dto: CreatePaymentDto, callerUser?: any): Promise<any> {
+  async createPayment(dto: CreatePaymentDto, callerUser?: any, clientIp?: string): Promise<any> {
     const staffRoles = ['ADMIN', 'MANAGER', 'STAFF'];
 
     if (dto.payment_method === 'CASH' || dto.payment_method === 'BANK_TRANSFER') {
@@ -60,70 +105,23 @@ export class PaymentsService {
       }
 
       // Nhân viên / quản lý chỉ ghi nhận tiền mặt cho hợp đồng thuộc chi nhánh mình, và giao dịch luôn ghi đúng chi nhánh của họ
-      dto = { ...dto, branch_id: await this.resolveDirectPaymentBranch(dto, callerUser) };
+      const resolvedBranchId = await this.resolveDirectPaymentBranch(dto, callerUser);
+      const effectiveDto = { ...dto, branch_id: resolvedBranchId ?? undefined };
 
-      // 1. Insert direct successful payment transaction
-      const { data: transaction, error } = await this.supabaseService
-        .getClient()
-        .from('payment_transactions')
-        .insert({
-          agreement_id: dto.agreement_id || null,
-          debt_id: dto.debt_id || null,
-          branch_id: dto.branch_id || null,
-          transaction_type: dto.transaction_type,
-          payment_method: dto.payment_method,
-          amount: dto.amount,
-          status: 'SUCCESS',
-          provider_transaction_id: dto.provider_transaction_id || null,
-        })
-        .select()
-        .single();
-
-      if (error) {
-        throw new BadRequestException(`Không thể ghi nhận giao dịch: ${error.message}`);
-      }
-
-      // 2. Cascade state updates according to transaction type
-      if (dto.transaction_type === 'DEPOSIT' && dto.agreement_id) {
-        try {
-          await this.rentalAgreementsService.confirmDeposit(dto.agreement_id, transaction.transaction_id);
-        } catch (err: any) {
-          if (err instanceof NotImplementedException) {
-            await this.fallbackConfirmDeposit(dto.agreement_id);
-          } else {
-            throw err;
-          }
-        }
-      } else if (dto.transaction_type === 'RENTAL_PAYMENT' && dto.agreement_id) {
-        try {
-          await this.rentalAgreementsService.confirmRentalPayment(
-            dto.agreement_id,
-            dto.amount,
-            transaction.transaction_id,
-          );
-        } catch (err: any) {
-          if (err instanceof NotImplementedException) {
-            await this.fallbackConfirmRentalPayment(dto.agreement_id, dto.amount);
-          } else {
-            throw err;
-          }
-        }
-      } else if (dto.transaction_type === 'DEBT_PAYMENT' && dto.debt_id) {
-        await this.debtsService.update(dto.debt_id, { status: 'PAID' });
-      }
-
-      return transaction;
+      return this.processDirectPaymentAtomically(effectiveDto);
     }
 
     if (dto.payment_method === 'VNPAY') {
       // Kiểm tra cấu hình VNPAY trước khi ghi giao dịch
       this.getVnPayConfig();
 
-      // Số tiền & chi nhánh do server quyết định theo hợp đồng / công nợ, không tin số client gửi lên
+      // Số tiền, chi nhánh & hạn giữ chỗ do server quyết định theo hợp đồng / công nợ
       const resolved = await this.resolveOnlinePayment(dto, callerUser);
+      const now = new Date();
+      const expireAt = resolved.expiresAt ?? new Date(now.getTime() + DEFAULT_VNPAY_EXPIRE_MINUTES * 60 * 1000);
       dto = { ...dto, amount: resolved.amount, branch_id: resolved.branch_id ?? dto.branch_id };
 
-      // 1. Insert pending transaction
+      // 1. Insert pending transaction kèm hạn link VNPAY (expires_at)
       const { data: transaction, error } = await this.supabaseService
         .getClient()
         .from('payment_transactions')
@@ -135,6 +133,7 @@ export class PaymentsService {
           payment_method: 'VNPAY',
           amount: dto.amount,
           status: 'PENDING',
+          expires_at: expireAt.toISOString(),
         })
         .select()
         .single();
@@ -143,9 +142,13 @@ export class PaymentsService {
         throw new BadRequestException(`Không thể khởi tạo thanh toán VNPAY: ${error.message}`);
       }
 
-      // 2. Generate secure payment URL
+      // 2. Generate secure payment URL (GMT+7 create/expire date + client IP)
       const orderInfo = `Payment_${dto.transaction_type}_${transaction.transaction_id.slice(0, 8)}`;
-      const paymentUrl = await this.generateVnPayUrl(transaction.transaction_id, dto.amount, orderInfo);
+      const paymentUrl = await this.generateVnPayUrl(transaction.transaction_id, dto.amount, orderInfo, {
+        ipAddr: clientIp,
+        expireAt,
+        now,
+      });
 
       return {
         ...transaction,
@@ -154,6 +157,235 @@ export class PaymentsService {
     }
 
     throw new BadRequestException(`Phương thức thanh toán không được hỗ trợ: ${dto.payment_method}`);
+  }
+
+  /**
+   * [BE2-14] Xác thực trạng thái & số tiền trước, sau đó ghi giao dịch thanh toán trực tiếp
+   * (CASH / BANK_TRANSFER) cùng cập nhật hợp đồng / công nợ trong MỘT applyWritePlan nguyên tử.
+   */
+  private async processDirectPaymentAtomically(dto: CreatePaymentDto): Promise<PaymentTransaction> {
+    const client = this.supabaseService.getClient();
+    const nowIso = new Date().toISOString();
+    const paidAmount = Math.round(Number(dto.amount) || 0);
+    if (paidAmount <= 0) {
+      throw new BadRequestException('Số tiền thanh toán phải lớn hơn 0');
+    }
+
+    const txInsertOp: WritePlanOp = {
+      op: 'insert',
+      table: 'payment_transactions',
+      values: {
+        agreement_id: dto.agreement_id || null,
+        debt_id: dto.debt_id || null,
+        branch_id: dto.branch_id || null,
+        transaction_type: dto.transaction_type,
+        payment_method: dto.payment_method,
+        amount: paidAmount,
+        status: 'SUCCESS',
+        provider_transaction_id: dto.provider_transaction_id || null,
+      },
+    };
+
+    const ops: WritePlanOp[] = [];
+    let txResultIndex = 0;
+
+    if (dto.transaction_type === 'DEPOSIT') {
+      if (!dto.agreement_id) {
+        throw new BadRequestException('Thiếu agreement_id cho thanh toán tiền cọc');
+      }
+      const { data: agreement, error } = await client
+        .from('rental_agreements')
+        .select('agreement_id, status, deposit_amount, remaining_amount, pickup_branch_id, promotion_id')
+        .eq('agreement_id', dto.agreement_id)
+        .single();
+
+      if (error || !agreement) {
+        throw new NotFoundException(`Không tìm thấy hợp đồng '${dto.agreement_id}'`);
+      }
+      if (agreement.status !== 'PENDING_DEPOSIT') {
+        throw new BadRequestException(
+          `Hợp đồng đang ở trạng thái '${agreement.status}', không thể xác nhận đặt cọc`,
+        );
+      }
+
+      const expectedDeposit = Math.round(Number(agreement.deposit_amount) || 0);
+      if (expectedDeposit <= 0 || paidAmount !== expectedDeposit) {
+        throw new BadRequestException(
+          `Số tiền cọc thanh toán (${paidAmount} đ) phải khớp chính xác tiền cọc hợp đồng (${expectedDeposit} đ)`,
+        );
+      }
+
+      ops.push({
+        op: 'update',
+        table: 'rental_agreements',
+        label: 'confirm deposit on direct payment',
+        match: { agreement_id: dto.agreement_id, status: 'PENDING_DEPOSIT' },
+        min_rows: 1,
+        values: {
+          status: 'CONFIRMED',
+          payment_status: 'DEPOSITED',
+          booking_expires_at: null,
+          updated_at: nowIso,
+        },
+      });
+      txResultIndex = ops.length;
+      ops.push(txInsertOp);
+    } else if (dto.transaction_type === 'RENTAL_PAYMENT') {
+      if (!dto.agreement_id) {
+        throw new BadRequestException('Thiếu agreement_id cho thanh toán tiền thuê');
+      }
+      const { data: agreement, error } = await client
+        .from('rental_agreements')
+        .select('agreement_id, status, remaining_amount, pickup_branch_id')
+        .eq('agreement_id', dto.agreement_id)
+        .single();
+
+      if (error || !agreement) {
+        throw new NotFoundException(`Không tìm thấy hợp đồng '${dto.agreement_id}'`);
+      }
+      if (agreement.status === 'CANCELLED') {
+        throw new BadRequestException('Không thể thu tiền thuê cho hợp đồng đã hủy');
+      }
+
+      const remaining = Math.round(Number(agreement.remaining_amount) || 0);
+      if (remaining <= 0) {
+        throw new BadRequestException('Hợp đồng đã thanh toán đủ');
+      }
+      if (paidAmount > remaining) {
+        throw new BadRequestException(
+          `Số tiền thanh toán (${paidAmount} đ) vượt quá số còn lại của hợp đồng (${remaining} đ)`,
+        );
+      }
+
+      const newRemaining = Math.max(0, remaining - paidAmount);
+      const paymentStatus = newRemaining === 0 ? 'FULLY_PAID' : 'DEPOSITED';
+
+      ops.push({
+        op: 'update',
+        table: 'rental_agreements',
+        label: 'apply rental payment',
+        match: { agreement_id: dto.agreement_id, status: agreement.status },
+        min_rows: 1,
+        values: {
+          remaining_amount: newRemaining,
+          payment_status: paymentStatus,
+          updated_at: nowIso,
+        },
+      });
+      txResultIndex = ops.length;
+      ops.push(txInsertOp);
+    } else if (dto.transaction_type === 'DEBT_PAYMENT') {
+      if (!dto.debt_id) {
+        throw new BadRequestException('Thiếu debt_id cho thanh toán công nợ');
+      }
+      const { data: debt, error } = await client
+        .from('receivable_debts')
+        .select('debt_id, customer_id, amount, status')
+        .eq('debt_id', dto.debt_id)
+        .single();
+
+      if (error || !debt) {
+        throw new NotFoundException(`Không tìm thấy khoản nợ '${dto.debt_id}'`);
+      }
+      if (debt.status !== 'UNPAID') {
+        throw new BadRequestException(`Khoản nợ đang ở trạng thái '${debt.status}', không thể thanh toán`);
+      }
+
+      const expectedDebt = Math.round(Number(debt.amount) || 0);
+      if (paidAmount !== expectedDebt) {
+        throw new BadRequestException(
+          `Số tiền thanh toán (${paidAmount} đ) phải khớp chính xác số tiền công nợ (${expectedDebt} đ)`,
+        );
+      }
+
+      const hasOtherUnpaid = await this.hasOtherUnpaidDebts(debt.customer_id, dto.debt_id);
+
+      ops.push({
+        op: 'update',
+        table: 'receivable_debts',
+        label: 'settle debt on direct payment',
+        match: { debt_id: dto.debt_id, status: 'UNPAID' },
+        min_rows: 1,
+        values: {
+          status: 'PAID',
+          updated_at: nowIso,
+        },
+      });
+      txResultIndex = ops.length;
+      ops.push(txInsertOp);
+
+      if (!hasOtherUnpaid) {
+        ops.push({
+          op: 'update',
+          table: 'customers',
+          match: { customer_id: debt.customer_id },
+          values: { is_restricted: false, updated_at: nowIso },
+        });
+      }
+    } else {
+      // SURCHARGE / REFUND
+      if (dto.agreement_id) {
+        const { data: agreement, error } = await client
+          .from('rental_agreements')
+          .select('agreement_id')
+          .eq('agreement_id', dto.agreement_id)
+          .single();
+        if (error || !agreement) {
+          throw new NotFoundException(`Không tìm thấy hợp đồng '${dto.agreement_id}'`);
+        }
+      }
+      txResultIndex = 0;
+      ops.push(txInsertOp);
+    }
+
+    const results = await applyWritePlan(client, ops);
+    if (dto.transaction_type === 'DEPOSIT' && dto.agreement_id) {
+      await this.incrementAgreementPromotionSafely(dto.agreement_id);
+    }
+    return (results[txResultIndex] || txInsertOp.values) as PaymentTransaction;
+  }
+
+  private async incrementAgreementPromotionSafely(agreementId: string): Promise<void> {
+    try {
+      const client = this.supabaseService.getClient();
+      const { data: ag } = await client
+        .from('rental_agreements')
+        .select('promotion_id')
+        .eq('agreement_id', agreementId)
+        .single();
+      if (!ag?.promotion_id) return;
+
+      const { data: promo } = await client
+        .from('promotions')
+        .select('promotion_id, used_count, usage_limit, status')
+        .eq('promotion_id', ag.promotion_id)
+        .single();
+      if (!promo) return;
+
+      const newCount = Number(promo.used_count || 0) + 1;
+      const newStatus =
+        promo.usage_limit != null && newCount >= Number(promo.usage_limit) ? 'EXPIRED' : promo.status;
+      await client
+        .from('promotions')
+        .update({ used_count: newCount, status: newStatus })
+        .eq('promotion_id', promo.promotion_id);
+    } catch {
+      // Non-blocking: không làm lỗi giao dịch đã commit
+    }
+  }
+
+  private async hasOtherUnpaidDebts(customerId: string, excludeDebtId: string): Promise<boolean> {
+    const client = this.supabaseService.getClient();
+    const { data, error } = await client
+      .from('receivable_debts')
+      .select('debt_id')
+      .eq('customer_id', customerId)
+      .eq('status', 'UNPAID');
+
+    if (error || !Array.isArray(data)) {
+      return false;
+    }
+    return data.some((row: any) => row.debt_id !== excludeDebtId);
   }
 
   /**
@@ -403,8 +635,8 @@ export class PaymentsService {
   }
 
   /**
-   * Xác định số tiền hợp lệ cho thanh toán online (VNPAY):
-   * - DEPOSIT: đúng bằng deposit_amount của hợp đồng đang PENDING_DEPOSIT.
+   * Xác định số tiền & hạn link hợp lệ cho thanh toán online (VNPAY):
+   * - DEPOSIT: đúng bằng deposit_amount của hợp đồng đang PENDING_DEPOSIT và chưa quá hạn giữ chỗ.
    * - RENTAL_PAYMENT: không vượt quá remaining_amount của hợp đồng.
    * - DEBT_PAYMENT: đúng bằng số tiền khoản nợ UNPAID.
    * CUSTOMER chỉ được thanh toán hợp đồng / công nợ của chính mình và không được tạo REFUND.
@@ -412,7 +644,7 @@ export class PaymentsService {
   private async resolveOnlinePayment(
     dto: CreatePaymentDto,
     callerUser?: any,
-  ): Promise<{ amount: number; branch_id?: string | null }> {
+  ): Promise<{ amount: number; branch_id?: string | null; expiresAt?: Date }> {
     const client = this.supabaseService.getClient();
     const isCustomer = callerUser?.role === 'CUSTOMER';
     const ownCustomerId = isCustomer
@@ -456,7 +688,9 @@ export class PaymentsService {
 
     const { data: ag } = await client
       .from('rental_agreements')
-      .select('agreement_id, customer_id, pickup_branch_id, status, deposit_amount, remaining_amount')
+      .select(
+        'agreement_id, customer_id, pickup_branch_id, status, deposit_amount, remaining_amount, booking_expires_at',
+      )
       .eq('agreement_id', dto.agreement_id)
       .single();
     if (!ag) {
@@ -470,10 +704,23 @@ export class PaymentsService {
       if (ag.status !== 'PENDING_DEPOSIT') {
         throw new BadRequestException(`Hợp đồng đang ở trạng thái '${ag.status}', không cần đặt cọc`);
       }
-      return { amount: Number(ag.deposit_amount), branch_id: ag.pickup_branch_id };
+      let expiresAt: Date | undefined;
+      if (ag.booking_expires_at) {
+        const parsed = new Date(ag.booking_expires_at);
+        if (!Number.isNaN(parsed.getTime())) {
+          if (parsed.getTime() <= Date.now()) {
+            throw new BadRequestException('Đơn đặt xe đã quá hạn giữ chỗ 15 phút, vui lòng đặt lại');
+          }
+          expiresAt = parsed;
+        }
+      }
+      return { amount: Number(ag.deposit_amount), branch_id: ag.pickup_branch_id, expiresAt };
     }
 
     if (dto.transaction_type === 'RENTAL_PAYMENT') {
+      if (ag.status === 'CANCELLED') {
+        throw new BadRequestException('Hợp đồng đã bị hủy, không thể thanh toán tiền thuê');
+      }
       const remaining = Number(ag.remaining_amount) || 0;
       if (remaining <= 0) {
         throw new BadRequestException('Hợp đồng đã thanh toán đủ');
@@ -495,16 +742,23 @@ export class PaymentsService {
    *
    * Objective:
    * Construct the query params, sort keys, and compute SHA512 signature hash
-   * according to official VNPAY developer documentation.
+   * according to official VNPAY developer documentation (BE2-13: GMT+7 create/expire date + client IP).
    *
    * Input: `transactionId: string`, `amount: number`, `orderInfo: string`
    */
-  async generateVnPayUrl(transactionId: string, amount: number, orderInfo: string): Promise<string> {
+  async generateVnPayUrl(
+    transactionId: string,
+    amount: number,
+    orderInfo: string,
+    options?: { ipAddr?: string; expireAt?: Date; now?: Date },
+  ): Promise<string> {
     const { tmnCode, secretKey, vnpUrl, returnUrl } = this.getVnPayConfig();
 
-    const now = new Date();
-    const pad = (n: number) => n.toString().padStart(2, '0');
-    const createDate = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+    const now = options?.now ?? new Date();
+    const expireAt =
+      options?.expireAt && options.expireAt.getTime() > now.getTime()
+        ? options.expireAt
+        : new Date(now.getTime() + DEFAULT_VNPAY_EXPIRE_MINUTES * 60 * 1000);
 
     const vnpParams: Record<string, string> = {
       vnp_Version: '2.1.0',
@@ -517,8 +771,9 @@ export class PaymentsService {
       vnp_OrderType: 'other',
       vnp_Amount: (Math.round(amount) * 100).toString(),
       vnp_ReturnUrl: returnUrl,
-      vnp_IpAddr: '127.0.0.1',
-      vnp_CreateDate: createDate,
+      vnp_IpAddr: normalizeClientIp(options?.ipAddr),
+      vnp_CreateDate: formatVnPayDateGmt7(now),
+      vnp_ExpireDate: formatVnPayDateGmt7(expireAt),
     };
 
     // Sort parameters alphabetically
@@ -539,195 +794,425 @@ export class PaymentsService {
   }
 
   /**
+   * [BE2-13] Official VNPAY Server-to-Server IPN Handler (`GET /payments/vnpay-ipn`)
+   * Luôn trả JSON `{ RspCode, Message }` theo tài liệu VNPAY:
+   * - 00: Confirm Success
+   * - 01: Order not found
+   * - 02: Order already confirmed
+   * - 04: Invalid amount
+   * - 97: Invalid Checksum
+   * - 99: Other / internal error
+   */
+  async handleVnPayIpn(query: VnPayCallbackDto & Record<string, any>): Promise<VnPayIpnResponse> {
+    try {
+      const outcome = await this.settleVnPayNotification(query);
+      switch (outcome.code) {
+        case 'CONFIRMED_SUCCESS':
+        case 'CONFIRMED_LATE_REFUND_REQUIRED':
+        case 'GATEWAY_FAILED':
+          return { RspCode: '00', Message: 'Confirm Success' };
+        case 'MISSING_TXN_REF':
+        case 'ORDER_NOT_FOUND':
+          return { RspCode: '01', Message: 'Order not found' };
+        case 'ALREADY_PROCESSED':
+          return { RspCode: '02', Message: 'Order already confirmed' };
+        case 'INVALID_AMOUNT':
+          return { RspCode: '04', Message: 'Invalid amount' };
+        case 'MISSING_HASH':
+        case 'INVALID_SIGNATURE':
+          return { RspCode: '97', Message: 'Invalid Checksum' };
+        default:
+          return { RspCode: '99', Message: outcome.detail || 'Unknown error' };
+      }
+    } catch (err: any) {
+      this.logger.error(`[VNPAY IPN] Unexpected error: ${err?.message || err}`);
+      return { RspCode: '99', Message: 'Unknown error' };
+    }
+  }
+
+  /**
    * TODO [PAYMENT-03] Process VNPAY Return / IPN Callback
    * Assigned to: TRẠNG
    *
    * Objective:
-   * Verify signature hash from VNPAY callback. If valid and paid:
-   * update transaction status, confirm deposit, and update agreement.
+   * Verify signature hash from VNPAY callback. Shares core idempotent processing with `handleVnPayIpn`.
+   * If valid and paid: update transaction status, confirm deposit/payment/debt, or create refund request
+   * when payment arrives after booking cancellation.
    *
    * Input: `query: VnPayCallbackDto`
    */
-  async handleVnPayCallback(query: VnPayCallbackDto): Promise<{ success: boolean; message: string }> {
-    const { secretKey } = this.getVnPayConfig();
-    const receivedHash = query.vnp_SecureHash;
+  async handleVnPayCallback(
+    query: VnPayCallbackDto & Record<string, any>,
+  ): Promise<VnPayCallbackResult> {
+    const outcome = await this.settleVnPayNotification(query);
 
+    switch (outcome.code) {
+      case 'CONFIG_MISSING':
+        throw new ServiceUnavailableException(
+          'Cổng VNPAY chưa được cấu hình (thiếu VNP_TMN_CODE / VNP_HASH_SECRET trong .env)',
+        );
+      case 'MISSING_HASH':
+        throw new BadRequestException('Thiếu vnp_SecureHash trong callback');
+      case 'INVALID_SIGNATURE':
+        throw new BadRequestException('Chữ ký checksum VNPAY không hợp lệ');
+      case 'MISSING_TXN_REF':
+        throw new BadRequestException('Thiếu vnp_TxnRef');
+      case 'ORDER_NOT_FOUND':
+        throw new NotFoundException(`Không tìm thấy giao dịch ${query.vnp_TxnRef}`);
+      case 'INVALID_METHOD':
+        throw new BadRequestException('Giao dịch không phải thanh toán VNPAY');
+      case 'ALREADY_PROCESSED':
+        return {
+          success: outcome.transactionStatus === 'SUCCESS',
+          message: `Transaction already processed with status ${outcome.transactionStatus || 'UNKNOWN'}`,
+        };
+      case 'INVALID_AMOUNT':
+        return {
+          success: false,
+          message: 'VNPAY amount does not match the initiated transaction',
+        };
+      case 'GATEWAY_FAILED':
+        return {
+          success: false,
+          message: `Thanh toán VNPAY thất bại, mã phản hồi: ${outcome.responseCode}`,
+        };
+      case 'CONFIRMED_LATE_REFUND_REQUIRED':
+        return {
+          success: true,
+          refund_required: true,
+          message:
+            'Thanh toán VNPAY đã được ghi nhận nhưng hợp đồng đã bị hủy trước đó. Hệ thống đã tạo khoản cần hoàn tiền để nhân viên xử lý.',
+        };
+      case 'CONFIRMED_SUCCESS':
+        return {
+          success: true,
+          message: 'Thanh toán VNPAY đã được xác nhận thành công',
+        };
+      default:
+        throw new BadRequestException(outcome.detail || 'Không thể xử lý kết quả thanh toán VNPAY');
+    }
+  }
+
+  /**
+   * Core idempotent VNPAY settlement logic shared by `handleVnPayIpn` and `handleVnPayCallback`.
+   */
+  private async settleVnPayNotification(
+    query: Record<string, any>,
+  ): Promise<VnPaySettlementOutcome> {
+    let secretKey: string;
+    try {
+      secretKey = this.getVnPayConfig().secretKey;
+    } catch {
+      return { code: 'CONFIG_MISSING', detail: 'Payment gateway not configured' };
+    }
+
+    const receivedHash = query?.vnp_SecureHash;
     if (!receivedHash) {
-      throw new BadRequestException('Thiếu vnp_SecureHash trong callback');
+      return { code: 'MISSING_HASH' };
     }
 
     // Build signature payload excluding hash keys
     const sortedKeys = Object.keys(query)
-      .filter((k) => k !== 'vnp_SecureHash' && k !== 'vnp_SecureHashType' && query[k as keyof VnPayCallbackDto])
+      .filter(
+        (k) =>
+          k !== 'vnp_SecureHash' &&
+          k !== 'vnp_SecureHashType' &&
+          query[k] !== undefined &&
+          query[k] !== null &&
+          query[k] !== '',
+      )
       .sort();
 
     const signParts: string[] = [];
     for (const key of sortedKeys) {
-      const val = query[key as keyof VnPayCallbackDto];
-      if (val !== undefined && val !== null && val !== '') {
-        signParts.push(`${key}=${encodeURIComponent(val).replace(/%20/g, '+')}`);
-      }
+      const val = String(query[key]);
+      signParts.push(`${key}=${encodeURIComponent(val).replace(/%20/g, '+')}`);
     }
 
     const signData = signParts.join('&');
-    const hmac = crypto.createHmac('sha512', secretKey);
-    const calculatedHash = hmac.update(Buffer.from(signData, 'utf-8')).digest('hex');
+    const calculatedHash = crypto
+      .createHmac('sha512', secretKey)
+      .update(Buffer.from(signData, 'utf-8'))
+      .digest('hex');
 
     const calcBuf = Buffer.from(calculatedHash.toLowerCase(), 'utf-8');
     const recvBuf = Buffer.from(String(receivedHash).toLowerCase(), 'utf-8');
     if (calcBuf.length !== recvBuf.length || !crypto.timingSafeEqual(calcBuf, recvBuf)) {
-      throw new BadRequestException('Chữ ký checksum VNPAY không hợp lệ');
+      return { code: 'INVALID_SIGNATURE' };
     }
 
     const transactionId = query.vnp_TxnRef;
     if (!transactionId) {
-      throw new BadRequestException('Thiếu vnp_TxnRef');
+      return { code: 'MISSING_TXN_REF' };
     }
 
+    const client = this.supabaseService.getClient();
+
     // Retrieve original transaction
-    const { data: transaction, error: txError } = await this.supabaseService
-      .getClient()
+    const { data: transaction, error: txError } = await client
       .from('payment_transactions')
       .select('*')
       .eq('transaction_id', transactionId)
       .single();
 
     if (txError || !transaction) {
-      throw new NotFoundException(`Không tìm thấy giao dịch ${transactionId}`);
+      return { code: 'ORDER_NOT_FOUND' };
     }
 
-    // Idempotent: chỉ xử lý giao dịch VNPAY còn PENDING. Tải lại trang return / IPN gửi lại
-    // sẽ không ghi nhận tiền lần nữa.
     if (transaction.payment_method !== 'VNPAY') {
-      throw new BadRequestException('Giao dịch không phải thanh toán VNPAY');
+      return { code: 'INVALID_METHOD' };
     }
+
+    // Idempotent: chỉ xử lý giao dịch VNPAY còn PENDING. IPN gửi lại / tải lại trang return không ghi tiền lần 2.
     if (transaction.status !== 'PENDING') {
-      return {
-        success: transaction.status === 'SUCCESS',
-        message: `Transaction already processed with status ${transaction.status}`,
-      };
+      return { code: 'ALREADY_PROCESSED', transactionStatus: transaction.status };
     }
 
-    if (query.vnp_ResponseCode === '00') {
-      // Số tiền VNPAY báo về (x100) phải khớp số tiền đã khởi tạo
-      const expectedAmount = Math.round(Number(transaction.amount)) * 100;
-      if (!query.vnp_Amount || Number(query.vnp_Amount) !== expectedAmount) {
-        await this.supabaseService
-          .getClient()
-          .from('payment_transactions')
-          .update({ status: 'FAILED', updated_at: new Date().toISOString() })
-          .eq('transaction_id', transactionId)
-          .eq('status', 'PENDING');
-        return { success: false, message: 'VNPAY amount does not match the initiated transaction' };
-      }
+    const isGatewaySuccess =
+      query.vnp_ResponseCode === '00' &&
+      (!query.vnp_TransactionStatus || query.vnp_TransactionStatus === '00');
 
-      // 1. Mark transaction as SUCCESS (chỉ khi vẫn còn PENDING – chống xử lý song song)
-      const { data: updatedRows, error: updateError } = await this.supabaseService
-        .getClient()
+    const nowIso = new Date().toISOString();
+
+    if (!isGatewaySuccess) {
+      await client
         .from('payment_transactions')
         .update({
-          status: 'SUCCESS',
+          status: 'FAILED',
           provider_transaction_id: query.vnp_TransactionNo || null,
-          updated_at: new Date().toISOString(),
+          updated_at: nowIso,
         })
         .eq('transaction_id', transactionId)
-        .eq('status', 'PENDING')
-        .select('transaction_id');
+        .eq('status', 'PENDING');
 
-      if (updateError) {
-        throw new BadRequestException(`Failed to update transaction: ${updateError.message}`);
-      }
-      if (!updatedRows || updatedRows.length === 0) {
-        return { success: true, message: 'Transaction already processed' };
-      }
-
-      // 2. Cascade state updates
-      if (transaction.transaction_type === 'DEPOSIT' && transaction.agreement_id) {
-        try {
-          await this.rentalAgreementsService.confirmDeposit(transaction.agreement_id, transaction.transaction_id);
-        } catch (err: any) {
-          if (err instanceof NotImplementedException) {
-            await this.fallbackConfirmDeposit(transaction.agreement_id);
-          } else {
-            throw err;
-          }
-        }
-      } else if (transaction.transaction_type === 'RENTAL_PAYMENT' && transaction.agreement_id) {
-        try {
-          await this.rentalAgreementsService.confirmRentalPayment(
-            transaction.agreement_id,
-            transaction.amount,
-            transaction.transaction_id,
-          );
-        } catch (err: any) {
-          if (err instanceof NotImplementedException) {
-            await this.fallbackConfirmRentalPayment(transaction.agreement_id, transaction.amount);
-          } else {
-            throw err;
-          }
-        }
-      } else if (transaction.transaction_type === 'DEBT_PAYMENT' && transaction.debt_id) {
-        await this.debtsService.update(transaction.debt_id, { status: 'PAID' });
-      }
-
-      return { success: true, message: 'Thanh toán VNPAY đã được xác nhận thành công' };
+      return { code: 'GATEWAY_FAILED', responseCode: String(query.vnp_ResponseCode || '') };
     }
 
-    // If response code indicates failure
-    await this.supabaseService
-      .getClient()
-      .from('payment_transactions')
-      .update({
-        status: 'FAILED',
-        updated_at: new Date().toISOString(),
-      })
-      .eq('transaction_id', transactionId)
-      .eq('status', 'PENDING');
+    // Số tiền VNPAY báo về (x100) phải khớp số tiền đã khởi tạo
+    const expectedAmount = Math.round(Number(transaction.amount)) * 100;
+    if (!query.vnp_Amount || Number(query.vnp_Amount) !== expectedAmount) {
+      await client
+        .from('payment_transactions')
+        .update({ status: 'FAILED', updated_at: nowIso })
+        .eq('transaction_id', transactionId)
+        .eq('status', 'PENDING');
+      return { code: 'INVALID_AMOUNT' };
+    }
 
-    return { success: false, message: `Thanh toán VNPAY thất bại, mã phản hồi: ${query.vnp_ResponseCode}` };
-  }
+    const claimTxOp: WritePlanOp = {
+      op: 'update',
+      table: 'payment_transactions',
+      label: `claim vnpay transaction ${transactionId}`,
+      match: { transaction_id: transactionId, status: 'PENDING' },
+      min_rows: 1,
+      values: {
+        status: 'SUCCESS',
+        provider_transaction_id: query.vnp_TransactionNo || null,
+        updated_at: nowIso,
+      },
+    };
 
-  /**
-   * Helper fallback when RentalAgreementsService is still implementing confirmDeposit
-   */
-  private async fallbackConfirmDeposit(agreementId: string): Promise<void> {
-    await this.supabaseService
-      .getClient()
-      .from('rental_agreements')
-      .update({
-        status: 'CONFIRMED',
-        payment_status: 'DEPOSITED',
-        booking_expires_at: null,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('agreement_id', agreementId);
-  }
-
-  /**
-   * Helper fallback when RentalAgreementsService is still implementing confirmRentalPayment
-   */
-  private async fallbackConfirmRentalPayment(agreementId: string, paidAmount: number): Promise<void> {
-    const { data: agreement } = await this.supabaseService
-      .getClient()
-      .from('rental_agreements')
-      .select('remaining_amount')
-      .eq('agreement_id', agreementId)
-      .single();
-
-    if (agreement) {
-      const currentRemaining = Number(agreement.remaining_amount) || 0;
-      const newRemaining = Math.max(0, currentRemaining - paidAmount);
-      const paymentStatus = newRemaining === 0 ? 'FULLY_PAID' : 'DEPOSITED';
-
-      await this.supabaseService
-        .getClient()
+    // Case 1: Agreement-linked payment (DEPOSIT / RENTAL_PAYMENT)
+    if (
+      (transaction.transaction_type === 'DEPOSIT' || transaction.transaction_type === 'RENTAL_PAYMENT') &&
+      transaction.agreement_id
+    ) {
+      const { data: agreement } = await client
         .from('rental_agreements')
-        .update({
-          remaining_amount: newRemaining,
-          payment_status: paymentStatus,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('agreement_id', agreementId);
+        .select('agreement_id, status, pickup_branch_id, remaining_amount')
+        .eq('agreement_id', transaction.agreement_id)
+        .single();
+
+      // BE2-13 #4: Tiền đến khi đơn đã bị hủy (hoặc cọc trùng trên đơn đã xác nhận) -> ghi nhận đã thu + tạo phiếu cần hoàn tiền
+      if (
+        !agreement ||
+        agreement.status === 'CANCELLED' ||
+        (transaction.transaction_type === 'DEPOSIT' && agreement.status !== 'PENDING_DEPOSIT')
+      ) {
+        const refundReason =
+          !agreement || agreement.status === 'CANCELLED'
+            ? 'REFUND_REQUIRED: Khách thanh toán VNPAY sau khi hợp đồng đã bị hủy'
+            : `REFUND_REQUIRED: Thanh toán cọc VNPAY đến khi hợp đồng đã ở trạng thái ${agreement.status}`;
+
+        return this.recordLatePaymentAndRefund({
+          claimTxOp,
+          transaction,
+          branchId: transaction.branch_id || agreement?.pickup_branch_id || null,
+          reason: refundReason,
+        });
+      }
+
+      const agUpdateOp: WritePlanOp =
+        transaction.transaction_type === 'DEPOSIT'
+          ? {
+              op: 'update',
+              table: 'rental_agreements',
+              label: `confirm deposit for agreement ${transaction.agreement_id}`,
+              match: { agreement_id: transaction.agreement_id, status: 'PENDING_DEPOSIT' },
+              min_rows: 1,
+              values: {
+                status: 'CONFIRMED',
+                payment_status: 'DEPOSITED',
+                booking_expires_at: null,
+                updated_at: nowIso,
+              },
+            }
+          : (() => {
+              const currentRemaining = Math.round(Number(agreement.remaining_amount) || 0);
+              const newRemaining = Math.max(0, currentRemaining - Math.round(Number(transaction.amount) || 0));
+              return {
+                op: 'update' as const,
+                table: 'rental_agreements' as const,
+                label: `apply vnpay rental payment ${transaction.agreement_id}`,
+                match: { agreement_id: transaction.agreement_id, status: agreement.status },
+                min_rows: 1,
+                values: {
+                  remaining_amount: newRemaining,
+                  payment_status: newRemaining === 0 ? 'FULLY_PAID' : 'DEPOSITED',
+                  updated_at: nowIso,
+                },
+              };
+            })();
+
+      try {
+        await applyWritePlan(client, [claimTxOp, agUpdateOp]);
+        if (transaction.transaction_type === 'DEPOSIT' && transaction.agreement_id) {
+          await this.incrementAgreementPromotionSafely(transaction.agreement_id);
+        }
+        return { code: 'CONFIRMED_SUCCESS' };
+      } catch (err: any) {
+        if (err instanceof ConflictException) {
+          // Phân biệt hai tình huống race: (a) callback/IPN trùng đã xử lý xong, hoặc (b) đơn vừa bị cron hủy đúng lúc khách trả tiền
+          const { data: latestTx } = await client
+            .from('payment_transactions')
+            .select('status')
+            .eq('transaction_id', transactionId)
+            .single();
+          if (latestTx && latestTx.status !== 'PENDING') {
+            return { code: 'ALREADY_PROCESSED', transactionStatus: latestTx.status };
+          }
+          const { data: latestAg } = await client
+            .from('rental_agreements')
+            .select('status, pickup_branch_id')
+            .eq('agreement_id', transaction.agreement_id)
+            .single();
+          if (latestAg && latestAg.status === 'CANCELLED') {
+            return this.recordLatePaymentAndRefund({
+              claimTxOp,
+              transaction,
+              branchId: transaction.branch_id || latestAg.pickup_branch_id || null,
+              reason: 'REFUND_REQUIRED: Khách thanh toán VNPAY đúng lúc hợp đồng vừa bị hủy',
+            });
+          }
+          return { code: 'ALREADY_PROCESSED', transactionStatus: 'SUCCESS' };
+        }
+        throw err;
+      }
     }
+
+    // Case 2: Debt payment via VNPAY
+    if (transaction.transaction_type === 'DEBT_PAYMENT' && transaction.debt_id) {
+      const { data: debt } = await client
+        .from('receivable_debts')
+        .select('debt_id, customer_id, status')
+        .eq('debt_id', transaction.debt_id)
+        .single();
+
+      if (!debt || debt.status !== 'UNPAID') {
+        return this.recordLatePaymentAndRefund({
+          claimTxOp,
+          transaction,
+          branchId: transaction.branch_id || null,
+          reason: `REFUND_REQUIRED: Thanh toán công nợ VNPAY đến khi khoản nợ đã ở trạng thái ${debt?.status || 'UNKNOWN'}`,
+        });
+      }
+
+      const hasOtherUnpaid = await this.hasOtherUnpaidDebts(debt.customer_id, transaction.debt_id);
+      const ops: WritePlanOp[] = [
+        claimTxOp,
+        {
+          op: 'update',
+          table: 'receivable_debts',
+          label: `settle debt ${transaction.debt_id}`,
+          match: { debt_id: transaction.debt_id, status: 'UNPAID' },
+          min_rows: 1,
+          values: { status: 'PAID', updated_at: nowIso },
+        },
+      ];
+      if (!hasOtherUnpaid) {
+        ops.push({
+          op: 'update',
+          table: 'customers',
+          match: { customer_id: debt.customer_id },
+          values: { is_restricted: false, updated_at: nowIso },
+        });
+      }
+
+      try {
+        await applyWritePlan(client, ops);
+        return { code: 'CONFIRMED_SUCCESS' };
+      } catch (err: any) {
+        if (err instanceof ConflictException) {
+          return { code: 'ALREADY_PROCESSED', transactionStatus: 'SUCCESS' };
+        }
+        throw err;
+      }
+    }
+
+    // Case 3: Standalone VNPAY payment (e.g. SURCHARGE without agreement)
+    try {
+      await applyWritePlan(client, [claimTxOp]);
+      return { code: 'CONFIRMED_SUCCESS' };
+    } catch (err: any) {
+      if (err instanceof ConflictException) {
+        return { code: 'ALREADY_PROCESSED', transactionStatus: 'SUCCESS' };
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Ghi nhận giao dịch VNPAY đã thu thành công + tạo bản ghi REFUND trạng thái PENDING
+   * để nhân viên chuyển khoản hoàn tay (Section 5.1 #4 & Section 10.3).
+   */
+  private async recordLatePaymentAndRefund(params: {
+    claimTxOp: WritePlanOp;
+    transaction: any;
+    branchId: string | null;
+    reason: string;
+  }): Promise<VnPaySettlementOutcome> {
+    const client = this.supabaseService.getClient();
+    const refundInsertOp: WritePlanOp = {
+      op: 'insert',
+      table: 'payment_transactions',
+      values: {
+        agreement_id: params.transaction.agreement_id || null,
+        debt_id: params.transaction.debt_id || null,
+        branch_id: params.branchId,
+        transaction_type: 'REFUND',
+        payment_method: 'BANK_TRANSFER',
+        amount: Number(params.transaction.amount),
+        status: 'PENDING',
+        related_transaction_id: params.transaction.transaction_id,
+        reason: params.reason,
+      },
+    };
+
+    try {
+      await applyWritePlan(client, [params.claimTxOp, refundInsertOp]);
+    } catch (err: any) {
+      if (err instanceof ConflictException) {
+        return { code: 'ALREADY_PROCESSED', transactionStatus: 'SUCCESS' };
+      }
+      throw err;
+    }
+
+    this.logger.warn(
+      `[VNPAY Late Payment Alert] Transaction ${params.transaction.transaction_id} (${params.transaction.amount} VND) ` +
+        `received for cancelled/ineligible target (agreement=${params.transaction.agreement_id || 'none'}). ` +
+        `Created PENDING REFUND record for staff follow-up.`,
+    );
+
+    return { code: 'CONFIRMED_LATE_REFUND_REQUIRED' };
   }
 }
