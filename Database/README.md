@@ -67,3 +67,7 @@ Toàn bộ 12 bảng dữ liệu đều đã được kích hoạt tính năng *
    * Thứ tự chạy: `001` → `009` → `010_vehicle_gps_revoke_public_read.sql` → `010_maintenance_vehicle_sync_trigger.sql` → `011_atomic_write_plan.sql`.
    * Có **hai file cùng số `010`** do hai PR được gộp song song. Hai file không phụ thuộc nhau (một file thu hồi quyền đọc GPS công khai, một file tạo trigger bảo dưỡng cần bảng của `009`), đều idempotent nên chạy theo thứ tự nào cũng được.
    * **Không đổi tên** hai file này: cả hai đã được chạy tay trên Supabase chung, repo không có bảng theo dõi phiên bản migration, và theo nguyên tắc bất biến ở trên thì file đã chạy giữ nguyên. Migration tiếp theo dùng số **`012`**.
+5. **Migration của BE1 (THUẬN): `013`, `014`** (*đã chạy trên Supabase chung ngày 23/12/2026*):
+   * `013_transfer_orders_write_plan.sql` (BE1-12): cho `fn_apply_write_plan` ghi `transfer_orders`, `transfer_order_items`. Chạy sau `011_atomic_write_plan.sql`. **Phải chạy trước khi deploy backend có BE1-12**, nếu không mọi thao tác điều chuyển trả lỗi `table transfer_orders is not allowed`.
+   * `014_booking_locked_create.sql` (BE1-09): hàm `fn_create_booking_locked`, tạo đơn có khóa theo (chi nhánh, dòng xe). Chạy sau `013`. Chưa chạy thì backend vẫn tạo đơn nguyên tử nhưng không có khóa chống hai khách giành chiếc xe cuối.
+   * Cả hai chỉ dùng `CREATE OR REPLACE FUNCTION`, chạy lại an toàn. Migration tiếp theo theo bảng phân công trong `docs/backend-task-allocation.md` (mục 7).

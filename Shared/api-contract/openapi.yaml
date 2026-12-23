@@ -1844,7 +1844,11 @@ paths:
     put:
       tags: [Transfer Orders]
       summary: Dispatch vehicles (Outbound departure)
-      description: Staff logs departure odometer. Vehicles transition to IN_TRANSIT status.
+      description: |
+        Staff logs departure odometer. Vehicles transition to IN_TRANSIT status.
+        Approved vehicles left out of `items` are released back to AVAILABLE and their
+        transfer items become CANCELLED (returned in `left_behind_vehicle_ids`).
+        All writes run in one transaction (needs migration 013).
       operationId: dispatchTransferOrder
       security:
         - bearerAuth: []
@@ -1870,6 +1874,9 @@ paths:
       description: |
         Staff logs arrival odometer (must be >= departure odometer).
         Vehicles automatically relocate to destination branch and transition back to AVAILABLE.
+        Every dispatched vehicle must appear either in `items` or in `missing_vehicle_ids`
+        (400 otherwise). Missing vehicles get item status MISSING and vehicle status LOST.
+        All writes run in one transaction (needs migration 013).
       operationId: receiveTransferOrder
       security:
         - bearerAuth: []
@@ -3602,7 +3609,19 @@ components:
               odometer_at_receipt:
                 type: integer
                 example: 15450
+              is_damaged:
+                type: boolean
+              condition_note:
+                type: string
             required: [vehicle_id, odometer_at_receipt]
+        missing_vehicle_ids:
+          type: array
+          description: Xe đã xuất bến nhưng không đến trạm đích (hạng mục MISSING, xe LOST). Mọi xe đã xuất bến phải nằm trong items hoặc danh sách này.
+          items:
+            type: string
+            format: uuid
+        missing_note:
+          type: string
       required: [items]
 
     TransferOrder:

@@ -421,7 +421,6 @@ export interface CreateBookingDto {
   promotion_code?: string;
   rental_channel?: RentalChannel;
   immediate_checkout?: boolean;
-  buffer_days?: number;
   items: BookingItemDto[];
   note?: string;
 }
@@ -809,6 +808,12 @@ export interface ReceiveTransferItemDto {
 
 export interface ReceiveTransferOrderDto {
   items: ReceiveTransferItemDto[];
+  /**
+   * [BE1-12] Xe đã xuất bến nhưng không đến trạm đích: hạng mục MISSING, xe LOST.
+   * Mọi xe đã xuất bến phải nằm trong `items` hoặc danh sách này.
+   */
+  missing_vehicle_ids?: string[];
+  missing_note?: string;
 }
 
 export interface BranchAlertItem {

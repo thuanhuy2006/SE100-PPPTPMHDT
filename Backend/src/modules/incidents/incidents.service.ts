@@ -132,34 +132,42 @@ export class IncidentsService {
       resolvedVehicleId = items[0].vehicle_id || null;
     }
 
-    const { data: created, error: insertError } = await client
-      .from('incident_reports')
-      .insert({
-        agreement_id: dto.agreement_id,
-        item_id: resolvedItemId,
-        vehicle_id: resolvedVehicleId,
-        reported_by: dto.reported_by || user?.profile?.id || null,
-        occurred_at: dto.occurred_at || new Date().toISOString(),
-        location: dto.location || null,
-        description: dto.description,
-        photos: dto.photos || [],
-        severity: dto.severity || 'MEDIUM',
-        fault_party: dto.fault_party,
-        garage_quote_amount: dto.garage_quote_amount ?? 0,
-        status: 'OPEN',
-      })
-      .select('*')
-      .single();
-
-    if (insertError || !created) {
-      throw new BadRequestException(insertError?.message || 'Không thể tạo báo cáo sự cố');
-    }
-
-    if (agreement.status === 'CHECKED_OUT') {
-      await client
-        .from('rental_agreements')
-        .update({ status: 'INCIDENT_PROCESSING' })
-        .eq('agreement_id', dto.agreement_id);
+    // [BE1-13] Ghi sự cố và chuyển hợp đồng sang INCIDENT_PROCESSING trong MỘT transaction.
+    // Bước chặn đặt đầu: hợp đồng phải vẫn còn đang thuê lúc ghi (vừa được trả xe thì 409).
+    const results = await applyWritePlan(client, [
+      {
+        op: 'update',
+        table: 'rental_agreements',
+        label: 'agreement enters incident processing',
+        match: {
+          agreement_id: dto.agreement_id,
+          status: { in: ['CHECKED_OUT', 'INCIDENT_PROCESSING'] },
+        },
+        min_rows: 1,
+        values: { status: 'INCIDENT_PROCESSING' },
+      },
+      {
+        op: 'insert',
+        table: 'incident_reports',
+        values: {
+          agreement_id: dto.agreement_id,
+          item_id: resolvedItemId,
+          vehicle_id: resolvedVehicleId,
+          reported_by: dto.reported_by || user?.profile?.id || null,
+          occurred_at: dto.occurred_at || new Date().toISOString(),
+          location: dto.location || null,
+          description: dto.description,
+          photos: dto.photos || [],
+          severity: dto.severity || 'MEDIUM',
+          fault_party: dto.fault_party,
+          garage_quote_amount: dto.garage_quote_amount ?? 0,
+          status: 'OPEN',
+        },
+      },
+    ]);
+    const created = results[1];
+    if (!created) {
+      throw new BadRequestException('Không thể tạo báo cáo sự cố');
     }
 
     return created as IncidentReport;
@@ -211,12 +219,16 @@ export class IncidentsService {
     }
 
     const client = this.supabaseService.getClient();
-    const { data: agreement } = await client
+    const { data: agreement, error: agreementError } = await client
       .from('rental_agreements')
       .select('*, items:rental_agreement_items(*)')
       .eq('agreement_id', existing.agreement_id)
       .single();
 
+    // PGRST116 = không có dòng nào (xử lý ở dưới là 404); lỗi khác là lỗi database
+    if (agreementError && agreementError.code !== 'PGRST116') {
+      throw new BadRequestException(`Không đọc được hợp đồng thuê: ${agreementError.message}`);
+    }
     if (!agreement) {
       throw new NotFoundException(`Không tìm thấy hợp đồng thuê '${existing.agreement_id}'`);
     }
@@ -523,19 +535,28 @@ export class IncidentsService {
     excludingIncidentId: string,
   ): Promise<void> {
     const client = this.supabaseService.getClient();
-    const { data: openIncidents } = await client
+    const { data: openIncidents, error: readError } = await client
       .from('incident_reports')
       .select('incident_id')
       .eq('agreement_id', agreementId)
       .in('status', ['OPEN', 'IN_PROGRESS'])
       .neq('incident_id', excludingIncidentId);
+    // [BE1-13] Lỗi đọc thì báo lỗi, không coi như "không còn sự cố nào"
+    if (readError) {
+      throw new BadRequestException(`Không đọc được các sự cố của hợp đồng: ${readError.message}`);
+    }
 
     if (!openIncidents || openIncidents.length === 0) {
-      await client
+      const { error } = await client
         .from('rental_agreements')
         .update({ status: 'CHECKED_OUT' })
         .eq('agreement_id', agreementId)
         .eq('status', 'INCIDENT_PROCESSING');
+      if (error) {
+        throw new BadRequestException(
+          `Không đưa được hợp đồng về trạng thái đang thuê: ${error.message}`,
+        );
+      }
     }
   }
 }

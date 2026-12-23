@@ -101,7 +101,8 @@ describe('IncidentsService (BE1-06)', () => {
               agCalls,
             );
           }
-          return makeQueryChain({ data: null, error: null }, agCalls);
+          // Guarded status update matches the agreement row
+          return makeQueryChain({ data: [{ agreement_id: 'ag-1' }], error: null }, agCalls);
         }
         return makeQueryChain(
           {
@@ -134,6 +135,35 @@ describe('IncidentsService (BE1-06)', () => {
     expect(agCalls.some((c) => c[0] === 'update' && c[1].status === 'INCIDENT_PROCESSING')).toBe(
       true,
     );
+  });
+
+  it('create returns 409 and writes no incident when the vehicle was returned meanwhile (BE1-13)', async () => {
+    const incCalls: any[] = [];
+    let agreementFetchCount = 0;
+    mockSupabaseService.getClient.mockReturnValue({
+      from: (table: string) => {
+        if (table === 'rental_agreements') {
+          agreementFetchCount++;
+          if (agreementFetchCount === 1) {
+            return makeQueryChain({
+              data: { agreement_id: 'ag-1', status: 'CHECKED_OUT', items: [{ item_id: 'item-1', vehicle_id: 'veh-1' }] },
+              error: null,
+            });
+          }
+          // Agreement is COMPLETED by now: the guarded update matches nothing
+          return makeQueryChain({ data: [], error: null });
+        }
+        return makeQueryChain({ data: { incident_id: 'inc-x' }, error: null }, incCalls);
+      },
+    });
+
+    await expect(
+      service.create(
+        { agreement_id: 'ag-1', description: 'Xe tắt máy', fault_party: 'VEHICLE_TECHNICAL' },
+        { profile: { id: 'staff-1' } },
+      ),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(incCalls.some((c) => c[0] === 'insert')).toBe(false);
   });
 
   it('create rejects agreement not in CHECKED_OUT or INCIDENT_PROCESSING', async () => {
@@ -720,6 +750,31 @@ describe('IncidentsService (BE1-06)', () => {
         amount: 25000000,
       }),
     );
+  });
+
+  it('remove reports an error instead of silently skipping when the agreement status cannot be restored (BE1-13)', async () => {
+    let incCall = 0;
+    mockSupabaseService.getClient.mockReturnValue({
+      from: (table: string) => {
+        if (table === 'incident_reports') {
+          incCall++;
+          if (incCall === 1) {
+            return makeQueryChain({
+              data: { incident_id: 'inc-1', agreement_id: 'ag-1', status: 'OPEN' },
+              error: null,
+            });
+          }
+          if (incCall === 2) {
+            return makeQueryChain({ data: null, error: null }); // delete ok
+          }
+          return makeQueryChain({ data: [], error: null }); // no other open incidents
+        }
+        // Restoring the agreement to CHECKED_OUT fails
+        return makeQueryChain({ data: null, error: { message: 'db write failed' } });
+      },
+    });
+
+    await expect(service.remove('inc-1', undefined)).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('remove deletes OPEN incident and reverts agreement to CHECKED_OUT', async () => {
