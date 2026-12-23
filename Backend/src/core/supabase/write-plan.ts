@@ -22,7 +22,10 @@ export type WritePlanTable =
   | 'payment_transactions'
   | 'customers'
   | 'incident_reports'
-  | 'maintenance_records';
+  | 'maintenance_records'
+  /** Cần migration 013 (BE1-12). */
+  | 'transfer_orders'
+  | 'transfer_order_items';
 
 export type WritePlanFilter =
   | string

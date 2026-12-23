@@ -3602,7 +3602,19 @@ components:
               odometer_at_receipt:
                 type: integer
                 example: 15450
+              is_damaged:
+                type: boolean
+              condition_note:
+                type: string
             required: [vehicle_id, odometer_at_receipt]
+        missing_vehicle_ids:
+          type: array
+          description: Xe đã xuất bến nhưng không đến trạm đích (hạng mục MISSING, xe LOST). Mọi xe đã xuất bến phải nằm trong items hoặc danh sách này.
+          items:
+            type: string
+            format: uuid
+        missing_note:
+          type: string
       required: [items]
 
     TransferOrder:
