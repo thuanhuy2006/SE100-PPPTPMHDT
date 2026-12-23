@@ -1,9 +1,10 @@
-import { Controller, Get, Post, Body, Param, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Body, Param, UseGuards, ParseUUIDPipe } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { OperationsService } from './operations.service';
 import { CheckoutAgreementDto } from './dto/checkout.dto';
 import { CheckinAgreementDto } from './dto/checkin.dto';
 import { CalculateSurchargeDto } from './dto/calculate-surcharge.dto';
+import { CreateInspectionPhotoUploadUrlDto } from './dto/create-inspection-photo-upload-url.dto';
 import { JwtAuthGuard } from '../../core/auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../../core/auth/guards/roles.guard';
 import { Roles } from '../../core/auth/decorators/roles.decorator';
@@ -21,6 +22,20 @@ export class OperationsController {
   @ApiOperation({ summary: 'Xem Biên bản giao nhận (Phiếu giao & Phiếu nhận) theo hợp đồng' })
   async getInspection(@Param('agreementId') agreementId: string, @CurrentUser() user: any) {
     return this.operationsService.getInspection(agreementId, user);
+  }
+
+  @Post('inspections/:agreementId/photos/upload-url')
+  @Roles('ADMIN', 'MANAGER', 'STAFF')
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Cấp Signed Upload URL tải ảnh biên bản giao/nhận lên kho inspection-photos (BE2-11)',
+  })
+  async createInspectionPhotoUploadUrl(
+    @Param('agreementId', ParseUUIDPipe) agreementId: string,
+    @Body() dto: CreateInspectionPhotoUploadUrlDto,
+    @CurrentUser() user: any,
+  ) {
+    return this.operationsService.createInspectionPhotoUploadUrl(agreementId, dto, user);
   }
 
   @Post('calculate-surcharge')
