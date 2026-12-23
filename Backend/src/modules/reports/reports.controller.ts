@@ -34,6 +34,22 @@ export class ReportsController {
     return this.reportsService.getRevenueByBranch(startDate, endDate, user);
   }
 
+  @Get('revenue-by-day')
+  @Roles('ADMIN', 'MANAGER')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Báo cáo doanh thu theo từng ngày (BE3-17)' })
+  @ApiQuery({ name: 'branchId', required: false })
+  @ApiQuery({ name: 'startDate', required: false })
+  @ApiQuery({ name: 'endDate', required: false })
+  async getRevenueByDay(
+    @Query('branchId') branchId?: string,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+    @CurrentUser() user?: any,
+  ) {
+    return this.reportsService.getRevenueByDay({ branchId, startDate, endDate }, user);
+  }
+
   @Get('operations')
   @Roles('ADMIN', 'MANAGER')
   @ApiBearerAuth()

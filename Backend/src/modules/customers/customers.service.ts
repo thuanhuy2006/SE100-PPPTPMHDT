@@ -4,8 +4,11 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  InternalServerErrorException,
+  Optional,
 } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+import { StorageService, SignedUploadUrlResult } from '../../core/supabase/storage.service';
 import { pgrstQuote } from '../../core/supabase/postgrest-filter';
 import { CreateCustomerDto } from './dto/create-customer.dto';
 import { UpdateCustomerDto } from './dto/update-customer.dto';
@@ -26,29 +29,31 @@ const KYC_DOC_FIELDS = [
 
 @Injectable()
 export class CustomersService {
-  constructor(private supabaseService: SupabaseService) {}
+  constructor(
+    private supabaseService: SupabaseService,
+    @Optional() private storageService?: StorageService,
+  ) {}
 
   async findAll(search?: string): Promise<any[]> {
-    try {
-      const client = this.supabaseService.getClient();
-      if (!client) return [];
-
-      let query = client.from('customers').select('*');
-
-      if (search) {
-        const pattern = pgrstQuote(`%${search}%`);
-        query = query.or(`full_name.ilike.${pattern},phone.ilike.${pattern},id_number.ilike.${pattern}`);
-      }
-
-      const { data, error } = await query.order('created_at', { ascending: false });
-      if (error) {
-        console.warn('⚠️ [CustomersService.findAll] Supabase query warning:', error.message);
-        return [];
-      }
-      return data || [];
-    } catch {
-      return [];
+    const client = this.supabaseService.getClient();
+    if (!client) {
+      throw new InternalServerErrorException('Kết nối CSDL Supabase chưa sẵn sàng');
     }
+
+    let query = client.from('customers').select('*');
+
+    if (search) {
+      const pattern = pgrstQuote(`%${search}%`);
+      query = query.or(`full_name.ilike.${pattern},phone.ilike.${pattern},id_number.ilike.${pattern}`);
+    }
+
+    const { data, error } = await query.order('created_at', { ascending: false });
+    if (error) {
+      throw new InternalServerErrorException(
+        `Không thể lấy danh sách khách hàng: ${error.message}`,
+      );
+    }
+    return data || [];
   }
 
   private assertCustomerAccess(customerId: string, callerUser?: any): void {
@@ -101,20 +106,29 @@ export class CustomersService {
       throw new BadRequestException('Kết nối CSDL Supabase chưa sẵn sàng');
     }
 
+    const insertPayload: Record<string, any> = {
+      full_name: dto.full_name,
+      phone: dto.phone,
+      email: dto.email ?? null,
+      address: dto.address ?? null,
+      id_type: dto.id_type || 'CCCD',
+      id_number: dto.id_number ?? null,
+      id_front_image_url: dto.id_front_image_url ?? null,
+      id_back_image_url: dto.id_back_image_url ?? null,
+      license_number: dto.license_number ?? null,
+      license_image_url: dto.license_image_url ?? null,
+      date_of_birth: dto.date_of_birth ?? null,
+      nationality: dto.nationality ?? 'VN',
+      license_issue_date: dto.license_issue_date ?? null,
+      license_expiry_date: dto.license_expiry_date ?? null,
+      is_restricted: false,
+    };
+    if (dto.user_id) insertPayload.user_id = dto.user_id;
+    if (dto.license_class) insertPayload.license_class = dto.license_class;
+
     const { data, error } = await client
       .from('customers')
-      .insert([
-        {
-          full_name: dto.full_name,
-          phone: dto.phone,
-          email: dto.email,
-          address: dto.address,
-          id_type: dto.id_type || 'CCCD',
-          id_number: dto.id_number,
-          license_number: dto.license_number,
-          is_restricted: false,
-        },
-      ])
+      .insert([insertPayload])
       .select()
       .single();
 
@@ -123,6 +137,67 @@ export class CustomersService {
     }
 
     return data;
+  }
+
+  /**
+   * [BE3-11] Cấp signed view URL có thời hạn để nhân viên (hoặc chính khách hàng đó) xem ảnh KYC.
+   * Khách hàng khác sẽ bị chặn 403 bởi assertCustomerAccess.
+   */
+  async getKycDocumentUrls(
+    customerId: string,
+    callerUser?: any,
+    expiresInSeconds = 300,
+  ): Promise<{
+    customer_id: string;
+    expires_in: number;
+    id_front_url: string | null;
+    id_back_url: string | null;
+    license_url: string | null;
+  }> {
+    const customer = await this.findOne(customerId, callerUser);
+    if (!this.storageService) {
+      throw new InternalServerErrorException('Dịch vụ lưu trữ Supabase Storage chưa được khởi tạo');
+    }
+
+    const ttl = Math.max(60, Math.min(3600, Math.floor(expiresInSeconds || 300)));
+    const [idFrontUrl, idBackUrl, licenseUrl] = await Promise.all([
+      this.storageService.createSignedViewUrl('kyc-documents', customer.id_front_image_url, ttl),
+      this.storageService.createSignedViewUrl('kyc-documents', customer.id_back_image_url, ttl),
+      this.storageService.createSignedViewUrl('kyc-documents', customer.license_image_url, ttl),
+    ]);
+
+    return {
+      customer_id: customer.customer_id,
+      expires_in: ttl,
+      id_front_url: idFrontUrl,
+      id_back_url: idBackUrl,
+      license_url: licenseUrl,
+    };
+  }
+
+  /**
+   * [BE3-11] Cấp signed upload URL cho ảnh giấy tờ KYC trong bucket private `kyc-documents`.
+   */
+  async createKycUploadUrl(
+    customerId: string,
+    documentSide: 'id_front' | 'id_back' | 'license',
+    fileExt = 'jpg',
+    callerUser?: any,
+  ): Promise<SignedUploadUrlResult> {
+    if (!['id_front', 'id_back', 'license'].includes(documentSide)) {
+      throw new BadRequestException(
+        'document_side phải là một trong các giá trị: id_front, id_back, license',
+      );
+    }
+    const customer = await this.findOne(customerId, callerUser);
+    if (!this.storageService) {
+      throw new InternalServerErrorException('Dịch vụ lưu trữ Supabase Storage chưa được khởi tạo');
+    }
+
+    const safeExt = (fileExt || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
+    const ownerFolder = customer.user_id || customer.customer_id;
+    const objectPath = `${ownerFolder}/${documentSide}-${Date.now()}.${safeExt}`;
+    return this.storageService.createSignedUploadUrl('kyc-documents', objectPath);
   }
 
   async update(customerId: string, dto: UpdateCustomerDto, callerUser?: any): Promise<any> {

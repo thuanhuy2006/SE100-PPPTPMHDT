@@ -8,6 +8,7 @@ import {
 import { AuthService } from './auth.service';
 import { CurrentUser } from './decorators/current-user.decorator';
 import { LoginDto } from './dto/login.dto';
+import { RefreshTokenDto } from './dto/refresh-token.dto';
 import { RegisterCustomerDto } from './dto/register.dto';
 import { ResetPasswordDto, SendOtpDto, VerifyOtpDto } from './dto/otp.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
@@ -20,10 +21,21 @@ export class AuthController {
   @Post('login')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Đăng nhập người dùng bằng Email/SĐT và Mật khẩu (Supabase Cloud Auth)' })
-  @ApiResponse({ status: 200, description: 'Đăng nhập thành công, trả về access_token và profile' })
+  @ApiResponse({ status: 200, description: 'Đăng nhập thành công, trả về access_token, refresh_token và profile' })
   @ApiResponse({ status: 401, description: 'Tài khoản hoặc mật khẩu không chính xác' })
+  @ApiResponse({ status: 503, description: 'Mất kết nối tới dịch vụ xác thực Supabase' })
   async login(@Body() dto: LoginDto) {
     return this.authService.login(dto);
+  }
+
+  @Post('refresh')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Gia hạn phiên đăng nhập bằng refresh_token (BE3-13)' })
+  @ApiResponse({ status: 200, description: 'Gia hạn thành công, trả về cặp token mới và profile' })
+  @ApiResponse({ status: 401, description: 'Refresh token không hợp lệ hoặc đã hết hạn' })
+  @ApiResponse({ status: 503, description: 'Mất kết nối tới dịch vụ xác thực Supabase' })
+  async refresh(@Body() dto: RefreshTokenDto) {
+    return this.authService.refreshSession(dto.refresh_token);
   }
 
   @Post('otp/send')

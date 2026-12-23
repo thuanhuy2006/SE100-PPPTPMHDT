@@ -1,4 +1,10 @@
-import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  ConflictException,
+  InternalServerErrorException,
+} from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { pgrstQuote } from '../../core/supabase/postgrest-filter';
 import { CreateBranchDto } from './dto/create-branch.dto';
@@ -9,26 +15,24 @@ export class BranchesService {
   constructor(private supabaseService: SupabaseService) {}
 
   async findAll(includeInactive = false): Promise<any[]> {
-    try {
-      const client = this.supabaseService.getClient();
-      if (!client) return [];
-
-      let query = client.from('branches').select('*');
-
-      if (!includeInactive) {
-        query = query.eq('status', 'ACTIVE');
-      }
-
-      const { data, error } = await query.order('branch_name', { ascending: true });
-      if (error) {
-        console.warn('⚠️ [BranchesService.findAll] Supabase query warning:', error.message);
-        return [];
-      }
-      return data || [];
-    } catch (e: any) {
-      console.warn('⚠️ [BranchesService.findAll] Supabase exception:', e.message);
-      return [];
+    const client = this.supabaseService.getClient();
+    if (!client) {
+      throw new InternalServerErrorException('Kết nối CSDL Supabase chưa sẵn sàng');
     }
+
+    let query = client.from('branches').select('*');
+
+    if (!includeInactive) {
+      query = query.eq('status', 'ACTIVE');
+    }
+
+    const { data, error } = await query.order('branch_name', { ascending: true });
+    if (error) {
+      throw new InternalServerErrorException(
+        `Không thể lấy danh sách chi nhánh: ${error.message}`,
+      );
+    }
+    return data || [];
   }
 
   async findOne(branchId: string): Promise<any> {
@@ -158,28 +162,23 @@ export class BranchesService {
     const maxCapacity = branch?.max_capacity ?? 30;
 
     const client = this.supabaseService.getClient();
-    if (client) {
-      const { count, error } = await client
-        .from('vehicles')
-        .select('*', { count: 'exact', head: true })
-        .eq('current_branch_id', branchId)
-        .in('status', ['AVAILABLE', 'RESERVED', 'MAINTENANCE', 'CLEANING']);
-
-      if (!error && count !== null) {
-        const remainingSlots = Math.max(0, maxCapacity - count);
-        return {
-          canAccept: count + additionalVehicles <= maxCapacity,
-          currentCount: count,
-          maxCapacity,
-          remainingSlots,
-        };
-      }
-      if (error) {
-        console.warn('⚠️ [BranchesService.checkBranchCapacity] Count warning:', error.message);
-      }
+    if (!client) {
+      throw new InternalServerErrorException('Kết nối CSDL Supabase chưa sẵn sàng');
     }
 
-    const currentCount = 0;
+    const { count, error } = await client
+      .from('vehicles')
+      .select('*', { count: 'exact', head: true })
+      .eq('current_branch_id', branchId)
+      .in('status', ['AVAILABLE', 'RESERVED', 'MAINTENANCE', 'CLEANING']);
+
+    if (error) {
+      throw new InternalServerErrorException(
+        `Không thể kiểm tra sức chứa chi nhánh: ${error.message}`,
+      );
+    }
+
+    const currentCount = count ?? 0;
     const remainingSlots = Math.max(0, maxCapacity - currentCount);
     return {
       canAccept: currentCount + additionalVehicles <= maxCapacity,

@@ -488,3 +488,82 @@ ON CONFLICT ("vehicle_id") DO UPDATE SET
   "location_label" = EXCLUDED."location_label",
   "gps_status" = EXCLUDED."gps_status",
   "last_ping_at" = EXCLUDED."last_ping_at";
+
+
+-- ============================================================================
+-- MIGRATION 011b: BUCKET STORAGE RIÊNG TƯ CHO ẢNH GIẤY TỜ KYC
+-- ============================================================================
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES ('kyc-documents', 'kyc-documents', false, 10485760, ARRAY['image/jpeg', 'image/png', 'image/webp'])
+ON CONFLICT (id) DO NOTHING;
+
+DROP POLICY IF EXISTS "KYC owner insert" ON storage.objects;
+CREATE POLICY "KYC owner insert" ON storage.objects
+  FOR INSERT TO authenticated
+  WITH CHECK (bucket_id = 'kyc-documents' AND (storage.foldername(name))[1] = auth.uid()::text);
+
+DROP POLICY IF EXISTS "KYC owner select" ON storage.objects;
+CREATE POLICY "KYC owner select" ON storage.objects
+  FOR SELECT TO authenticated
+  USING (bucket_id = 'kyc-documents' AND (storage.foldername(name))[1] = auth.uid()::text);
+
+DROP POLICY IF EXISTS "KYC owner update" ON storage.objects;
+CREATE POLICY "KYC owner update" ON storage.objects
+  FOR UPDATE TO authenticated
+  USING (bucket_id = 'kyc-documents' AND (storage.foldername(name))[1] = auth.uid()::text);
+
+-- ============================================================================
+-- MIGRATION 012: MÃ OTP XÁC THỰC QUA EMAIL
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS "email_otps" (
+  "otp_id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "email" varchar(255) NOT NULL,
+  "purpose" varchar(20) NOT NULL CHECK ("purpose" IN ('REGISTER', 'RESET_PASSWORD')),
+  "code_hash" char(64) NOT NULL,
+  "expires_at" timestamptz NOT NULL,
+  "attempts" integer NOT NULL DEFAULT 0,
+  "consumed_at" timestamptz,
+  "created_at" timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS "idx_email_otps_lookup"
+  ON "email_otps" ("email", "purpose", "created_at" DESC);
+
+ALTER TABLE "email_otps" ENABLE ROW LEVEL SECURITY;
+
+-- ============================================================================
+-- MIGRATION 015: CHO PHÉP TRỐNG CCCD/GPLX & BỔ SUNG 3 KHO ẢNH STORAGE PRIVATE
+-- ============================================================================
+ALTER TABLE "customers"
+  ALTER COLUMN "id_number" DROP NOT NULL;
+
+UPDATE "customers" SET "id_number" = NULL WHERE "id_number" = '079201000999';
+UPDATE "customers" SET "license_number" = NULL WHERE "license_number" = 'A1-9999888';
+
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES
+  ('inspection-photos', 'inspection-photos', false, 10485760, ARRAY['image/jpeg', 'image/png', 'image/webp']),
+  ('incident-photos',   'incident-photos',   false, 10485760, ARRAY['image/jpeg', 'image/png', 'image/webp']),
+  ('evidence-photos',   'evidence-photos',   false, 10485760, ARRAY['image/jpeg', 'image/png', 'image/webp'])
+ON CONFLICT (id) DO NOTHING;
+
+-- ============================================================================
+-- MIGRATION 017: XỬ LÝ CẢNH BÁO SUPABASE SECURITY ADVISOR
+-- ============================================================================
+DO $$
+DECLARE
+  fn_sig text;
+  fn_list text[] := ARRAY[
+    'public.update_updated_at_column()',
+    'public.fn_auto_update_vehicle_location_on_return()',
+    'public.fn_auto_update_vehicle_on_transfer_completed()',
+    'public.fn_sync_vehicle_on_maintenance_change()',
+    'public.fn_apply_write_plan(jsonb)'
+  ];
+BEGIN
+  FOREACH fn_sig IN ARRAY fn_list LOOP
+    IF to_regprocedure(fn_sig) IS NOT NULL THEN
+      EXECUTE format('ALTER FUNCTION %s SET search_path = public', fn_sig);
+    END IF;
+  END LOOP;
+END $$;

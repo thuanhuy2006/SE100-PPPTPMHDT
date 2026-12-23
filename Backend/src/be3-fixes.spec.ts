@@ -1,0 +1,653 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  InternalServerErrorException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { SupabaseService } from './core/supabase/supabase.service';
+import { StorageService } from './core/supabase/storage.service';
+import { AuthService } from './core/auth/auth.service';
+import { JwtAuthGuard } from './core/auth/guards/jwt-auth.guard';
+import { RolesGuard } from './core/auth/guards/roles.guard';
+import { StaffsService } from './modules/staffs/staffs.service';
+import { CustomersService } from './modules/customers/customers.service';
+import { BranchesService } from './modules/branches/branches.service';
+import { VehiclesService } from './modules/vehicles/vehicles.service';
+import { VehicleModelsService } from './modules/vehicle-models/vehicle-models.service';
+import { PromotionsService } from './modules/promotions/promotions.service';
+import { ReportsService } from './modules/reports/reports.service';
+
+describe('BE3-09 -> BE3-19 Regression Tests (SANG)', () => {
+  describe('BE3-12: SupabaseService fail-fast on missing env', () => {
+    it('throws clear error when SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY is missing', () => {
+      const svc = new SupabaseService({
+        get: (key: string) => (key === 'SUPABASE_URL' ? '' : undefined),
+      } as any);
+      expect(() => svc.onModuleInit()).toThrow(/SUPABASE_URL/);
+      expect(() => svc.onModuleInit()).toThrow(/SUPABASE_SERVICE_ROLE_KEY/);
+    });
+
+    it('throws when SUPABASE_URL is not a valid http/https URL', () => {
+      const svc = new SupabaseService({
+        get: (key: string) =>
+          key === 'SUPABASE_URL' ? 'invalid-url' : 'some-key',
+      } as any);
+      expect(() => svc.onModuleInit()).toThrow(/SUPABASE_URL/);
+    });
+  });
+
+  describe('BE3-11: StorageService & Customers KYC signed URLs', () => {
+    it('rejects path traversal and creates signed upload/view URLs', async () => {
+      const createSignedUploadUrl = jest.fn().mockResolvedValue({
+        data: { path: 'u1/id_front.jpg', signedUrl: 'https://signed-upload', token: 'tok' },
+        error: null,
+      });
+      const createSignedUrl = jest.fn().mockResolvedValue({
+        data: { signedUrl: 'https://signed-view' },
+        error: null,
+      });
+      const storage = new StorageService({
+        getClient: () => ({
+          storage: { from: () => ({ createSignedUploadUrl, createSignedUrl }) },
+        }),
+      } as any);
+
+      await expect(
+        storage.createSignedUploadUrl('kyc-documents', '../escape.jpg'),
+      ).rejects.toThrow(BadRequestException);
+
+      const up = await storage.createSignedUploadUrl('kyc-documents', 'u1/id_front.jpg');
+      expect(up.signedUrl).toBe('https://signed-upload');
+
+      const view = await storage.createSignedViewUrl('kyc-documents', 'u1/id_front.jpg', 300);
+      expect(view).toBe('https://signed-view');
+
+      // Legacy absolute URL passes through unchanged
+      const legacy = await storage.createSignedViewUrl(
+        'kyc-documents',
+        'https://cdn.example.com/old.jpg',
+      );
+      expect(legacy).toBe('https://cdn.example.com/old.jpg');
+    });
+
+    it('allows STAFF to view customer KYC signed URLs, blocks other CUSTOMER with 403', async () => {
+      const customerRow = {
+        customer_id: 'cust-1',
+        user_id: 'uid-1',
+        id_front_image_url: 'uid-1/id_front.jpg',
+        id_back_image_url: null,
+        license_image_url: 'uid-1/license.jpg',
+      };
+      const supabase: any = {
+        getClient: () => ({
+          from: () => ({
+            select: () => ({
+              eq: () => ({
+                single: jest.fn().mockResolvedValue({ data: customerRow, error: null }),
+              }),
+            }),
+          }),
+        }),
+      };
+      const storage: any = {
+        createSignedViewUrl: jest.fn().mockImplementation(async (_b, p) => (p ? `signed://${p}` : null)),
+      };
+      const customersService = new CustomersService(supabase, storage);
+
+      const res = await customersService.getKycDocumentUrls('cust-1', {
+        role: 'STAFF',
+        profile: { id: 'staff-1' },
+      });
+      expect(res.id_front_url).toBe('signed://uid-1/id_front.jpg');
+      expect(res.id_back_url).toBeNull();
+      expect(res.license_url).toBe('signed://uid-1/license.jpg');
+
+      await expect(
+        customersService.getKycDocumentUrls('cust-1', {
+          role: 'CUSTOMER',
+          profile: { id: 'cust-OTHER' },
+        }),
+      ).rejects.toThrow(ForbiddenException);
+    });
+  });
+
+  describe('BE3-09: StaffsService.create creates Supabase Auth user & rolls back on insert error', () => {
+    it('creates auth user from email+password and inserts staff profile', async () => {
+      const createUser = jest.fn().mockResolvedValue({
+        data: { user: { id: 'auth-new-1' } },
+        error: null,
+      });
+      const deleteUser = jest.fn().mockResolvedValue({ error: null });
+      const insert = jest.fn().mockReturnValue({
+        select: () => ({
+          single: jest.fn().mockResolvedValue({
+            data: { staff_id: 's-1', user_id: 'auth-new-1', role: 'MANAGER' },
+            error: null,
+          }),
+        }),
+      });
+      const svc = new StaffsService({
+        getClient: () => ({ auth: { admin: { createUser, deleteUser } }, from: () => ({ insert }) }),
+      } as any);
+
+      const created = await svc.create({
+        full_name: 'Quản Lý Trạm 1',
+        phone: '0909111222',
+        email: 'Manager1@Motogo.vn',
+        password: 'TempPassword123',
+        role: 'MANAGER',
+        branch_id: 'b-1',
+      });
+
+      expect(createUser).toHaveBeenCalledWith(
+        expect.objectContaining({ email: 'manager1@motogo.vn', password: 'TempPassword123', email_confirm: true }),
+      );
+      expect(created.user_id).toBe('auth-new-1');
+      expect(deleteUser).not.toHaveBeenCalled();
+    });
+
+    it('deletes newly created auth user when staffs insert fails', async () => {
+      const createUser = jest.fn().mockResolvedValue({
+        data: { user: { id: 'auth-rollback-1' } },
+        error: null,
+      });
+      const deleteUser = jest.fn().mockResolvedValue({ error: null });
+      const insert = jest.fn().mockReturnValue({
+        select: () => ({
+          single: jest.fn().mockResolvedValue({ data: null, error: { message: 'duplicate phone' } }),
+        }),
+      });
+      const svc = new StaffsService({
+        getClient: () => ({ auth: { admin: { createUser, deleteUser } }, from: () => ({ insert }) }),
+      } as any);
+
+      await expect(
+        svc.create({
+          full_name: 'Staff Lỗi',
+          phone: '0909111222',
+          email: 'staff.err@motogo.vn',
+          password: 'TempPassword123',
+          role: 'STAFF',
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(deleteUser).toHaveBeenCalledWith('auth-rollback-1');
+    });
+  });
+
+  describe('BE3-10: AuthService.registerCustomer does not insert fake CCCD/GPLX', () => {
+    it('stores null for id_number and license_number when omitted', async () => {
+      let insertedPayload: any = null;
+      const client = {
+        from: jest.fn(() => ({
+          select: () => ({
+            or: () => ({
+              limit: () => Promise.resolve({ data: [], error: null }),
+            }),
+          }),
+          insert: (payload: any) => {
+            insertedPayload = payload;
+            return {
+              select: () => ({
+                single: () =>
+                  Promise.resolve({
+                    data: { customer_id: 'c-new', ...payload },
+                    error: null,
+                  }),
+              }),
+            };
+          },
+        })),
+        auth: {
+          admin: {
+            createUser: jest.fn().mockResolvedValue({
+              data: { user: { id: 'u-new' } },
+              error: null,
+            }),
+          },
+          signInWithPassword: jest.fn().mockResolvedValue({
+            data: { session: { access_token: 'at', refresh_token: 'rt' } },
+            error: null,
+          }),
+        },
+      };
+
+      const authService = new AuthService(
+        { getClient: () => client } as any,
+        { get: () => null } as any,
+        { verify: jest.fn().mockResolvedValue(undefined) } as any,
+      );
+
+      const res = await authService.registerCustomer({
+        fullName: 'Khách Mới',
+        phone: '0911222333',
+        email: 'new@example.com',
+        password: 'password123',
+        otpCode: '123456',
+      });
+
+      expect(insertedPayload.id_number).toBeNull();
+      expect(insertedPayload.license_number).toBeNull();
+      expect(res.refresh_token).toBe('rt');
+    });
+  });
+
+  describe('BE3-13 & BE3-19: Refresh token, 503 on connection errors, staff password reset, no user_metadata role', () => {
+    it('login returns 503 on Supabase network failure instead of 401 wrong password', async () => {
+      const client = {
+        auth: {
+          signInWithPassword: jest.fn().mockResolvedValue({
+            data: { user: null, session: null },
+            error: { name: 'AuthRetryableFetchError', message: 'fetch failed', status: 0 },
+          }),
+        },
+      };
+      const authService = new AuthService(
+        { getClient: () => client } as any,
+        { get: () => null } as any,
+        {} as any,
+      );
+
+      await expect(
+        authService.login({ identifier: 'a@b.com', password: 'secret' }),
+      ).rejects.toThrow(ServiceUnavailableException);
+    });
+
+    it('refreshSession returns fresh access_token & refresh_token', async () => {
+      const client = {
+        auth: {
+          refreshSession: jest.fn().mockResolvedValue({
+            data: {
+              session: { access_token: 'new-at', refresh_token: 'new-rt' },
+              user: { id: 'u-1' },
+            },
+            error: null,
+          }),
+        },
+        from: jest.fn((table: string) => ({
+          select: () => ({
+            or: () => ({
+              maybeSingle: () =>
+                Promise.resolve({
+                  data:
+                    table === 'staffs'
+                      ? { staff_id: 's-1', user_id: 'u-1', full_name: 'A', role: 'STAFF', status: 'ACTIVE' }
+                      : null,
+                  error: null,
+                }),
+            }),
+          }),
+        })),
+      };
+      const authService = new AuthService(
+        { getClient: () => client } as any,
+        { get: () => null } as any,
+        {} as any,
+      );
+
+      const res = await authService.refreshSession('old-rt');
+      expect(res.access_token).toBe('new-at');
+      expect(res.refresh_token).toBe('new-rt');
+      expect(res.user.role).toBe('STAFF');
+    });
+
+    it('JwtAuthGuard throws 503 when Supabase auth service is unreachable', async () => {
+      const guard = new JwtAuthGuard(
+        {
+          getClient: () => ({
+            auth: {
+              getUser: jest.fn().mockRejectedValue(new Error('fetch failed: ECONNREFUSED')),
+            },
+          }),
+        } as any,
+        { getCurrentUserProfile: jest.fn() } as any,
+      );
+
+      const ctx: any = {
+        switchToHttp: () => ({
+          getRequest: () => ({ headers: { authorization: 'Bearer some-token' } }),
+        }),
+      };
+
+      await expect(guard.canActivate(ctx)).rejects.toThrow(ServiceUnavailableException);
+    });
+
+    it('RolesGuard ignores user_metadata.role (BE3-19)', async () => {
+      const reflector = new Reflector();
+      jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue(['ADMIN']);
+      const guard = new RolesGuard(reflector, { getClient: () => null } as any);
+      const ctx: any = {
+        getHandler: jest.fn(),
+        getClass: jest.fn(),
+        switchToHttp: () => ({
+          getRequest: () => ({
+            user: { id: 'u-attacker', user_metadata: { role: 'ADMIN' } },
+          }),
+        }),
+      };
+
+      await expect(guard.canActivate(ctx)).rejects.toThrow(ForbiddenException);
+    });
+
+    it('forgotPassword & resetPassword support ACTIVE staff emails (BE3-19)', async () => {
+      const otp = {
+        send: jest.fn().mockResolvedValue(undefined),
+        verify: jest.fn().mockResolvedValue(undefined),
+      };
+      const updateUserById = jest.fn().mockResolvedValue({ error: null });
+      const client = {
+        from: jest.fn((table: string) => {
+          const chain: any = {};
+          for (const m of ['select', 'eq', 'limit']) chain[m] = () => chain;
+          chain.maybeSingle = async () => ({
+            data: table === 'staffs' ? { staff_id: 's-1', user_id: 'u-staff-1' } : null,
+            error: null,
+          });
+          return chain;
+        }),
+        auth: { admin: { updateUserById } },
+      };
+      const authService = new AuthService(
+        { getClient: () => client } as any,
+        { get: () => null } as any,
+        otp as any,
+      );
+
+      await authService.forgotPassword('staff@motogo.vn');
+      expect(otp.send).toHaveBeenCalledWith('staff@motogo.vn', 'RESET_PASSWORD');
+
+      await authService.resetPassword({
+        email: 'staff@motogo.vn',
+        otpCode: '123456',
+        newPassword: 'NewStaffPassword1',
+      });
+      expect(updateUserById).toHaveBeenCalledWith('u-staff-1', {
+        password: 'NewStaffPassword1',
+      });
+    });
+  });
+
+  describe('BE3-14: List and report services throw on DB error instead of returning [] / 0', () => {
+    const errorClient = {
+      from: () => {
+        const chain: any = Promise.resolve({ data: null, count: null, error: { message: 'Invalid API key' } });
+        for (const m of ['select', 'eq', 'neq', 'in', 'or', 'ilike', 'gte', 'lte', 'order']) {
+          chain[m] = () => chain;
+        }
+        return chain;
+      },
+    };
+    const errSupabase: any = { getClient: () => errorClient };
+
+    it('throws InternalServerErrorException across branches, customers, staffs, vehicles, models, reports', async () => {
+      await expect(new BranchesService(errSupabase).findAll()).rejects.toThrow(InternalServerErrorException);
+      await expect(new CustomersService(errSupabase).findAll()).rejects.toThrow(InternalServerErrorException);
+      await expect(new StaffsService(errSupabase).findAll()).rejects.toThrow(InternalServerErrorException);
+      await expect(new VehiclesService(errSupabase).findAll()).rejects.toThrow(InternalServerErrorException);
+      await expect(new VehicleModelsService(errSupabase).findAll()).rejects.toThrow(InternalServerErrorException);
+      await expect(new ReportsService(errSupabase).getDashboardSummary()).rejects.toThrow(InternalServerErrorException);
+      await expect(new ReportsService(errSupabase).getRevenueByBranch()).rejects.toThrow(InternalServerErrorException);
+    });
+  });
+
+  describe('BE3-15: CustomersService.create persists full KYC fields', () => {
+    it('saves date_of_birth, nationality, license_class, license dates, and image URLs', async () => {
+      let inserted: any = null;
+      const svc = new CustomersService({
+        getClient: () => ({
+          from: () => ({
+            insert: (rows: any[]) => {
+              inserted = rows[0];
+              return {
+                select: () => ({
+                  single: () => Promise.resolve({ data: { customer_id: 'c-1', ...inserted }, error: null }),
+                }),
+              };
+            },
+          }),
+        }),
+      } as any);
+
+      const created = await svc.create({
+        full_name: 'Trần Khách Quầy',
+        phone: '0909888777',
+        id_type: 'CCCD',
+        id_number: '079200012345',
+        date_of_birth: '2000-05-10',
+        nationality: 'VN',
+        license_number: '790123456789',
+        license_class: 'A2',
+        license_issue_date: '2022-01-01',
+        license_expiry_date: '2032-01-01',
+        id_front_image_url: 'u/front.jpg',
+        id_back_image_url: 'u/back.jpg',
+        license_image_url: 'u/gplx.jpg',
+      });
+
+      expect(created.license_class).toBe('A2');
+      expect(created.date_of_birth).toBe('2000-05-10');
+      expect(created.nationality).toBe('VN');
+      expect(created.license_expiry_date).toBe('2032-01-01');
+      expect(created.id_front_image_url).toBe('u/front.jpg');
+    });
+  });
+
+  describe('BE3-16: PromotionsService checks min_rental_days, branch, model & conditional increment', () => {
+    it('rejects 1-day rental for 3-day minimum promo, wrong branch, and wrong model', async () => {
+      const promo = {
+        promotion_id: 'p-1',
+        code: 'LONG3',
+        discount_type: 'PERCENTAGE',
+        discount_value: 20,
+        min_rental_amount: 0,
+        min_rental_days: 3,
+        applicable_branch_ids: ['b-1'],
+        applicable_model_ids: ['m-1'],
+        usage_limit: 10,
+        used_count: 1,
+        start_date: '2020-01-01',
+        end_date: '2030-12-31',
+        status: 'ACTIVE',
+      };
+      const svc = new PromotionsService({
+        getClient: () => ({
+          from: () => ({
+            select: () => ({
+              eq: () => ({
+                single: () => Promise.resolve({ data: promo, error: null }),
+              }),
+            }),
+          }),
+        }),
+      } as any);
+
+      await expect(
+        svc.validateAndCalculate({
+          code: 'LONG3',
+          total_rental_amount: 500000,
+          rental_days: 1,
+          branch_id: 'b-1',
+          model_ids: ['m-1'],
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        svc.validateAndCalculate({
+          code: 'LONG3',
+          total_rental_amount: 500000,
+          rental_days: 3,
+          branch_id: 'b-OTHER',
+          model_ids: ['m-1'],
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        svc.validateAndCalculate({
+          code: 'LONG3',
+          total_rental_amount: 500000,
+          rental_days: 3,
+          branch_id: 'b-1',
+          model_ids: ['m-OTHER'],
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      const ok = await svc.validateAndCalculate({
+        code: 'LONG3',
+        total_rental_amount: 500000,
+        rental_days: 3,
+        branch_id: 'b-1',
+        model_ids: ['m-1'],
+      });
+      expect(ok.discount_amount).toBe(100000);
+    });
+
+    it('incrementUsage throws ConflictException when usage_limit is reached', async () => {
+      const svc = new PromotionsService({
+        getClient: () => ({
+          from: () => ({
+            select: () => ({
+              eq: () => ({
+                single: () =>
+                  Promise.resolve({
+                    data: { used_count: 5, usage_limit: 5, status: 'ACTIVE' },
+                    error: null,
+                  }),
+              }),
+            }),
+          }),
+        }),
+      } as any);
+
+      await expect(svc.incrementUsage('p-1')).rejects.toThrow(ConflictException);
+    });
+  });
+
+  describe('BE3-17: ReportsService endDate normalization, INCIDENT_PROCESSING, and revenue-by-day', () => {
+    it('normalizes endDate to end of day and includes INCIDENT_PROCESSING in getRevenueByBranch', async () => {
+      let capturedLte: string | undefined;
+      let capturedStatuses: string[] | undefined;
+
+      const client = {
+        from: (table: string) => {
+          if (table === 'branches') {
+            return {
+              select: () => Promise.resolve({ data: [{ branch_id: 'b-1', branch_name: 'Q1' }], error: null }),
+            };
+          }
+          const chain: any = Promise.resolve({
+            data: [{ pickup_branch_id: 'b-1', total_rental_amount: 450000, status: 'INCIDENT_PROCESSING' }],
+            error: null,
+          });
+          chain.select = () => chain;
+          chain.in = (_col: string, vals: string[]) => {
+            capturedStatuses = vals;
+            return chain;
+          };
+          chain.gte = () => chain;
+          chain.lte = (_col: string, val: string) => {
+            capturedLte = val;
+            return chain;
+          };
+          return chain;
+        },
+      };
+
+      const reports = new ReportsService({ getClient: () => client } as any);
+      const res = await reports.getRevenueByBranch('2026-12-01', '2026-12-18');
+      expect(capturedLte).toBe('2026-12-18T23:59:59.999Z');
+      expect(capturedStatuses).toContain('INCIDENT_PROCESSING');
+      expect(res[0].total_revenue).toBe(450000);
+    });
+
+    it('getRevenueByDay groups agreements by Vietnam date (GMT+7)', async () => {
+      const client = {
+        from: () => {
+          const chain: any = Promise.resolve({
+            data: [
+              // 2026-12-18T18:00:00Z = 2026-12-19 01:00:00 GMT+7
+              { total_rental_amount: 300000, discount_amount: 50000, created_at: '2026-12-18T18:00:00Z' },
+              // 2026-12-19T05:00:00Z = 2026-12-19 12:00:00 GMT+7
+              { total_rental_amount: 200000, discount_amount: 0, created_at: '2026-12-19T05:00:00Z' },
+            ],
+            error: null,
+          });
+          for (const m of ['select', 'in', 'eq', 'gte', 'lte', 'order']) chain[m] = () => chain;
+          return chain;
+        },
+      };
+
+      const reports = new ReportsService({ getClient: () => client } as any);
+      const daily = await reports.getRevenueByDay({ startDate: '2026-12-18', endDate: '2026-12-19' });
+      expect(daily).toEqual([
+        {
+          date: '2026-12-19',
+          agreements_count: 2,
+          gross_revenue: 500000,
+          discount_amount: 50000,
+          net_revenue: 450000,
+        },
+      ]);
+    });
+  });
+
+  describe('BE3-18: VehicleModelsService includeInactive, description, and branchId filter', () => {
+    it('saves description on create and respects includeInactive & branchId in findAll', async () => {
+      let insertedPayload: any = null;
+      let statusFilterApplied = false;
+      let inFilterIds: string[] | null = null;
+
+      const client = {
+        from: (table: string) => {
+          if (table === 'vehicles') {
+            return {
+              select: () => ({
+                eq: () => ({
+                  neq: () =>
+                    Promise.resolve({ data: [{ model_id: 'm-1' }], error: null }),
+                }),
+              }),
+            };
+          }
+          const chain: any = {
+            select: () => chain,
+            eq: (col: string) => {
+              if (col === 'status') statusFilterApplied = true;
+              return chain;
+            },
+            in: (_col: string, ids: string[]) => {
+              inFilterIds = ids;
+              return chain;
+            },
+            order: () => Promise.resolve({ data: [{ model_id: 'm-1', status: 'INACTIVE' }], error: null }),
+            insert: (rows: any[]) => {
+              insertedPayload = rows[0];
+              return {
+                select: () => ({
+                  single: () => Promise.resolve({ data: { model_id: 'm-new', ...insertedPayload }, error: null }),
+                }),
+              };
+            },
+          };
+          return chain;
+        },
+      };
+
+      const svc = new VehicleModelsService({ getClient: () => client } as any);
+      const created = await svc.create({
+        model_name: 'Honda Lead',
+        brand: 'Honda',
+        vehicle_type: 'SCOOTER',
+        daily_rent_price: 160000,
+        description: 'Cốp rộng 37L',
+      });
+      expect(created.description).toBe('Cốp rộng 37L');
+
+      const list = await svc.findAll({ includeInactive: true, branchId: 'b-1' });
+      expect(statusFilterApplied).toBe(false);
+      expect(inFilterIds).toEqual(['m-1']);
+      expect(list).toHaveLength(1);
+    });
+  });
+});

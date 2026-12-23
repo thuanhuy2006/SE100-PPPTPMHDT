@@ -54,6 +54,29 @@ paths:
   # ============================================================================
   # AUTH & IDENTITY
   # ============================================================================
+  /auth/refresh:
+    post:
+      tags: [Auth & Identity]
+      summary: Refresh session using refresh_token (BE3-13)
+      operationId: refreshSession
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                refresh_token:
+                  type: string
+              required: [refresh_token]
+      responses:
+        '200':
+          description: Session refreshed successfully
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '503':
+          description: Supabase auth service unavailable
+
   /auth/me:
     get:
       tags: [Auth & Identity]
@@ -288,6 +311,12 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: includeInactive
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: List of models
@@ -442,6 +471,12 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: includeInactive
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
         - name: gpsStatus
           in: query
           required: false
@@ -750,6 +785,48 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CustomerEligibilityResponse'
+
+  /customers/{id}/kyc-documents:
+    get:
+      tags: [Customers]
+      summary: Get signed view URLs for customer KYC documents (BE3-11)
+      operationId: getCustomerKycDocuments
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          description: Signed URLs (5-minute TTL) for CCCD/Passport and GPLX photos
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+
+  /customers/{id}/kyc-documents/upload-url:
+    post:
+      tags: [Customers]
+      summary: Create signed upload URL for a customer KYC document photo (BE3-11)
+      operationId: createCustomerKycUploadUrl
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                document_side:
+                  type: string
+                  enum: [id_front, id_back, license]
+                file_ext:
+                  type: string
+                  example: jpg
+              required: [document_side]
+      responses:
+        '201':
+          description: Signed upload URL created
 
   # ============================================================================
   # STAFFS & ROLES
@@ -1957,6 +2034,33 @@ paths:
                 items:
                   $ref: '#/components/schemas/RevenueByBranchResponse'
 
+  /reports/revenue-by-day:
+    get:
+      tags: [Reports & Analytics]
+      summary: Get daily revenue breakdown grouped by YYYY-MM-DD in GMT+7 (BE3-17)
+      operationId: getRevenueByDay
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: branchId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: startDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: endDate
+          in: query
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: Daily revenue series
+
   /reports/operations:
     get:
       tags: [Reports & Analytics]
@@ -2049,6 +2153,12 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: includeInactive
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
         - name: status
           in: query
           required: false
@@ -2179,6 +2289,12 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: includeInactive
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
         - name: status
           in: query
           required: false
@@ -2925,6 +3041,7 @@ components:
         user_id:
           type: string
           format: uuid
+          description: Optional existing Supabase auth.users ID
         branch_id:
           type: string
           format: uuid
@@ -2934,11 +3051,16 @@ components:
           type: string
         email:
           type: string
+          format: email
+        password:
+          type: string
+          minLength: 6
+          description: Temporary password (required when user_id is omitted)
         role:
           type: string
           enum: [ADMIN, MANAGER, STAFF]
           default: STAFF
-      required: [user_id, full_name, phone, role]
+      required: [full_name, phone, email, role]
 
     UpdateStaffDto:
       type: object
@@ -3016,6 +3138,20 @@ components:
         min_rental_amount:
           type: number
           example: 400000
+        min_rental_days:
+          type: integer
+          minimum: 1
+          default: 1
+        applicable_model_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        applicable_branch_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
         usage_limit:
           type: integer
         start_date:
@@ -3073,6 +3209,17 @@ components:
         total_rental_amount:
           type: number
           example: 600000
+        rental_days:
+          type: integer
+          minimum: 1
+        branch_id:
+          type: string
+          format: uuid
+        model_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
       required: [code, total_rental_amount]
 
     PromotionCalculationResponse:

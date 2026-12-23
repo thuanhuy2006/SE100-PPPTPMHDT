@@ -343,6 +343,9 @@ export class RentalAgreementsService {
         const res = await this.promotionsService.validateAndCalculate({
           code: params.promotionCode,
           total_rental_amount: params.totalRentalAmount,
+          rental_days: params.rentalDays,
+          branch_id: params.branchId,
+          model_ids: params.modelIds,
         });
         return res;
       } catch (err) {

@@ -3,6 +3,7 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  InternalServerErrorException,
 } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { CreateVehicleDto } from './dto/create-vehicle.dto';
@@ -22,32 +23,27 @@ export class VehiclesService {
     const scopedBranchId = resolveScopedBranchId(callerUser, query?.branchId);
     const client = this.supabaseService.getClient();
     if (!client) {
-      return [];
+      throw new InternalServerErrorException('Kết nối CSDL Supabase chưa sẵn sàng');
     }
 
-    try {
-      let q = client
-        .from('vehicles')
-        .select('*, model:vehicle_models(*), branch:branches(*)');
+    let q = client
+      .from('vehicles')
+      .select('*, model:vehicle_models(*), branch:branches(*)');
 
-      if (scopedBranchId) q = q.eq('current_branch_id', scopedBranchId);
-      if (query?.modelId) q = q.eq('model_id', query.modelId);
-      if (query?.status) q = q.eq('status', query.status);
-      if (query?.licensePlate) q = q.ilike('license_plate', `%${query.licensePlate}%`);
+    if (scopedBranchId) q = q.eq('current_branch_id', scopedBranchId);
+    if (query?.modelId) q = q.eq('model_id', query.modelId);
+    if (query?.status) q = q.eq('status', query.status);
+    if (query?.licensePlate) q = q.ilike('license_plate', `%${query.licensePlate}%`);
 
-      const { data, error } = await q.order('created_at', { ascending: false });
+    const { data, error } = await q.order('created_at', { ascending: false });
 
-      if (error) {
-        console.warn('⚠️ [VehiclesService.findAll] Supabase query warning:', error.message);
-        return [];
-      }
-
-      // Return exactly what is in Supabase (empty array if 0 rows in database)
-      return data || [];
-    } catch (e: any) {
-      console.warn('⚠️ [VehiclesService.findAll] Supabase exception:', e.message);
-      return [];
+    if (error) {
+      throw new InternalServerErrorException(
+        `Không thể lấy danh sách xe: ${error.message}`,
+      );
     }
+
+    return data || [];
   }
 
   async findOne(vehicleId: string, callerUser?: BranchScopedUser): Promise<any> {

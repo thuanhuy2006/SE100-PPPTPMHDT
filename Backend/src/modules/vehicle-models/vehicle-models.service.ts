@@ -1,4 +1,10 @@
-import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  ConflictException,
+  InternalServerErrorException,
+} from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { CreateVehicleModelDto } from './dto/create-vehicle-model.dto';
 import { UpdateVehicleModelDto } from './dto/update-vehicle-model.dto';
@@ -7,30 +13,62 @@ import { UpdateVehicleModelDto } from './dto/update-vehicle-model.dto';
 export class VehicleModelsService {
   constructor(private supabaseService: SupabaseService) {}
 
-  async findAll(filters?: { type?: string; branchId?: string; status?: string }): Promise<any[]> {
-    try {
-      const client = this.supabaseService.getClient();
-      if (!client) return [];
+  async findAll(filters?: {
+    type?: string;
+    branchId?: string;
+    status?: string;
+    includeInactive?: boolean;
+  }): Promise<any[]> {
+    const client = this.supabaseService.getClient();
+    if (!client) {
+      throw new InternalServerErrorException('Kết nối CSDL Supabase chưa sẵn sàng');
+    }
 
-      let query = client.from('vehicle_models').select('*');
+    let branchModelIds: string[] | null = null;
+    if (filters?.branchId) {
+      const { data: branchVehicles, error: bvErr } = await client
+        .from('vehicles')
+        .select('model_id')
+        .eq('current_branch_id', filters.branchId)
+        .neq('status', 'DECOMMISSIONED');
 
-      const status = filters?.status || 'ACTIVE';
-      query = query.eq('status', status);
-
-      if (filters?.type && filters.type !== 'ALL') {
-        query = query.eq('vehicle_type', filters.type);
+      if (bvErr) {
+        throw new InternalServerErrorException(
+          `Không thể lọc dòng xe theo chi nhánh: ${bvErr.message}`,
+        );
       }
 
-      const { data, error } = await query.order('daily_rent_price', { ascending: true });
-      if (error) {
-        console.warn('⚠️ [VehicleModelsService.findAll] Supabase query warning:', error.message);
+      branchModelIds = Array.from(
+        new Set((branchVehicles || []).map((v: any) => v.model_id).filter(Boolean)),
+      );
+      if (branchModelIds.length === 0) {
         return [];
       }
-      return data || [];
-    } catch (e: any) {
-      console.warn('⚠️ [VehicleModelsService.findAll] Supabase exception:', e.message);
-      return [];
     }
+
+    let query = client.from('vehicle_models').select('*');
+
+    if (filters?.status) {
+      query = query.eq('status', filters.status);
+    } else if (!filters?.includeInactive) {
+      query = query.eq('status', 'ACTIVE');
+    }
+
+    if (filters?.type && filters.type !== 'ALL') {
+      query = query.eq('vehicle_type', filters.type);
+    }
+
+    if (branchModelIds) {
+      query = query.in('model_id', branchModelIds);
+    }
+
+    const { data, error } = await query.order('daily_rent_price', { ascending: true });
+    if (error) {
+      throw new InternalServerErrorException(
+        `Không thể lấy danh sách dòng xe: ${error.message}`,
+      );
+    }
+    return data || [];
   }
 
   async findOne(modelId: string): Promise<any> {
@@ -65,6 +103,7 @@ export class VehicleModelsService {
       displacement: dto.displacement,
       daily_rent_price: dto.daily_rent_price,
       thumbnail_url: dto.thumbnail_url || null,
+      description: dto.description ?? null,
       status: 'ACTIVE',
     };
 

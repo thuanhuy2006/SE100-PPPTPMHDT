@@ -61,9 +61,40 @@ Toàn bộ 12 bảng dữ liệu đều đã được kích hoạt tính năng *
    * Mọi thay đổi về cấu trúc bảng (thêm cột, sửa kiểu dữ liệu) phải được viết trong một file migration mới tiếp theo.
 3. **Cách áp dụng migration & seed vào Supabase**:
    * Mở giao diện **Supabase Dashboard** $\rightarrow$ **SQL Editor**.
-   * Nếu database của bạn đã chạy `001`–`003` và cần đồng bộ lên `011` + nạp dữ liệu mẫu một lần: mở [`Database/supabase_sync_and_seed.sql`](file:///c:/Github/SE100-PPPTPMHDT/Database/supabase_sync_and_seed.sql), dán toàn bộ vào SQL Editor và nhấn **RUN** (script hoàn toàn idempotent, chạy lại trên DB đã có `011` cũng an toàn).
-   * Hoặc chạy tuần tự các file trong `Database/migrations/` (`001` đến `011`, theo thứ tự ở mục 4 bên dưới) rồi chạy [`Database/seed.sql`](file:///c:/Github/SE100-PPPTPMHDT/Database/seed.sql).
-4. **Thứ tự migration hiện có và hai file số `010`**:
-   * Thứ tự chạy: `001` → `009` → `010_vehicle_gps_revoke_public_read.sql` → `010_maintenance_vehicle_sync_trigger.sql` → `011_atomic_write_plan.sql`.
-   * Có **hai file cùng số `010`** do hai PR được gộp song song. Hai file không phụ thuộc nhau (một file thu hồi quyền đọc GPS công khai, một file tạo trigger bảo dưỡng cần bảng của `009`), đều idempotent nên chạy theo thứ tự nào cũng được.
-   * **Không đổi tên** hai file này: cả hai đã được chạy tay trên Supabase chung, repo không có bảng theo dõi phiên bản migration, và theo nguyên tắc bất biến ở trên thì file đã chạy giữ nguyên. Migration tiếp theo dùng số **`012`**.
+   * Nếu database của bạn đã chạy `001`–`003` và cần đồng bộ lên mới nhất + nạp dữ liệu mẫu một lần: mở `Database/supabase_sync_and_seed.sql`, dán toàn bộ vào SQL Editor và nhấn **RUN** (script hoàn toàn idempotent, chạy lại nhiều lần vẫn an toàn).
+   * Hoặc chạy tuần tự các file trong `Database/migrations/` (theo thứ tự ở mục 4 bên dưới) rồi chạy `Database/seed.sql`.
+4. **Thứ tự migration hiện có**:
+   * `001_initial_schema.sql` → `009_maintenance_records.sql`
+   * `010_vehicle_gps_revoke_public_read.sql` và `010_maintenance_vehicle_sync_trigger.sql` (hai file cùng số `010` do hai PR gộp song song, không phụ thuộc nhau và đều idempotent; **không đổi tên** vì đã chạy trên Supabase chung)
+   * `011_atomic_write_plan.sql` và `011_kyc_documents_storage.sql` (hai file cùng số `011`, độc lập nhau)
+   * `012_email_otps.sql` (bảng mã OTP xác thực email khi đăng ký & quên mật khẩu)
+   * `015_nullable_kyc_and_storage_buckets.sql` (cho phép `customers.id_number` để trống, xóa số CCCD/GPLX giả, tạo 3 bucket private `inspection-photos`, `incident-photos`, `evidence-photos`)
+   * `017_security_advisor_hardening.sql` (cố định `search_path = public` cho các hàm Postgres và đảm bảo bật RLS toàn bộ bảng)
+   * *(Các số `013`, `014`, `016` đã được giữ chỗ theo bảng phân công trong `docs/backend-task-allocation.md`.)*
+
+---
+
+## 👤 5. Tạo tài khoản ADMIN đầu tiên trên Supabase
+
+Sau khi chạy migration trên project Supabase mới, tạo tài khoản quản trị viên đầu tiên theo 2 bước:
+
+1. **Tạo user trên Supabase Authentication**:
+   * Vào **Supabase Dashboard** → **Authentication** → **Users** → **Add user** → **Create new user**.
+   * Nhập email (vd. `admin@motogo.vn`) và mật khẩu, tick **Auto Confirm User**, rồi sao chép **User UID** (UUID).
+2. **Liên kết hồ sơ ADMIN trong bảng `staffs`** (chạy trong **SQL Editor**, thay `<USER_UID>` bằng UUID vừa sao chép):
+   ```sql
+   INSERT INTO public.staffs (user_id, branch_id, full_name, phone, email, role, status)
+   VALUES (
+     '<USER_UID>',
+     NULL,
+     'Quản Trị Viên Hệ Thống',
+     '0900000001',
+     'admin@motogo.vn',
+     'ADMIN',
+     'ACTIVE'
+   )
+   ON CONFLICT (user_id) DO UPDATE
+     SET role = 'ADMIN', status = 'ACTIVE';
+   ```
+3. **Bật bảo vệ mật khẩu đã lộ (Security Advisor)**:
+   * Vào **Supabase Dashboard** → **Authentication** → **Attack Protection** (hoặc **Settings**) và bật **Prevent the use of leaked passwords**.
