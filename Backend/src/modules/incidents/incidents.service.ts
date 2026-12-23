@@ -132,34 +132,42 @@ export class IncidentsService {
       resolvedVehicleId = items[0].vehicle_id || null;
     }
 
-    const { data: created, error: insertError } = await client
-      .from('incident_reports')
-      .insert({
-        agreement_id: dto.agreement_id,
-        item_id: resolvedItemId,
-        vehicle_id: resolvedVehicleId,
-        reported_by: dto.reported_by || user?.profile?.id || null,
-        occurred_at: dto.occurred_at || new Date().toISOString(),
-        location: dto.location || null,
-        description: dto.description,
-        photos: dto.photos || [],
-        severity: dto.severity || 'MEDIUM',
-        fault_party: dto.fault_party,
-        garage_quote_amount: dto.garage_quote_amount ?? 0,
-        status: 'OPEN',
-      })
-      .select('*')
-      .single();
-
-    if (insertError || !created) {
-      throw new BadRequestException(insertError?.message || 'Không thể tạo báo cáo sự cố');
-    }
-
-    if (agreement.status === 'CHECKED_OUT') {
-      await client
-        .from('rental_agreements')
-        .update({ status: 'INCIDENT_PROCESSING' })
-        .eq('agreement_id', dto.agreement_id);
+    // [BE1-13] Ghi sự cố và chuyển hợp đồng sang INCIDENT_PROCESSING trong MỘT transaction.
+    // Bước chặn đặt đầu: hợp đồng phải vẫn còn đang thuê lúc ghi (vừa được trả xe thì 409).
+    const results = await applyWritePlan(client, [
+      {
+        op: 'update',
+        table: 'rental_agreements',
+        label: 'agreement enters incident processing',
+        match: {
+          agreement_id: dto.agreement_id,
+          status: { in: ['CHECKED_OUT', 'INCIDENT_PROCESSING'] },
+        },
+        min_rows: 1,
+        values: { status: 'INCIDENT_PROCESSING' },
+      },
+      {
+        op: 'insert',
+        table: 'incident_reports',
+        values: {
+          agreement_id: dto.agreement_id,
+          item_id: resolvedItemId,
+          vehicle_id: resolvedVehicleId,
+          reported_by: dto.reported_by || user?.profile?.id || null,
+          occurred_at: dto.occurred_at || new Date().toISOString(),
+          location: dto.location || null,
+          description: dto.description,
+          photos: dto.photos || [],
+          severity: dto.severity || 'MEDIUM',
+          fault_party: dto.fault_party,
+          garage_quote_amount: dto.garage_quote_amount ?? 0,
+          status: 'OPEN',
+        },
+      },
+    ]);
+    const created = results[1];
+    if (!created) {
+      throw new BadRequestException('Không thể tạo báo cáo sự cố');
     }
 
     return created as IncidentReport;
