@@ -5,11 +5,15 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import { OperationsService } from './operations.service';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { VehiclesService } from '../vehicles/vehicles.service';
 import { DebtsService } from '../debts/debts.service';
 import { SurchargePoliciesService } from '../surcharge-policies/surcharge-policies.service';
+import { CheckoutAgreementDto } from './dto/checkout.dto';
+import { CheckinAgreementDto } from './dto/checkin.dto';
 
 describe('OperationsService (Field Inspection, Checkin Surcharge & Turnover)', () => {
   let service: OperationsService;
@@ -19,16 +23,83 @@ describe('OperationsService (Field Inspection, Checkin Surcharge & Turnover)', (
   let mockSurchargePoliciesService: any;
 
   let currentAgreementStatus = 'CONFIRMED';
-  let itemStatus: string | undefined;
+  let agreementItems: any[];
+  let vehiclesById: Record<string, any>;
   let rpcCalls: any[] = [];
+  let storageMock: any;
 
   beforeEach(async () => {
     currentAgreementStatus = 'CONFIRMED';
-    itemStatus = 'CHECKED_OUT';
+    agreementItems = [
+      {
+        item_id: 'item-1',
+        model_id: 'model-1',
+        vehicle_id: 'veh-1',
+        checkout_odometer: 12000,
+        daily_price: 150000,
+        status: 'RESERVED',
+      },
+    ];
+    vehiclesById = {
+      'veh-1': {
+        vehicle_id: 'veh-1',
+        model_id: 'model-1',
+        current_branch_id: 'branch-1',
+        odometer: 12000,
+        status: 'AVAILABLE',
+      },
+      'veh-2': {
+        vehicle_id: 'veh-2',
+        model_id: 'model-1',
+        current_branch_id: 'branch-1',
+        odometer: 8000,
+        status: 'AVAILABLE',
+      },
+      'veh-wrong-model': {
+        vehicle_id: 'veh-wrong-model',
+        model_id: 'model-999',
+        current_branch_id: 'branch-1',
+        odometer: 5000,
+        status: 'AVAILABLE',
+      },
+      'veh-wrong-branch': {
+        vehicle_id: 'veh-wrong-branch',
+        model_id: 'model-1',
+        current_branch_id: 'branch-999',
+        odometer: 5000,
+        status: 'AVAILABLE',
+      },
+    };
     rpcCalls = [];
+
+    storageMock = {
+      from: jest.fn().mockReturnValue({
+        createSignedUploadUrl: jest.fn().mockImplementation((path: string) =>
+          Promise.resolve({
+            data: {
+              path,
+              signedUrl: `https://storage.supabase.co/upload/sign/inspection-photos/${path}?token=up-tok`,
+              token: 'up-tok',
+            },
+            error: null,
+          }),
+        ),
+        createSignedUrls: jest.fn().mockImplementation((paths: string[]) =>
+          Promise.resolve({
+            data: paths.map((p) => ({
+              path: p,
+              signedUrl: `https://storage.supabase.co/object/sign/inspection-photos/${p}?token=view-tok`,
+              error: null,
+            })),
+            error: null,
+          }),
+        ),
+      }),
+    };
 
     mockSupabaseService = {
       getClient: jest.fn().mockReturnValue({
+        storage: storageMock,
         rpc: jest.fn().mockImplementation((fn: string, args: any) => {
           rpcCalls.push({ fn, ops: args.p_ops });
           return Promise.resolve({ data: [], error: null });
@@ -47,35 +118,12 @@ describe('OperationsService (Field Inspection, Checkin Surcharge & Turnover)', (
                         return_branch_id: 'branch-1',
                         expected_return_at: new Date(Date.now() + 86400000).toISOString(),
                         pickup_branch_id: 'branch-1',
-                        rental_agreement_items: [
-                          {
-                            item_id: 'item-1',
-                            vehicle_id: 'veh-1',
-                            checkout_odometer: 12000,
-                            daily_price: 150000,
-                            status: itemStatus,
-                          },
-                        ],
+                        rental_agreement_items: agreementItems,
                       },
                       error: null,
                     }),
                   ),
                 }),
-              }),
-              update: jest.fn().mockImplementation((updateData: any) => {
-                if (updateData.status) {
-                  currentAgreementStatus = updateData.status;
-                }
-                return {
-                  eq: jest.fn().mockReturnValue({
-                    select: jest.fn().mockReturnValue({
-                      single: jest.fn().mockResolvedValue({
-                        data: { agreement_id: 'agr-1', status: updateData.status || 'CHECKED_OUT' },
-                        error: null,
-                      }),
-                    }),
-                  }),
-                };
               }),
             };
           }
@@ -83,15 +131,12 @@ describe('OperationsService (Field Inspection, Checkin Surcharge & Turnover)', (
           if (table === 'vehicles') {
             return {
               select: jest.fn().mockReturnValue({
-                eq: jest.fn().mockReturnValue({
+                eq: jest.fn().mockImplementation((_col: string, id: string) => ({
                   single: jest.fn().mockResolvedValue({
-                    data: { vehicle_id: 'veh-1', odometer: 12000, status: 'AVAILABLE' },
-                    error: null,
+                    data: vehiclesById[id] || null,
+                    error: vehiclesById[id] ? null : { message: 'not found' },
                   }),
-                }),
-              }),
-              update: jest.fn().mockReturnValue({
-                eq: jest.fn().mockResolvedValue({ data: {}, error: null }),
+                })),
               }),
             };
           }
@@ -109,39 +154,17 @@ describe('OperationsService (Field Inspection, Checkin Surcharge & Turnover)', (
             };
           }
 
-          if (table === 'rental_agreement_items') {
-            return {
-              select: jest.fn().mockReturnValue({
-                eq: jest.fn().mockReturnValue({
-                  neq: jest.fn().mockResolvedValue({ data: [], error: null }),
-                }),
-              }),
-              update: jest.fn().mockReturnValue({
-                eq: jest.fn().mockResolvedValue({ data: {}, error: null }),
-              }),
-            };
-          }
-
           return {
             select: jest.fn().mockReturnThis(),
             eq: jest.fn().mockReturnThis(),
             single: jest.fn().mockResolvedValue({ data: {}, error: null }),
-            update: jest.fn().mockReturnValue({
-              eq: jest.fn().mockResolvedValue({ data: {}, error: null }),
-            }),
           };
         }),
       }),
     };
 
-    mockVehiclesService = {
-      findOne: jest.fn(),
-    };
-
-    mockDebtsService = {
-      create: jest.fn().mockResolvedValue({}),
-    };
-
+    mockVehiclesService = { findOne: jest.fn() };
+    mockDebtsService = { create: jest.fn().mockResolvedValue({}) };
     mockSurchargePoliciesService = {
       getActivePolicyMap: jest.fn().mockResolvedValue({
         HELMET_LOST: 150000,
@@ -186,7 +209,7 @@ describe('OperationsService (Field Inspection, Checkin Surcharge & Turnover)', (
         hasNewDamage: false,
       });
 
-      expect(res.lateFee).toBe(100000); // 200,000 * 0.5
+      expect(res.lateFee).toBe(100000);
       expect(res.totalSurcharge).toBe(100000);
     });
 
@@ -197,7 +220,7 @@ describe('OperationsService (Field Inspection, Checkin Surcharge & Turnover)', (
         hasNewDamage: false,
       });
 
-      expect(res.lateFee).toBe(150000); // ceil(8/24) = 1 day -> 150,000
+      expect(res.lateFee).toBe(150000);
       expect(res.totalSurcharge).toBe(150000);
     });
 
@@ -214,10 +237,10 @@ describe('OperationsService (Field Inspection, Checkin Surcharge & Turnover)', (
     it('[Rule 5] Tính đúng phụ thu mất phụ kiện & vệ sinh theo chính sách cấu hình', async () => {
       const res = await service.calculateCheckinSurcharge({
         dailyPrice: 150000,
-        missingHelmets: 1, // 150,000
-        missingRaincoats: 2, // 2 * 50,000 = 100,000
-        missingPhoneHolders: 1, // 100,000
-        isHeavyDirt: true, // 70,000
+        missingHelmets: 1,
+        missingRaincoats: 2,
+        missingPhoneHolders: 1,
+        isHeavyDirt: true,
         hasNewDamage: false,
       });
 
@@ -242,61 +265,297 @@ describe('OperationsService (Field Inspection, Checkin Surcharge & Turnover)', (
     });
   });
 
-  describe('checkoutAgreement (Check-out bàn giao xe)', () => {
-    it('Phải bàn giao xe thành công khi dữ liệu hợp lệ', async () => {
+  describe('BE2-11: Inspection Photos via Supabase Storage (inspection-photos)', () => {
+    it('Cấp Signed Upload URL đúng bucket inspection-photos cho nhân viên đúng chi nhánh', async () => {
+      const res = await service.createInspectionPhotoUploadUrl(
+        'agr-1',
+        { phase: 'checkout', item_id: 'item-1', content_type: 'image/jpeg', angle: 'front' },
+        { role: 'STAFF', branch_id: 'branch-1' },
+      );
+
+      expect(res.bucket).toBe('inspection-photos');
+      expect(res.path).toMatch(/^agr-1\/item-1\/checkout\/front-\d+-[a-f0-9]+\.jpg$/);
+      expect(res.signedUrl).toContain('upload/sign/inspection-photos');
+      expect(res.token).toBe('up-tok');
+    });
+
+    it('Chặn nhân viên chi nhánh khác xin link upload ảnh biên bản (403)', async () => {
+      await expect(
+        service.createInspectionPhotoUploadUrl(
+          'agr-1',
+          { phase: 'checkout', item_id: 'item-1' },
+          { role: 'STAFF', branch_id: 'branch-other' },
+        ),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('Chặn gửi ảnh base64 data URL trực tiếp trong JSON khi giao xe (400 & không ghi DB)', async () => {
+      await expect(
+        service.checkoutAgreement(
+          {
+            agreement_id: 'agr-1',
+            items: [
+              {
+                item_id: 'item-1',
+                vehicle_id: 'veh-1',
+                checkout_odometer: 12500,
+                checkout_photos: ['data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ=='],
+              },
+            ],
+          } as any,
+          'staff-1',
+        ),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(rpcCalls).toHaveLength(0);
+    });
+  });
+
+  describe('checkoutAgreement – BE2-12 & BE2-15 (Check-out nguyên tử, kiểm tra đủ xe & chữ ký)', () => {
+    it('Bàn giao xe thành công trong MỘT fn_apply_write_plan kèm storage path & chữ ký hai bên', async () => {
       const dto = {
         agreement_id: 'agr-1',
+        customer_signature: 'agr-1/item-1/checkout/customer_sig.png',
+        staff_signature: 'agr-1/item-1/checkout/staff_sig.png',
         items: [
           {
             item_id: 'item-1',
             vehicle_id: 'veh-1',
             checkout_odometer: 12500,
+            checkout_photos: [
+              'agr-1/item-1/checkout/front.jpg',
+              'agr-1/item-1/checkout/back.jpg',
+              'agr-1/item-1/checkout/left.jpg',
+              'agr-1/item-1/checkout/right.jpg',
+            ],
           },
         ],
       };
 
       const result = await service.checkoutAgreement(dto as any, 'staff-1');
+
       expect(result.success).toBe(true);
       expect(result.agreement_id).toBe('agr-1');
+      expect(rpcCalls).toHaveLength(1);
+      expect(rpcCalls[0].fn).toBe('fn_apply_write_plan');
+
+      const ops = rpcCalls[0].ops;
+      expect(ops[0]).toMatchObject({
+        op: 'update',
+        table: 'rental_agreements',
+        match: { agreement_id: 'agr-1', status: 'CONFIRMED' },
+        min_rows: 1,
+        values: expect.objectContaining({
+          status: 'CHECKED_OUT',
+          checkout_customer_signature: 'agr-1/item-1/checkout/customer_sig.png',
+          checkout_staff_signature: 'agr-1/item-1/checkout/staff_sig.png',
+        }),
+      });
+      expect(ops[1]).toMatchObject({
+        op: 'update',
+        table: 'rental_agreement_items',
+        match: { item_id: 'item-1', status: 'RESERVED' },
+        min_rows: 1,
+      });
+      expect(ops[2]).toMatchObject({
+        op: 'update',
+        table: 'vehicles',
+        match: { vehicle_id: 'veh-1', status: { in: ['AVAILABLE', 'RESERVED'] } },
+        min_rows: 1,
+        values: expect.objectContaining({ status: 'RENTED', odometer: 12500 }),
+      });
+    });
+
+    it('[BE2-12] Danh sách xe rỗng trả 400 và không ghi gì vào DB', async () => {
+      await expect(
+        service.checkoutAgreement({ agreement_id: 'agr-1', items: [] } as any, 'staff-1'),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(rpcCalls).toHaveLength(0);
+    });
+
+    it('[BE2-12] Giao thiếu 1 trong 2 xe chưa hủy trả 400 và không ghi gì vào DB', async () => {
+      agreementItems.push({
+        item_id: 'item-2',
+        model_id: 'model-1',
+        vehicle_id: 'veh-2',
+        daily_price: 150000,
+        status: 'RESERVED',
+      });
+
+      await expect(
+        service.checkoutAgreement(
+          {
+            agreement_id: 'agr-1',
+            items: [{ item_id: 'item-1', vehicle_id: 'veh-1', checkout_odometer: 12500 }],
+          } as any,
+          'staff-1',
+        ),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(rpcCalls).toHaveLength(0);
+    });
+
+    it('[BE2-12] Chặn giao xe sai dòng xe (model_id không khớp) và không ghi DB', async () => {
+      await expect(
+        service.checkoutAgreement(
+          {
+            agreement_id: 'agr-1',
+            items: [{ item_id: 'item-1', vehicle_id: 'veh-wrong-model', checkout_odometer: 12500 }],
+          } as any,
+          'staff-1',
+        ),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(rpcCalls).toHaveLength(0);
+    });
+
+    it('[BE2-12] Chặn giao xe đang ở chi nhánh khác (current_branch_id != pickup_branch_id)', async () => {
+      await expect(
+        service.checkoutAgreement(
+          {
+            agreement_id: 'agr-1',
+            items: [{ item_id: 'item-1', vehicle_id: 'veh-wrong-branch', checkout_odometer: 12500 }],
+          } as any,
+          'staff-1',
+        ),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(rpcCalls).toHaveLength(0);
     });
 
     it('Phải chặn bàn giao nếu xe chưa được gán biển số (thiếu vehicle_id)', async () => {
-      const dto = {
-        agreement_id: 'agr-1',
-        items: [
+      await expect(
+        service.checkoutAgreement(
           {
-            item_id: 'item-1',
-            vehicle_id: '',
-            checkout_odometer: 12500,
-          },
-        ],
-      };
+            agreement_id: 'agr-1',
+            items: [{ item_id: 'item-1', vehicle_id: '', checkout_odometer: 12500 }],
+          } as any,
+          'staff-1',
+        ),
+      ).rejects.toThrow(BadRequestException);
+      expect(rpcCalls).toHaveLength(0);
+    });
 
-      await expect(service.checkoutAgreement(dto as any, 'staff-1')).rejects.toThrow(
-        BadRequestException,
-      );
+    it('[BE2-12] DTO @ValidateNested bắt lỗi mảng rỗng và phần tử lồng nhau không hợp lệ', async () => {
+      const emptyCheckout = plainToInstance(CheckoutAgreementDto, {
+        agreement_id: '11111111-1111-4111-8111-111111111111',
+        items: [],
+      });
+      const emptyErrors = await validate(emptyCheckout);
+      expect(emptyErrors.length).toBeGreaterThan(0);
+
+      const badNestedCheckout = plainToInstance(CheckoutAgreementDto, {
+        agreement_id: '11111111-1111-4111-8111-111111111111',
+        items: [{ item_id: 'not-a-uuid', checkout_odometer: -10 }],
+      });
+      const nestedErrors = await validate(badNestedCheckout);
+      expect(nestedErrors.some((e) => e.property === 'items' && (e.children?.length || 0) > 0)).toBe(true);
+
+      const badNestedCheckin = plainToInstance(CheckinAgreementDto, {
+        agreement_id: '11111111-1111-4111-8111-111111111111',
+        items: [{ item_id: 'not-a-uuid', checkin_odometer: -1, cleaning_fee: -500 }],
+      });
+      const checkinErrors = await validate(badNestedCheckin);
+      expect(checkinErrors.some((e) => e.property === 'items' && (e.children?.length || 0) > 0)).toBe(true);
     });
   });
 
-  describe('checkinAgreement (Check-in nhận lại xe)', () => {
+  describe('checkinAgreement – BE2-15 & BE2-16 (Tách phí, chữ ký, due_date & khóa khách)', () => {
     beforeEach(() => {
       currentAgreementStatus = 'CHECKED_OUT';
+      agreementItems[0].status = 'CHECKED_OUT';
     });
 
-    it('Phải nhận lại xe thành công khi dữ liệu hợp lệ', async () => {
+    it('Phải nhận lại xe thành công khi dữ liệu hợp lệ (không phát sinh nợ -> không khóa khách)', async () => {
       const dto = {
         agreement_id: 'agr-1',
+        items: [{ item_id: 'item-1', checkin_odometer: 12650 }],
+      };
+
+      const result = await service.checkinAgreement(dto as any, 'staff-1');
+      expect(result.success).toBe(true);
+      expect(result.agreement_id).toBe('agr-1');
+
+      const ops = rpcCalls[0].ops;
+      expect(ops.find((o: any) => o.table === 'vehicles').values.status).toBe('CLEANING');
+      expect(ops.some((o: any) => o.table === 'customers')).toBe(false);
+    });
+
+    it('[BE2-15 + BE2-16] Thu phí vệ sinh (cleaning_fee) & mất phụ kiện (accessory_fee) KHÔNG chuyển xe sang MAINTENANCE; xe về CLEANING, tạo nợ có due_date & khóa khách', async () => {
+      const dto = {
+        agreement_id: 'agr-1',
+        customer_signature: 'agr-1/item-1/checkin/cust_sig.png',
+        staff_signature: 'agr-1/item-1/checkin/staff_sig.png',
         items: [
           {
             item_id: 'item-1',
             checkin_odometer: 12650,
+            cleaning_fee: 70000,
+            cleaning_reason: 'Bùn đất nặng',
+            accessory_fee: 150000,
+            accessory_reason: 'Mất 1 mũ bảo hiểm',
+            damage_penalty: 0,
           },
         ],
       };
 
       const result = await service.checkinAgreement(dto as any, 'staff-1');
       expect(result.success).toBe(true);
-      expect(result.agreement_id).toBe('agr-1');
+      expect(rpcCalls).toHaveLength(1);
+
+      const ops = rpcCalls[0].ops;
+      // Xe chỉ bẩn / thiếu phụ kiện -> về CLEANING, KHÔNG bị chuyển sang MAINTENANCE
+      const vehOp = ops.find((o: any) => o.table === 'vehicles');
+      expect(vehOp.values.status).toBe('CLEANING');
+
+      // Item lưu đủ tách loại phí
+      const itemOp = ops.find((o: any) => o.table === 'rental_agreement_items');
+      expect(itemOp.values).toMatchObject({
+        cleaning_fee: 70000,
+        accessory_fee: 150000,
+        damage_fee: 0,
+        penalty_amount: 220000,
+      });
+
+      // Chữ ký nhận xe lưu trên hợp đồng
+      const agOp = ops.find((o: any) => o.table === 'rental_agreements');
+      expect(agOp.values).toMatchObject({
+        status: 'COMPLETED',
+        checkin_customer_signature: 'agr-1/item-1/checkin/cust_sig.png',
+        checkin_staff_signature: 'agr-1/item-1/checkin/staff_sig.png',
+      });
+
+      // Tách 2 khoản công nợ kèm due_date mặc định (+7 ngày)
+      const debtOps = ops.filter((o: any) => o.table === 'receivable_debts');
+      expect(debtOps).toHaveLength(2);
+      expect(debtOps).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            values: expect.objectContaining({
+              debt_type: 'LOST_ACCESSORY',
+              amount: 150000,
+              due_date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+            }),
+          }),
+          expect.objectContaining({
+            values: expect.objectContaining({
+              debt_type: 'OTHER',
+              amount: 70000,
+              due_date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+            }),
+          }),
+        ]),
+      );
+
+      // Khách bị khóa is_restricted = true ngay trong cùng transaction
+      const custOp = ops.find((o: any) => o.table === 'customers');
+      expect(custOp).toMatchObject({
+        op: 'update',
+        table: 'customers',
+        match: { customer_id: 'cust-1' },
+        values: expect.objectContaining({ is_restricted: true }),
+      });
     });
 
     it('Phải nhận lại xe thành công khi hợp đồng ở trạng thái INCIDENT_PROCESSING và xe hỏng sang MAINTENANCE', async () => {
@@ -319,10 +578,8 @@ describe('OperationsService (Field Inspection, Checkin Surcharge & Turnover)', (
       expect(result.status).toBe('COMPLETED');
 
       const ops = rpcCalls[0].ops;
-      // Cả lần nhận xe là MỘT lời gọi RPC (một transaction)
       expect(rpcCalls).toHaveLength(1);
       expect(rpcCalls[0].fn).toBe('fn_apply_write_plan');
-      // Bước đầu là "giành" item đang CHECKED_OUT
       expect(ops[0]).toEqual(
         expect.objectContaining({
           table: 'rental_agreement_items',
@@ -330,7 +587,6 @@ describe('OperationsService (Field Inspection, Checkin Surcharge & Turnover)', (
           min_rows: 1,
         }),
       );
-      // Hợp đồng COMPLETED trước, xe hư đặt MAINTENANCE sau để không bị trigger đổi về CLEANING
       const agIdx = ops.findIndex((o: any) => o.table === 'rental_agreements');
       const vehIdx = ops.findIndex((o: any) => o.table === 'vehicles');
       expect(agIdx).toBeGreaterThan(0);
@@ -340,14 +596,16 @@ describe('OperationsService (Field Inspection, Checkin Surcharge & Turnover)', (
         expect.objectContaining({
           debt_type: 'DAMAGE_COMPENSATION',
           amount: 500000,
+          due_date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
           description: 'Broken side mirror and scratched headlight',
           status: 'UNPAID',
         }),
       );
+      expect(ops.find((o: any) => o.table === 'customers').values.is_restricted).toBe(true);
     });
 
     it('Chặn nhận trả lần hai cho xe đã CHECKED_IN (không tạo công nợ trùng)', async () => {
-      itemStatus = 'CHECKED_IN';
+      agreementItems[0].status = 'CHECKED_IN';
       const dto = {
         agreement_id: 'agr-1',
         items: [{ item_id: 'item-1', checkin_odometer: 12650, damage_penalty: 500000 }],
@@ -394,28 +652,25 @@ describe('OperationsService (Field Inspection, Checkin Surcharge & Turnover)', (
     it('Phải chặn checkin nếu ODO âm', async () => {
       const dto = {
         agreement_id: 'agr-1',
-        items: [
-          {
-            item_id: 'item-1',
-            checkin_odometer: -5,
-          },
-        ],
+        items: [{ item_id: 'item-1', checkin_odometer: -5 }],
       };
 
-      await expect(service.checkinAgreement(dto as any, 'staff-1')).rejects.toThrow(
-        BadRequestException,
-      );
+      await expect(service.checkinAgreement(dto as any, 'staff-1')).rejects.toThrow(BadRequestException);
     });
   });
 });
 
-describe('OperationsService.getInspection – BE2-09 (Biên bản giao nhận)', () => {
+describe('OperationsService.getInspection – BE2-09, BE2-11 & BE2-15 (Biên bản giao nhận)', () => {
   const agreementRow = {
     agreement_id: 'agr-1',
     customer_id: 'cust-1',
     pickup_branch_id: 'br-1',
     return_branch_id: 'br-1',
     status: 'COMPLETED',
+    checkout_customer_signature: 'agr-1/item-1/checkout/cust_sig.png',
+    checkout_staff_signature: 'agr-1/item-1/checkout/staff_sig.png',
+    checkin_customer_signature: 'agr-1/item-1/checkin/cust_sig.png',
+    checkin_staff_signature: 'agr-1/item-1/checkin/staff_sig.png',
     items: [
       {
         item_id: 'item-1',
@@ -423,11 +678,20 @@ describe('OperationsService.getInspection – BE2-09 (Biên bản giao nhận)',
         vehicle: { vehicle_id: 'veh-1', license_plate: '59A1-12345' },
         accessories: [{ name: 'Mũ bảo hiểm', quantity: 2 }],
         checkout_odometer: 12000,
-        checkout_photos: ['f.jpg', 'b.jpg', 'l.jpg', 'r.jpg'],
+        checkout_photos: [
+          'agr-1/item-1/checkout/f.jpg',
+          'agr-1/item-1/checkout/b.jpg',
+          'agr-1/item-1/checkout/l.jpg',
+          'agr-1/item-1/checkout/r.jpg',
+        ],
         checkout_staff_id: 'staff-1',
         checkin_odometer: 12350,
-        checkin_photos: ['f2.jpg'],
+        checkin_photos: ['agr-1/item-1/checkin/f2.jpg'],
         checkin_staff_id: 'staff-2',
+        late_fee: '0.00',
+        damage_fee: '0.00',
+        accessory_fee: '0.00',
+        cleaning_fee: '50000.00',
         penalty_amount: '50000.00',
       },
     ],
@@ -435,6 +699,20 @@ describe('OperationsService.getInspection – BE2-09 (Biên bản giao nhận)',
 
   const makeService = (agreement: any) => {
     const client = {
+      storage: {
+        from: jest.fn().mockReturnValue({
+          createSignedUrls: jest.fn().mockImplementation((paths: string[]) =>
+            Promise.resolve({
+              data: paths.map((p) => ({
+                path: p,
+                signedUrl: `https://signed.supabase.co/inspection-photos/${p}?token=abc`,
+                error: null,
+              })),
+              error: null,
+            }),
+          ),
+        }),
+      },
       from: jest.fn((table: string) => {
         if (table === 'rental_agreements') {
           return {
@@ -463,18 +741,25 @@ describe('OperationsService.getInspection – BE2-09 (Biên bản giao nhận)',
     return new OperationsService({ getClient: () => client } as any, {} as any, {} as any, {} as any);
   };
 
-  it('Trả về đủ Phiếu giao & Phiếu nhận kèm ảnh, phụ kiện, ODO và tên nhân viên', async () => {
+  it('Trả về đủ Phiếu giao & Phiếu nhận kèm Signed URLs (BE2-11), tách phí & chữ ký hai bên (BE2-15)', async () => {
     const res = await makeService(agreementRow).getInspection('agr-1', {
       role: 'STAFF',
       branch_id: 'br-1',
     } as any);
 
+    expect(res.checkout_customer_signature).toContain('signed.supabase.co/inspection-photos/agr-1/item-1/checkout/cust_sig.png');
+    expect(res.checkin_staff_signature).toContain('signed.supabase.co/inspection-photos/agr-1/item-1/checkin/staff_sig.png');
+
     const item = res.items[0];
     expect(item.checkout.odometer).toBe(12000);
     expect(item.checkout.photos).toHaveLength(4);
+    expect(item.checkout.photos[0]).toContain('https://signed.supabase.co/inspection-photos/agr-1/item-1/checkout/f.jpg');
+    expect(item.checkout.photo_paths).toHaveLength(4);
     expect(item.checkout.staff_name).toBe('NV Giao');
     expect(item.checkin.odometer).toBe(12350);
     expect(item.checkin.staff_name).toBe('NV Nhận');
+    expect(item.checkin.cleaning_fee).toBe(50000);
+    expect(item.checkin.damage_fee).toBe(0);
     expect(item.checkin.penalty_amount).toBe(50000);
     expect(item.accessories).toHaveLength(1);
   });

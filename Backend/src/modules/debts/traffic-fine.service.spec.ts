@@ -2,8 +2,8 @@ import { TrafficFineService, MockTrafficFineAdapter } from './traffic-fine.servi
 import { TrafficViolation } from '@shared/types';
 
 /**
- * Supabase giả lập trong bộ nhớ: vehicles, rental_agreement_items, receivable_debts.
- * Đủ để kiểm tra đối chiếu thời gian thuê & chống tạo nợ trùng khi quét lại.
+ * Supabase giả lập trong bộ nhớ: vehicles, rental_agreement_items, receivable_debts, customers.
+ * Đủ để kiểm tra đối chiếu thời gian thuê, khóa khách & chống tạo nợ trùng khi quét lại.
  */
 const buildDb = () => {
   const db = {
@@ -22,12 +22,14 @@ const buildDb = () => {
       },
     ],
     receivable_debts: [] as any[],
+    customers: [{ customer_id: 'cust-1', is_restricted: false }],
   };
 
   const client = {
     from: (table: keyof typeof db) => {
       const filters: ((row: any) => boolean)[] = [];
       let head = false;
+      let updatePayload: any = null;
       const chain: any = {
         select: (_c?: string, o?: any) => {
           head = !!o?.head;
@@ -48,11 +50,19 @@ const buildDb = () => {
           return chain;
         },
         insert: (row: any) => {
-          db[table].push({ debt_id: `d-${db.receivable_debts.length + 1}`, ...row });
+          (db[table] as any[]).push({ debt_id: `d-${db.receivable_debts.length + 1}`, ...row });
           return Promise.resolve({ error: null });
+        },
+        update: (payload: any) => {
+          updatePayload = payload;
+          return chain;
         },
         then: (ok: any, fail: any) => {
           const rows = (db[table] as any[]).filter((r) => filters.every((f) => f(r)));
+          if (updatePayload) {
+            rows.forEach((r) => Object.assign(r, updatePayload));
+            return Promise.resolve({ data: rows, error: null }).then(ok, fail);
+          }
           return Promise.resolve(head ? { count: rows.length, error: null } : { data: rows, error: null }).then(
             ok,
             fail,
@@ -65,7 +75,7 @@ const buildDb = () => {
   return { db, client };
 };
 
-describe('TrafficFineService – BE2-06 (Phạt nguội tự động)', () => {
+describe('TrafficFineService – BE2-06 & BE2-10 (Phạt nguội tự động)', () => {
   const violations: TrafficViolation[] = [
     {
       violation_code: 'CSGT-001',
@@ -83,17 +93,33 @@ describe('TrafficFineService – BE2-06 (Phạt nguội tự động)', () => {
     },
   ];
 
-  const makeService = () => {
+  const makeService = (withMockProvider = true) => {
     const { db, client } = buildDb();
     const service = new TrafficFineService(
       { getClient: () => client } as any,
       { get: () => undefined } as any,
     );
-    service.setProvider(new MockTrafficFineAdapter(violations));
+    if (withMockProvider) {
+      service.setProvider(new MockTrafficFineAdapter(violations));
+    }
     return { service, db };
   };
 
-  it('Khớp đúng khách đã thuê xe tại thời điểm vi phạm và sinh nợ TRAFFIC_FINE kèm evidence_url', async () => {
+  it('[BE2-10] Thiếu TRAFFIC_FINE_API_URL: bỏ qua quét, báo chưa cấu hình và không sinh công nợ giả', async () => {
+    const { service, db } = makeService(false);
+
+    const result = await service.scanAndSyncTrafficFines();
+
+    expect(result.scannedVehicles).toBe(0);
+    expect(result.violationsFound).toBe(0);
+    expect(result.debtsCreated).toBe(0);
+    expect(result.configured).toBe(false);
+    expect(result.message).toMatch(/chưa cấu hình/i);
+    expect(db.receivable_debts).toHaveLength(0);
+    expect(db.customers[0].is_restricted).toBe(false);
+  });
+
+  it('Khớp đúng khách đã thuê xe tại thời điểm vi phạm, sinh nợ TRAFFIC_FINE và khóa khách (BE2-16)', async () => {
     const { service, db } = makeService();
 
     const result = await service.scanAndSyncTrafficFines();
@@ -109,6 +135,7 @@ describe('TrafficFineService – BE2-06 (Phạt nguội tự động)', () => {
       evidence_url: 'https://csgt.vn/evidence/001.jpg',
       status: 'UNPAID',
     });
+    expect(db.customers[0].is_restricted).toBe(true);
   });
 
   it('Hạn thanh toán = hôm nay + 7 ngày', async () => {

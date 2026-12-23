@@ -3,6 +3,16 @@ import { SupabaseService } from '../../core/supabase/supabase.service';
 import { CreateDebtDto } from './dto/create-debt.dto';
 import { UpdateDebtDto } from './dto/update-debt.dto';
 import { ReceivableDebt } from '@shared/types';
+import { applyWritePlan } from '../../core/supabase/write-plan';
+
+const DEFAULT_DEBT_DUE_DAYS = 7;
+const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
+
+function computeDefaultDueDate(baseDate = new Date(), days = DEFAULT_DEBT_DUE_DAYS): string {
+  return new Date(baseDate.getTime() + VN_OFFSET_MS + days * 24 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 10);
+}
 
 /**
  * ============================================================================
@@ -115,33 +125,45 @@ export class DebtsService {
    * Create an outstanding claim against a customer for damages, lost helmets/accessories,
    * late return, or traffic camera violations.
    *
+   * Hardening (BE2-16):
+   * - Gán due_date mặc định (+7 ngày theo giờ Việt Nam) nếu không truyền.
+   * - Ghi công nợ UNPAID và bật customers.is_restricted = true trong cùng một applyWritePlan.
+   *
    * Steps:
    * 1. Insert `dto` into `receivable_debts` table with `status = 'UNPAID'`.
-   * 2. Return created debt record.
+   * 2. Set `customers.is_restricted = true` for `dto.customer_id`.
+   * 3. Return created debt record.
    */
   async create(dto: CreateDebtDto): Promise<ReceivableDebt> {
-    const { data, error } = await this.supabaseService
-      .getClient()
-      .from('receivable_debts')
-      .insert({
-        customer_id: dto.customer_id,
-        agreement_id: dto.agreement_id || null,
-        item_id: dto.item_id || null,
-        debt_type: dto.debt_type,
-        amount: dto.amount,
-        due_date: dto.due_date || null,
-        description: dto.description || null,
-        evidence_url: dto.evidence_url || null,
-        status: 'UNPAID',
-      })
-      .select()
-      .single();
+    const now = new Date();
+    const dueDate = dto.due_date || computeDefaultDueDate(now);
+    const debtValues = {
+      customer_id: dto.customer_id,
+      agreement_id: dto.agreement_id || null,
+      item_id: dto.item_id || null,
+      debt_type: dto.debt_type,
+      amount: dto.amount,
+      due_date: dueDate,
+      description: dto.description || null,
+      evidence_url: dto.evidence_url || null,
+      status: 'UNPAID',
+    };
 
-    if (error) {
-      throw new BadRequestException(`Không thể tạo công nợ: ${error.message}`);
-    }
+    const [created] = await applyWritePlan(this.supabaseService.getClient(), [
+      {
+        op: 'insert',
+        table: 'receivable_debts',
+        values: debtValues,
+      },
+      {
+        op: 'update',
+        table: 'customers',
+        match: { customer_id: dto.customer_id },
+        values: { is_restricted: true, updated_at: now.toISOString() },
+      },
+    ]);
 
-    return data as ReceivableDebt;
+    return (created || debtValues) as ReceivableDebt;
   }
 
   /**

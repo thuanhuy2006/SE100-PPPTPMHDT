@@ -101,32 +101,46 @@ const TRAFFIC_FINE_DUE_DAYS = 7;
 @Injectable()
 export class TrafficFineService {
   private readonly logger = new Logger(TrafficFineService.name);
-  private provider: TrafficFineProvider;
+  private provider: TrafficFineProvider | null;
 
   constructor(
     private readonly supabaseService: SupabaseService,
     private readonly configService: ConfigService,
   ) {
-    const apiUrl = this.configService.get<string>('TRAFFIC_FINE_API_URL');
+    const apiUrl = this.configService.get<string>('TRAFFIC_FINE_API_URL')?.trim();
+    // BE2-10: Không tự fallback sang MockTrafficFineAdapter khi thiếu URL để tránh sinh nợ giả trên DB thật.
     this.provider = apiUrl
       ? new HttpTrafficFineAdapter(apiUrl, this.configService.get<string>('TRAFFIC_FINE_API_KEY'))
-      : new MockTrafficFineAdapter();
+      : null;
   }
 
   /** Cho phép thay nguồn tra cứu (dùng trong unit test). */
-  setProvider(provider: TrafficFineProvider): void {
+  setProvider(provider: TrafficFineProvider | null): void {
     this.provider = provider;
   }
 
   /**
    * Steps:
-   * 1. Lấy danh sách biển số xe đang khai thác (hoặc 1 biển số cụ thể).
-   * 2. Gọi nguồn phạt nguội lấy danh sách vi phạm.
-   * 3. Đối chiếu violated_at nằm trong [actual_pickup_at, actual_return_at] của rental_agreement_items.
-   * 4. Chống trùng theo provider_violation_id hoặc (agreement_id + violated_at).
-   * 5. Tạo receivable_debts TRAFFIC_FINE, due_date = now + 7 ngày, kèm evidence_url.
+   * 1. Nếu chưa cấu hình TRAFFIC_FINE_API_URL -> bỏ qua và báo "chưa cấu hình" (không sinh nợ giả).
+   * 2. Lấy danh sách biển số xe đang khai thác (hoặc 1 biển số cụ thể).
+   * 3. Gọi nguồn phạt nguội lấy danh sách vi phạm.
+   * 4. Đối chiếu violated_at nằm trong [actual_pickup_at, actual_return_at] của rental_agreement_items.
+   * 5. Chống trùng theo provider_violation_id hoặc (agreement_id + violated_at).
+   * 6. Tạo receivable_debts TRAFFIC_FINE, due_date = now + 7 ngày, kèm evidence_url.
    */
   async scanAndSyncTrafficFines(licensePlate?: string): Promise<TrafficFineScanResult> {
+    if (!this.provider) {
+      const message = 'Chưa cấu hình nguồn tra cứu phạt nguội (TRAFFIC_FINE_API_URL)';
+      this.logger.warn(`[Traffic Fine] ${message} — bỏ qua quét.`);
+      return {
+        scannedVehicles: 0,
+        violationsFound: 0,
+        debtsCreated: 0,
+        configured: false,
+        message,
+      };
+    }
+
     const client = this.supabaseService.getClient();
 
     let vehicleQuery = client.from('vehicles').select('vehicle_id, license_plate');
@@ -234,6 +248,14 @@ export class TrafficFineService {
     });
     if (error) {
       throw new Error(error.message);
+    }
+
+    // BE2-16: Khách phát sinh nợ phạt nguội UNPAID -> đánh dấu hạn chế ngay
+    const customersTable = client.from('customers') as any;
+    if (customersTable && typeof customersTable.update === 'function') {
+      await customersTable
+        .update({ is_restricted: true, updated_at: new Date().toISOString() })
+        .eq('customer_id', customerId);
     }
     return true;
   }

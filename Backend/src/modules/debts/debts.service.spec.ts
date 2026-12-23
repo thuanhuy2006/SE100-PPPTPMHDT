@@ -6,8 +6,11 @@ import { SupabaseService } from '../../core/supabase/supabase.service';
 describe('DebtsService (Receivable Debts & Restriction Toggle)', () => {
   let service: DebtsService;
   let mockSupabaseService: any;
+  let rpcCalls: any[];
 
   beforeEach(async () => {
+    rpcCalls = [];
+
     const createSelectChain = () => {
       const chain: any = {
         single: jest.fn().mockResolvedValue({
@@ -22,6 +25,17 @@ describe('DebtsService (Receivable Debts & Restriction Toggle)', () => {
 
     mockSupabaseService = {
       getClient: jest.fn().mockReturnValue({
+        rpc: jest.fn().mockImplementation((fn: string, args: any) => {
+          rpcCalls.push({ fn, ops: args.p_ops });
+          const insertOp = args.p_ops.find((o: any) => o.op === 'insert');
+          return Promise.resolve({
+            data: [
+              insertOp ? { debt_id: 'd-1', ...insertOp.values } : { rows: 1 },
+              { rows: 1 },
+            ],
+            error: null,
+          });
+        }),
         from: jest.fn().mockReturnValue({
           select: jest.fn().mockImplementation(() => createSelectChain()),
           insert: jest.fn().mockImplementation((payload: any) => ({
@@ -31,6 +45,7 @@ describe('DebtsService (Receivable Debts & Restriction Toggle)', () => {
                   debt_id: 'd-1',
                   customer_id: payload.customer_id || 'c-1',
                   amount: payload.amount || 800000,
+                  due_date: payload.due_date,
                   status: payload.status || 'UNPAID',
                 },
                 error: null,
@@ -67,7 +82,7 @@ describe('DebtsService (Receivable Debts & Restriction Toggle)', () => {
   });
 
   describe('Receivable Debts Workflow', () => {
-    it('Phải tạo được khoản nợ phạt (TC-31) và đánh dấu UNPAID', async () => {
+    it('Phải tạo được khoản nợ phạt (TC-31), đặt due_date mặc định & khóa khách is_restricted = true (BE2-16)', async () => {
       const created = await service.create({
         customer_id: 'c-1',
         agreement_id: 'agr-1',
@@ -79,6 +94,45 @@ describe('DebtsService (Receivable Debts & Restriction Toggle)', () => {
       expect(created.status).toBe('UNPAID');
       expect(created.amount).toBe(800000);
       expect(created.customer_id).toBe('c-1');
+      expect(created.due_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+
+      expect(rpcCalls).toHaveLength(1);
+      expect(rpcCalls[0].fn).toBe('fn_apply_write_plan');
+      expect(rpcCalls[0].ops).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            op: 'insert',
+            table: 'receivable_debts',
+            values: expect.objectContaining({
+              customer_id: 'c-1',
+              status: 'UNPAID',
+              due_date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+            }),
+          }),
+          expect.objectContaining({
+            op: 'update',
+            table: 'customers',
+            match: { customer_id: 'c-1' },
+            values: expect.objectContaining({ is_restricted: true }),
+          }),
+        ]),
+      );
+    });
+
+    it('[BE2-16] Giữ nguyên due_date khi truyền tường minh và vẫn khóa khách', async () => {
+      const created = await service.create({
+        customer_id: 'c-1',
+        debt_type: 'OTHER',
+        amount: 200000,
+        due_date: '2027-01-15',
+      });
+
+      expect(created.due_date).toBe('2027-01-15');
+      expect(rpcCalls[0].ops[1]).toMatchObject({
+        table: 'customers',
+        match: { customer_id: 'c-1' },
+        values: expect.objectContaining({ is_restricted: true }),
+      });
     });
 
     it('Phải cập nhật trạng thái nợ thành PAID khi khách thanh toán', async () => {
@@ -126,7 +180,7 @@ const buildChainClient = (results: Record<string, any>) => {
   return { client, calls };
 };
 
-describe('DebtsService – BE2-09 (summary, cancel, customer ownership)', () => {
+describe('DebtsService – BE2-09 & BE2-16 (summary, cancel, auto-unlock, customer ownership)', () => {
   const makeService = async (results: Record<string, any>) => {
     const { client, calls } = buildChainClient(results);
     const module: TestingModule = await Test.createTestingModule({
@@ -159,6 +213,22 @@ describe('DebtsService – BE2-09 (summary, cancel, customer ownership)', () => 
 
     const debtUpdate = calls.find((c) => c.table === 'receivable_debts' && c.method === 'update');
     expect(debtUpdate?.args[0].status).toBe('CANCELLED');
+    const customerUpdate = calls.find((c) => c.table === 'customers' && c.method === 'update');
+    expect(customerUpdate?.args[0].is_restricted).toBe(false);
+  });
+
+  it('[BE2-16] Trả hết nợ (PAID) tự động gỡ is_restricted = false cho khách', async () => {
+    const { service, calls } = await makeService({
+      receivable_debts: {
+        data: { debt_id: 'd-1', customer_id: 'c-1', status: 'UNPAID' },
+        count: 0,
+        error: null,
+      },
+      customers: { data: null, error: null },
+    });
+
+    await service.update('d-1', { status: 'PAID' });
+
     const customerUpdate = calls.find((c) => c.table === 'customers' && c.method === 'update');
     expect(customerUpdate?.args[0].is_restricted).toBe(false);
   });

@@ -386,6 +386,7 @@ export type CancelReason =
   | 'CUSTOMER_CANCELLED'
   | 'NO_SHOW'
   | 'PAYMENT_FAILED'
+  | 'DEPOSIT_EXPIRED'
   | 'CUSTOMER_FAULT'
   | 'COMPANY_FAULT';
 
@@ -409,6 +410,10 @@ export interface RentalAgreementItem {
   checkin_staff_id?: string | null;
   actual_pickup_at?: string | null;
   actual_return_at?: string | null;
+  late_fee?: number;
+  damage_fee?: number;
+  accessory_fee?: number;
+  cleaning_fee?: number;
   penalty_amount: number;
   model?: VehicleModel;
   vehicle?: Vehicle;
@@ -431,6 +436,10 @@ export interface RentalAgreement {
   status: AgreementStatus;
   cancel_reason?: CancelReason | string | null;
   booking_expires_at?: string | null;
+  checkout_customer_signature?: string | null;
+  checkout_staff_signature?: string | null;
+  checkin_customer_signature?: string | null;
+  checkin_staff_signature?: string | null;
   note?: string | null;
   created_at: string;
   items?: RentalAgreementItem[];
@@ -454,7 +463,6 @@ export interface CreateBookingDto {
   promotion_code?: string;
   rental_channel?: RentalChannel;
   immediate_checkout?: boolean;
-  buffer_days?: number;
   items: BookingItemDto[];
   note?: string;
 }
@@ -572,6 +580,8 @@ export interface CheckoutItemDto {
 export interface CheckoutAgreementDto {
   agreement_id: string;
   items: CheckoutItemDto[];
+  customer_signature?: string;
+  staff_signature?: string;
 }
 
 export interface CheckinItemDto {
@@ -580,12 +590,32 @@ export interface CheckinItemDto {
   checkin_condition?: string;
   checkin_photos?: string[];
   damage_penalty?: number;
+  cleaning_fee?: number;
+  accessory_fee?: number;
   penalty_reason?: string;
+  cleaning_reason?: string;
+  accessory_reason?: string;
 }
 
 export interface CheckinAgreementDto {
   agreement_id: string;
   items: CheckinItemDto[];
+  customer_signature?: string;
+  staff_signature?: string;
+}
+
+export interface CreateInspectionPhotoUploadUrlDto {
+  phase: 'checkout' | 'checkin';
+  item_id: string;
+  content_type?: 'image/jpeg' | 'image/png' | 'image/webp';
+  angle?: string;
+}
+
+export interface SignedUploadUrlResponse {
+  bucket: string;
+  path: string;
+  signedUrl: string;
+  token: string;
 }
 
 export interface InspectionResponse {
@@ -598,6 +628,7 @@ export interface InspectionSide {
   odometer?: number | null;
   condition?: string | null;
   photos: string[];
+  photo_paths?: string[];
   staff_id?: string | null;
   staff_name?: string | null;
   at?: string | null;
@@ -612,13 +643,23 @@ export interface AgreementInspection {
   return_branch_id: string;
   expected_pickup_at: string;
   expected_return_at: string;
+  checkout_customer_signature?: string | null;
+  checkout_staff_signature?: string | null;
+  checkin_customer_signature?: string | null;
+  checkin_staff_signature?: string | null;
   items: {
     item_id: string;
     status: string;
     vehicle: { vehicle_id: string; license_plate: string; model_id: string } | null;
     accessories: { name: string; quantity: number }[];
     checkout: InspectionSide;
-    checkin: InspectionSide & { penalty_amount: number };
+    checkin: InspectionSide & {
+      penalty_amount: number;
+      late_fee?: number;
+      damage_fee?: number;
+      accessory_fee?: number;
+      cleaning_fee?: number;
+    };
   }[];
 }
 
@@ -649,6 +690,7 @@ export interface PaymentTransaction {
   related_transaction_id?: string | null;
   reason?: string | null;
   created_by?: string | null;
+  expires_at?: string | null;
   created_at: string;
 }
 
@@ -699,6 +741,12 @@ export interface PaymentResponse extends PaymentTransaction {
 export interface VnPayCallbackResult {
   success: boolean;
   message: string;
+  refund_required?: boolean;
+}
+
+export interface VnPayIpnResponse {
+  RspCode: '00' | '01' | '02' | '04' | '97' | '99';
+  Message: string;
 }
 
 // ----------------------------------------------------------------------------
@@ -741,6 +789,16 @@ export interface TrafficFineScanResult {
   scannedVehicles: number;
   violationsFound: number;
   debtsCreated: number;
+  configured?: boolean;
+  message?: string;
+}
+
+export interface SchedulerAlertsSummary {
+  insuranceExpiring: any[];
+  maintenanceDue: any[];
+  overdueAgreements: any[];
+  overdueDebts: any[];
+  pendingRefunds: any[];
 }
 
 export interface CreateDebtDto {
@@ -842,6 +900,12 @@ export interface ReceiveTransferItemDto {
 
 export interface ReceiveTransferOrderDto {
   items: ReceiveTransferItemDto[];
+  /**
+   * [BE1-12] Xe đã xuất bến nhưng không đến trạm đích: hạng mục MISSING, xe LOST.
+   * Mọi xe đã xuất bến phải nằm trong `items` hoặc danh sách này.
+   */
+  missing_vehicle_ids?: string[];
+  missing_note?: string;
 }
 
 export interface BranchAlertItem {

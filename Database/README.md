@@ -68,9 +68,11 @@ Toàn bộ 12 bảng dữ liệu đều đã được kích hoạt tính năng *
    * `010_vehicle_gps_revoke_public_read.sql` và `010_maintenance_vehicle_sync_trigger.sql` (hai file cùng số `010` do hai PR gộp song song, không phụ thuộc nhau và đều idempotent; **không đổi tên** vì đã chạy trên Supabase chung)
    * `011_atomic_write_plan.sql` và `011_kyc_documents_storage.sql` (hai file cùng số `011`, độc lập nhau)
    * `012_email_otps.sql` (bảng mã OTP xác thực email khi đăng ký & quên mật khẩu)
-   * `015_nullable_kyc_and_storage_buckets.sql` (cho phép `customers.id_number` để trống, xóa số CCCD/GPLX giả, tạo 3 bucket private `inspection-photos`, `incident-photos`, `evidence-photos`)
-   * `017_security_advisor_hardening.sql` (cố định `search_path = public` cho các hàm Postgres và đảm bảo bật RLS toàn bộ bảng)
-   * *(Các số `013`, `014`, `016` đã được giữ chỗ theo bảng phân công trong `docs/backend-task-allocation.md`.)*
+   * `013_transfer_orders_write_plan.sql` (*đã chạy trên Supabase chung ngày 23/12/2026*) (THUẬN — BE1-12): cho `fn_apply_write_plan` ghi `transfer_orders`, `transfer_order_items`. Chạy sau `011_atomic_write_plan.sql`.
+   * `014_booking_locked_create.sql` (*đã chạy trên Supabase chung ngày 23/12/2026*) (THUẬN — BE1-09): hàm `fn_create_booking_locked`, tạo đơn có khóa theo (chi nhánh, dòng xe). Chạy sau `013`.
+   * `015_nullable_kyc_and_storage_buckets.sql` (SANG — BE3-10, BE3-11): cho phép `customers.id_number` để trống, xóa số CCCD/GPLX giả, tạo 3 bucket private `inspection-photos`, `incident-photos`, `evidence-photos`.
+   * `016_operations_payments_scheduler_hardening.sql` (*đã chạy trên Supabase chung ngày 23/12/2026*) (TRẠNG — `BE2-11`, `BE2-13`, `BE2-15`, `BE2-18`): tạo bucket riêng tư `inspection-photos`, tách cột phí (`late_fee`, `damage_fee`, `accessory_fee`, `cleaning_fee`), thêm 4 cột chữ ký giao/nhận trên `rental_agreements`, thêm `expires_at` + unique index hoàn tiền trên `payment_transactions`, và cập nhật lý do `DEPOSIT_EXPIRED` cho đơn hết hạn cọc.
+   * `017_security_advisor_hardening.sql` (SANG — BE3-19): cố định `search_path = public` cho các hàm Postgres và đảm bảo bật RLS toàn bộ bảng.
 
 ---
 

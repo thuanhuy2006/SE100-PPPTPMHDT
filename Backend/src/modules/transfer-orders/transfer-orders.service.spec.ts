@@ -384,4 +384,187 @@ describe('TransferOrdersService', () => {
       BadRequestException,
     );
   });
+  describe('BE1-12: transfer steps are written as one plan and every dispatched vehicle is accounted for', () => {
+    async function inTransitOrder(mock: ReturnType<typeof createMockTransferSupabase>, vehicleIds: string[]) {
+      const service = new TransferOrdersService(mock.supabaseService as any, mock.branchesService as any);
+      const order = await service.createTransferOrder(
+        { from_branch_id: 'bB', to_branch_id: 'bA', vehicle_ids: vehicleIds },
+        'staff-1',
+      );
+      await service.approveTransferOrder(order.transfer_order_id, 'manager-1');
+      await service.dispatchTransfer(order.transfer_order_id, {
+        items: vehicleIds.map((id) => ({ vehicle_id: id, odometer_at_dispatch: 1500 })),
+      });
+      return { service, orderId: order.transfer_order_id as string };
+    }
+    const vehicle = (mock: any, id: string) => mock.db.vehicles.find((v: any) => v.vehicle_id === id);
+    const item = (mock: any, id: string) => mock.db.transfer_order_items.find((i: any) => i.vehicle_id === id);
+
+    it('receiving 2 of 3 vehicles needs the third declared missing, which then ends LOST instead of stuck IN_TRANSIT', async () => {
+      const mock = createMockTransferSupabase();
+      const { service, orderId } = await inTransitOrder(mock, ['v3', 'v4', 'v5']);
+
+      await assert.rejects(
+        () =>
+          service.receiveTransfer(orderId, {
+            items: [
+              { vehicle_id: 'v3', odometer_at_receipt: 1510 },
+              { vehicle_id: 'v4', odometer_at_receipt: 1510 },
+            ],
+          }),
+        BadRequestException,
+      );
+      // Nothing written by the rejected request
+      assert.equal(mock.db.transfer_orders[0].status, 'IN_TRANSIT');
+      assert.equal(item(mock, 'v3').status, 'DISPATCHED');
+
+      const res = await service.receiveTransfer(orderId, {
+        items: [
+          { vehicle_id: 'v3', odometer_at_receipt: 1510 },
+          { vehicle_id: 'v4', odometer_at_receipt: 1510 },
+        ],
+        missing_vehicle_ids: ['v5'],
+      });
+      assert.equal(res.status, 'COMPLETED');
+      assert.deepEqual(res.missing_vehicle_ids, ['v5']);
+      assert.equal(item(mock, 'v5').status, 'MISSING');
+      assert.equal(vehicle(mock, 'v5').status, 'LOST');
+      assert.equal(vehicle(mock, 'v5').current_branch_id, 'bB');
+      assert.equal(vehicle(mock, 'v3').status, 'AVAILABLE');
+      assert.equal(vehicle(mock, 'v3').current_branch_id, 'bA');
+    });
+
+    it('rejects receiving twice and declaring a vehicle both received and missing', async () => {
+      const mock = createMockTransferSupabase();
+      const { service, orderId } = await inTransitOrder(mock, ['v3', 'v4']);
+
+      await assert.rejects(
+        () =>
+          service.receiveTransfer(orderId, {
+            items: [
+              { vehicle_id: 'v3', odometer_at_receipt: 1510 },
+              { vehicle_id: 'v4', odometer_at_receipt: 1510 },
+            ],
+            missing_vehicle_ids: ['v4'],
+          }),
+        BadRequestException,
+      );
+
+      const body = {
+        items: [
+          { vehicle_id: 'v3', odometer_at_receipt: 1510 },
+          { vehicle_id: 'v4', odometer_at_receipt: 1510 },
+        ],
+      };
+      await service.receiveTransfer(orderId, body);
+      await assert.rejects(() => service.receiveTransfer(orderId, body), BadRequestException);
+    });
+
+    it('approval returns 409 and reserves nothing when one vehicle was taken meanwhile', async () => {
+      const mock = createMockTransferSupabase();
+      const service = new TransferOrdersService(mock.supabaseService as any, mock.branchesService as any);
+      const order = await service.createTransferOrder(
+        { from_branch_id: 'bB', to_branch_id: 'bA', vehicle_ids: ['v3', 'v4'] },
+        'staff-1',
+      );
+      // A rental took v4 after the transfer order was created
+      vehicle(mock, 'v4').status = 'RESERVED';
+
+      await assert.rejects(() => service.approveTransferOrder(order.transfer_order_id, 'manager-1'), ConflictException);
+      assert.equal(mock.db.transfer_orders[0].status, 'PENDING');
+    });
+
+    it('dispatch releases approved vehicles that were not loaded, so they do not stay RESERVED', async () => {
+      const mock = createMockTransferSupabase();
+      const service = new TransferOrdersService(mock.supabaseService as any, mock.branchesService as any);
+      const order = await service.createTransferOrder(
+        { from_branch_id: 'bB', to_branch_id: 'bA', vehicle_ids: ['v3', 'v4'] },
+        'staff-1',
+      );
+      await service.approveTransferOrder(order.transfer_order_id, 'manager-1');
+      const res = await service.dispatchTransfer(order.transfer_order_id, {
+        items: [{ vehicle_id: 'v3', odometer_at_dispatch: 1500 }],
+      });
+
+      assert.deepEqual(res.left_behind_vehicle_ids, ['v4']);
+      assert.equal(vehicle(mock, 'v3').status, 'IN_TRANSIT');
+      assert.equal(vehicle(mock, 'v4').status, 'AVAILABLE');
+      assert.equal(item(mock, 'v4').status, 'CANCELLED');
+
+      // Second dispatch of the same order is blocked
+      await assert.rejects(
+        () => service.dispatchTransfer(order.transfer_order_id, { items: [{ vehicle_id: 'v3', odometer_at_dispatch: 1500 }] }),
+        BadRequestException,
+      );
+    });
+
+    it('sends each step as a single write plan touching the transfer tables (needs migration 013)', async () => {
+      const mock = createMockTransferSupabase();
+      const base = mock.supabaseService.getClient();
+      const plans: any[][] = [];
+      const service = new TransferOrdersService(
+        {
+          getClient: () => ({
+            ...base,
+            rpc: async (_fn: string, args: any) => {
+              plans.push(args.p_ops);
+              return { data: null, error: { message: 'WRITE_PLAN_INVALID: table transfer_orders is not allowed' } };
+            },
+          }),
+        } as any,
+        mock.branchesService as any,
+      );
+
+      await assert.rejects(
+        () =>
+          service.createTransferOrder({ from_branch_id: 'bB', to_branch_id: 'bA', vehicle_ids: ['v3', 'v4'] }, 'staff-1'),
+        BadRequestException,
+      );
+      assert.equal(plans.length, 1);
+      assert.deepEqual(
+        plans[0].map((op: any) => `${op.op}:${op.table}`),
+        ['insert:transfer_orders', 'insert:transfer_order_items', 'insert:transfer_order_items'],
+      );
+      assert.equal(plans[0][1].values.transfer_order_id, plans[0][0].values.transfer_order_id);
+      // No half-written order outside the failed transaction
+      assert.equal(mock.db.transfer_orders.length, 0);
+      assert.equal(mock.db.transfer_order_items.length, 0);
+    });
+
+    it('cancel returns 409 when the order was dispatched meanwhile', async () => {
+      const mock = createMockTransferSupabase();
+      const service = new TransferOrdersService(mock.supabaseService as any, mock.branchesService as any);
+      const order = await service.createTransferOrder(
+        { from_branch_id: 'bB', to_branch_id: 'bA', vehicle_ids: ['v3'] },
+        'staff-1',
+      );
+      await service.approveTransferOrder(order.transfer_order_id, 'manager-1');
+
+      const base = mock.supabaseService.getClient();
+      let raced = false;
+      const racing = new TransferOrdersService(
+        {
+          getClient: () => ({
+            from: (t: string) => {
+              const b = base.from(t);
+              const origUpdate = b.update;
+              b.update = (data: any) => {
+                if (!raced) {
+                  raced = true;
+                  mock.db.transfer_orders[0].status = 'IN_TRANSIT';
+                }
+                return origUpdate(data);
+              };
+              return b;
+            },
+          }),
+        } as any,
+        mock.branchesService as any,
+      );
+
+      await assert.rejects(() => racing.cancelTransferOrder(order.transfer_order_id, 'đổi kế hoạch'), ConflictException);
+      assert.equal(mock.db.transfer_orders[0].status, 'IN_TRANSIT');
+      assert.equal(vehicle(mock, 'v3').status, 'RESERVED');
+    });
+  });
 });
