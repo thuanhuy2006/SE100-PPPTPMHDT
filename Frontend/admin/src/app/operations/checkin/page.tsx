@@ -29,7 +29,7 @@ import VehiclePhotoGrid, {
 } from '@/components/VehiclePhotoGrid';
 import SignaturePad from '@/components/SignaturePad';
 import ConfirmModal from '@/components/ConfirmModal';
-import { ValidationMessage } from '@/components/AlertBanner';
+import { AlertBanner, ValidationMessage } from '@/components/AlertBanner';
 import { useToast } from '@/components/ToastProvider';
 import { AGREEMENT_STATUS_META, StatusBadge } from '@/lib/labels';
 import type { RentalAgreement, SurchargeCalculationResult } from '@shared/types';
@@ -40,6 +40,19 @@ const DEBT_TYPE_LABEL: Record<string, string> = {
   TRAFFIC_FINE: 'Phạt nguội',
   OTHER: 'Phụ thu khác',
 };
+
+/** Số giờ trễ tính đến hiện tại, cùng cách backend tính khi nhận xe (POST /operations/checkin) */
+function getHoursLate(expectedReturnAt: string): number {
+  return Math.max(0, (Date.now() - new Date(expectedReturnAt).getTime()) / 3_600_000);
+}
+
+function formatLate(hours: number): string {
+  const minutes = Math.floor(hours * 60);
+  if (minutes < 1) return 'Đúng hạn';
+  const d = Math.floor(minutes / 1440);
+  const h = Math.floor((minutes % 1440) / 60);
+  return d > 0 ? `${d} ngày ${h} giờ` : `${h} giờ ${minutes % 60} phút`;
+}
 
 export default function CheckinWizardPage() {
   const toast = useToast();
@@ -61,6 +74,8 @@ export default function CheckinWizardPage() {
   const [missingPhoneHolders, setMissingPhoneHolders] = useState<number>(0);
   const [isHeavyDirt, setIsHeavyDirt] = useState<boolean>(false);
   const [surchargePreview, setSurchargePreview] = useState<SurchargeCalculationResult | null>(null);
+  const [surchargeError, setSurchargeError] = useState<string | null>(null);
+  const [surchargeRetry, setSurchargeRetry] = useState(0);
   // [FE-ADMIN-03] Ảnh thật 4 góc lúc nhận lại, phương thức thu tiền tại quầy, biên bản lúc giao
   const [itemPhotos, setItemPhotos] = useState<Record<string, VehiclePhotoMap>>({});
   const [counterMethod, setCounterMethod] = useState<'CASH' | 'BANK_TRANSFER'>('CASH');
@@ -104,13 +119,8 @@ export default function CheckinWizardPage() {
 
   const selectAgreement = (ag: RentalAgreement) => {
     setAgreement(ag);
-    const odoMap: Record<string, number> = {};
-    for (const item of ag.items || []) {
-      const baseOdo = item.checkout_odometer ?? item.vehicle?.odometer ?? 1200;
-      odoMap[item.item_id] = baseOdo + 120;
-    }
-    setItemCheckinOdos(odoMap);
-    setHoursLate(0);
+    setItemCheckinOdos({});
+    setHoursLate(getHoursLate(ag.expected_return_at));
     setHasDamage(false);
     setMissingHelmets(0);
     setMissingRaincoats(0);
@@ -132,7 +142,8 @@ export default function CheckinWizardPage() {
   // Recompute surcharge preview whenever inspection inputs change
   useEffect(() => {
     if (!agreement) return;
-    const dailyPrice = agreement.items?.[0]?.daily_price || 150000;
+    // Backend tính phí trễ cho từng xe theo đơn giá của xe đó, nên báo giá dùng tổng đơn giá
+    const dailyPrice = (agreement.items || []).reduce((sum, i) => sum + Number(i.daily_price || 0), 0);
     calculateCheckinSurcharge(
       {
         dailyPrice,
@@ -146,8 +157,14 @@ export default function CheckinWizardPage() {
       },
       agreement.return_branch_id,
     )
-      .then(setSurchargePreview)
-      .catch(() => setSurchargePreview(null));
+      .then((res) => {
+        setSurchargePreview(res);
+        setSurchargeError(null);
+      })
+      .catch((err: any) => {
+        setSurchargePreview(null);
+        setSurchargeError(err.message || 'Lỗi không xác định');
+      });
   }, [
     agreement,
     hoursLate,
@@ -157,6 +174,7 @@ export default function CheckinWizardPage() {
     missingRaincoats,
     missingPhoneHolders,
     isHeavyDirt,
+    surchargeRetry,
   ]);
 
   const handleSearch = async (e?: React.FormEvent) => {
@@ -201,9 +219,10 @@ export default function CheckinWizardPage() {
       return;
     }
 
-    const totalPenalty = surchargePreview?.totalSurcharge ?? 0;
+    if (!surchargePreview) return;
+    const totalPenalty = surchargePreview.totalSurcharge;
     const reasons: string[] = [];
-    if (hoursLate > 2) reasons.push(`Trễ ${hoursLate}h`);
+    if (hoursLate > 2) reasons.push(`Trễ ${formatLate(hoursLate)}`);
     if (hasDamage && penaltyReason) reasons.push(penaltyReason);
     if (missingHelmets > 0) reasons.push(`Thiếu ${missingHelmets} mũ BH`);
     if (missingRaincoats > 0) reasons.push(`Thiếu ${missingRaincoats} áo mưa`);
@@ -219,7 +238,7 @@ export default function CheckinWizardPage() {
     // (hư hại / phụ kiện / vệ sinh) để không tính trùng. Chế độ demo vẫn gửi toàn bộ.
     const penaltyToSend = IS_DEMO_MODE
       ? totalPenalty
-      : Math.max(0, totalPenalty - Number(surchargePreview?.lateFee ?? 0));
+      : Math.max(0, totalPenalty - Number(surchargePreview.lateFee));
 
     setSubmitting(true);
     try {
@@ -230,12 +249,7 @@ export default function CheckinWizardPage() {
         has_new_damage: hasDamage,
         items: agItems.map((item, idx) => ({
           item_id: item.item_id,
-          checkin_odometer: Number(
-            itemCheckinOdos[item.item_id] ??
-              item.checkout_odometer ??
-              item.vehicle?.odometer ??
-              0,
-          ),
+          checkin_odometer: itemCheckinOdos[item.item_id],
           checkin_condition:
             reasons.length > 0 ? `Phát sinh: ${reasons.join(', ')}` : 'Ngoại quan bình thường',
           checkin_photos: vehiclePhotoList(itemPhotos[item.item_id] || {}),
@@ -352,9 +366,10 @@ export default function CheckinWizardPage() {
   const isOtherBranchReturn =
     !!agreement && agreement.return_branch_id !== agreement.pickup_branch_id;
 
-  const hasInvalidCheckinOdo = (agreement?.items || []).some(
-    (item) => (itemCheckinOdos[item.item_id] ?? 0) < (item.checkout_odometer ?? 0),
-  );
+  const hasInvalidCheckinOdo = (agreement?.items || []).some((item) => {
+    const odo = itemCheckinOdos[item.item_id];
+    return odo === undefined || odo < (item.checkout_odometer ?? 0);
+  });
 
   return (
     <div className="max-w-4xl mx-auto space-y-8 font-sans">
@@ -481,8 +496,8 @@ export default function CheckinWizardPage() {
           <div className="space-y-3">
             {(agreement.items || []).map((item, idx) => {
               const outOdo = item.checkout_odometer ?? 0;
-              const inOdo = itemCheckinOdos[item.item_id] ?? outOdo;
-              const invalid = inOdo < outOdo;
+              const inOdo: number | undefined = itemCheckinOdos[item.item_id];
+              const invalid = inOdo !== undefined && inOdo < outOdo;
               return (
                 <div
                   key={item.item_id}
@@ -510,13 +525,17 @@ export default function CheckinWizardPage() {
                       <input
                         type="number"
                         min={outOdo}
-                        value={inOdo}
-                        onChange={(e) =>
-                          setItemCheckinOdos((prev) => ({
-                            ...prev,
-                            [item.item_id]: Number(e.target.value),
-                          }))
-                        }
+                        value={inOdo ?? ''}
+                        placeholder="Nhập số km trên đồng hồ xe"
+                        onChange={(e) => {
+                          const value = e.target.value;
+                          setItemCheckinOdos((prev) => {
+                            const next = { ...prev };
+                            if (value === '') delete next[item.item_id];
+                            else next[item.item_id] = Number(value);
+                            return next;
+                          });
+                        }}
                         className={`w-full h-10 px-3 border rounded-sm text-ink bg-canvas font-mono tabular-nums text-sm focus:border-info-border ${
                           invalid ? 'border-danger' : 'border-hairline'
                         }`}
@@ -526,7 +545,9 @@ export default function CheckinWizardPage() {
                   <p className="text-xs text-subtle">
                     Quãng đường di chuyển:{' '}
                     <strong className="font-mono text-ink">
-                      {Math.max(0, inOdo - outOdo).toLocaleString('vi-VN')} km
+                      {inOdo === undefined
+                        ? '--'
+                        : `${Math.max(0, inOdo - outOdo).toLocaleString('vi-VN')} km`}
                     </strong>
                   </p>
                   {(() => {
@@ -578,7 +599,10 @@ export default function CheckinWizardPage() {
             </button>
             <button
               disabled={hasInvalidCheckinOdo}
-              onClick={() => setStep(3)}
+              onClick={() => {
+                setHoursLate(getHoursLate(agreement.expected_return_at));
+                setStep(3);
+              }}
               className="h-10 px-5 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium disabled:opacity-50"
             >
               Tiếp tục: Giám định &amp; Phụ phí &rarr;
@@ -623,16 +647,21 @@ export default function CheckinWizardPage() {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="p-3 bg-surface-soft border border-hairline rounded-sm space-y-1">
-              <label className="text-xs font-medium text-muted block">Số giờ trả trễ (giờ)</label>
-              <input
-                type="number"
-                min={0}
-                value={hoursLate}
-                onChange={(e) => setHoursLate(Number(e.target.value))}
-                className="w-full h-8 px-2 border border-hairline rounded-xs text-xs font-mono text-ink bg-canvas"
-              />
+              <span className="text-xs font-medium text-muted block">Thời gian trả trễ</span>
+              <span
+                className={`h-8 flex items-center text-sm font-medium ${
+                  hoursLate > 2 ? 'text-danger' : 'text-ink'
+                }`}
+              >
+                {formatLate(hoursLate)}
+              </span>
               <span className="text-[11px] text-subtle block">
-                &le; 2h miễn phí. {IS_DEMO_MODE ? '' : 'Khi lưu, hệ thống tính lại theo giờ trả thực tế.'}
+                Hạn trả:{' '}
+                {new Date(agreement.expected_return_at).toLocaleString('vi-VN', {
+                  dateStyle: 'short',
+                  timeStyle: 'short',
+                })}
+                . Trễ tới 2 giờ được miễn phí.
               </span>
             </div>
 
@@ -799,6 +828,24 @@ export default function CheckinWizardPage() {
             }
           />
 
+          {surchargeError && (
+            <AlertBanner
+              variant="danger"
+              title="Chưa tính được phụ thu nên chưa thể quyết toán"
+              action={
+                <button
+                  type="button"
+                  onClick={() => setSurchargeRetry((n) => n + 1)}
+                  className="h-8 px-3 rounded-sm border border-danger-border bg-canvas text-danger text-xs font-medium"
+                >
+                  Tính lại
+                </button>
+              }
+            >
+              {surchargeError}
+            </AlertBanner>
+          )}
+
           {/* Electronic Signatures on Return Report */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-hairline">
             <SignaturePad label="Chữ ký Nhân viên tiếp nhận (Phiếu nhận)" />
@@ -816,9 +863,13 @@ export default function CheckinWizardPage() {
               disabled={
                 submitting ||
                 !allPhotosReady ||
+                !surchargePreview ||
                 (hasDamage && (damagePenalty <= 0 || !penaltyReason.trim()))
               }
-              onClick={() => setConfirmOpen(true)}
+              onClick={() => {
+                setHoursLate(getHoursLate(agreement.expected_return_at));
+                setConfirmOpen(true);
+              }}
               className="h-10 px-5 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium flex items-center gap-2 disabled:opacity-50"
             >
               {submitting ? 'Đang quyết toán...' : 'Xác nhận thu hồi xe & Quyết toán'}

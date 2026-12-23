@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { fetchTransferOrders } from '@/services/transfer.service';
 import { fetchBranches } from '@/services/branch.service';
+import { AlertBanner } from '@/components/AlertBanner';
 import { TRANSFER_STATUS_META, StatusBadge } from '@/lib/labels';
 import type { TransferOrder, Branch } from '@shared/types';
 
@@ -20,6 +21,7 @@ export default function TransfersListPage() {
   const [transfers, setTransfers] = useState<TransferOrder[]>([]);
   const [branches, setBranches] = useState<Branch[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadData = async () => {
     setLoading(true);
@@ -31,8 +33,9 @@ export default function TransfersListPage() {
 
       setTransfers(orderList || []);
       setBranches(branchList || []);
+      setLoadError(null);
     } catch (err: any) {
-      console.warn('Lỗi tải danh sách lệnh điều chuyển:', err.message);
+      setLoadError(err.message || 'Lỗi không xác định');
     } finally {
       setLoading(false);
     }
@@ -99,6 +102,26 @@ export default function TransfersListPage() {
                   <td colSpan={6} className="px-3 py-12 text-center text-xs text-subtle">
                     <RefreshCw className="w-5 h-5 text-muted animate-spin mx-auto mb-2" />
                     <span>Đang tải danh sách lệnh điều chuyển...</span>
+                  </td>
+                </tr>
+              ) : loadError ? (
+                <tr>
+                  <td colSpan={6} className="p-4">
+                    <AlertBanner
+                      variant="danger"
+                      title="Không tải được danh sách lệnh điều chuyển"
+                      action={
+                        <button
+                          type="button"
+                          onClick={loadData}
+                          className="h-8 px-3 rounded-sm border border-danger-border bg-canvas text-danger text-xs font-medium"
+                        >
+                          Thử lại
+                        </button>
+                      }
+                    >
+                      {loadError}
+                    </AlertBanner>
                   </td>
                 </tr>
               ) : transfers.length === 0 ? (

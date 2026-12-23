@@ -14,6 +14,7 @@ import {
 import { createTransferOrder, fetchTransferOrders } from '@/services/transfer.service';
 import { fetchBranches, fetchBranchCapacity } from '@/services/branch.service';
 import { fetchVehicles } from '@/services/fleet.service';
+import { AlertBanner } from '@/components/AlertBanner';
 import type { Branch, BranchCapacityResponse, Vehicle } from '@shared/types';
 
 export default function CreateTransferPage() {
@@ -27,6 +28,8 @@ export default function CreateTransferPage() {
   const [availableVehicles, setAvailableVehicles] = useState<Vehicle[]>([]);
   const [selectedVehicleIds, setSelectedVehicleIds] = useState<string[]>([]);
   const [targetCapacity, setTargetCapacity] = useState<BranchCapacityResponse | null>(null);
+  const [vehiclesError, setVehiclesError] = useState<string | null>(null);
+  const [capacityError, setCapacityError] = useState<string | null>(null);
 
   const [truckPlate, setTruckPlate] = useState('29C-889.99');
   const [driverName, setDriverName] = useState('Trần Văn Hùng');
@@ -37,14 +40,16 @@ export default function CreateTransferPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    fetchBranches().then((list) => {
-      setBranches(list || []);
-      if (list && list.length >= 2) {
-        setFromBranchId(list[0].branch_id);
-        setToBranchId(list[1].branch_id);
-      }
-      setLoading(false);
-    });
+    fetchBranches()
+      .then((list) => {
+        setBranches(list || []);
+        if (list && list.length >= 2) {
+          setFromBranchId(list[0].branch_id);
+          setToBranchId(list[1].branch_id);
+        }
+      })
+      .catch((err: any) => setErrorMsg(`Không tải được danh sách chi nhánh. ${err.message}`))
+      .finally(() => setLoading(false));
   }, []);
 
   // When source branch changes, fetch available vehicles not already locked in another PENDING/APPROVED transfer
@@ -65,16 +70,27 @@ export default function CreateTransferPage() {
         }
         setAvailableVehicles((vList || []).filter((v) => !lockedIds.has(v.vehicle_id)));
         setSelectedVehicleIds([]);
+        setVehiclesError(null);
       })
-      .catch(() => setAvailableVehicles([]));
+      .catch((err: any) => {
+        setAvailableVehicles([]);
+        setSelectedVehicleIds([]);
+        setVehiclesError(err.message || 'Lỗi không xác định');
+      });
   }, [fromBranchId]);
 
   // When target branch changes, check capacity
   useEffect(() => {
     if (!toBranchId) return;
     fetchBranchCapacity(toBranchId)
-      .then((cap) => setTargetCapacity(cap))
-      .catch(() => setTargetCapacity(null));
+      .then((cap) => {
+        setTargetCapacity(cap);
+        setCapacityError(null);
+      })
+      .catch((err: any) => {
+        setTargetCapacity(null);
+        setCapacityError(err.message || 'Lỗi không xác định');
+      });
   }, [toBranchId]);
 
   const handleToggleVehicle = (id: string) => {
@@ -190,6 +206,12 @@ export default function CreateTransferPage() {
           </div>
         </div>
 
+        {capacityError && (
+          <AlertBanner variant="danger" title="Không kiểm tra được sức chứa trạm đích">
+            {capacityError}
+          </AlertBanner>
+        )}
+
         {/* Live Target Capacity Indicator */}
         {targetCapacity && (
           <div
@@ -224,7 +246,11 @@ export default function CreateTransferPage() {
             </span>
           </div>
 
-          {availableVehicles.length === 0 ? (
+          {vehiclesError ? (
+            <AlertBanner variant="danger" title="Không tải được danh sách xe ở trạm xuất phát">
+              {vehiclesError}
+            </AlertBanner>
+          ) : availableVehicles.length === 0 ? (
             <div className="p-6 text-center text-xs text-subtle bg-surface-soft border border-hairline rounded-sm">
               Không có xe nào đang sẵn sàng ở trạm nguồn này.
             </div>

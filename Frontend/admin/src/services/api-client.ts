@@ -93,9 +93,16 @@ export async function adminApiClient<T>(
       headers,
     });
 
-    if (response.status === 401) {
-      // Unauthorized or token expired
-      console.warn('Admin API 401 Unauthorized on:', endpoint);
+    // Phiên hết hạn: xóa phiên và về trang đăng nhập. Bỏ qua 401 do sai mật khẩu, và chỉ
+    // chuyển trang một lần khi nhiều request cùng lỗi (lần đầu đã xóa user khỏi storage).
+    if (
+      response.status === 401 &&
+      !endpoint.startsWith('/auth/login') &&
+      getAdminUser() &&
+      getAdminToken() === token
+    ) {
+      clearAdminAuth();
+      window.location.replace('/login?expired=1');
     }
 
     if (response.status === 413) {
