@@ -76,7 +76,7 @@ export type StorageBucket =
   | 'evidence-photos';
 
 export interface SignedUploadUrlResponse {
-  bucket: StorageBucket;
+  bucket: StorageBucket | string;
   path: string;
   signedUrl: string;
   token: string;
@@ -609,13 +609,6 @@ export interface CreateInspectionPhotoUploadUrlDto {
   item_id: string;
   content_type?: 'image/jpeg' | 'image/png' | 'image/webp';
   angle?: string;
-}
-
-export interface SignedUploadUrlResponse {
-  bucket: string;
-  path: string;
-  signedUrl: string;
-  token: string;
 }
 
 export interface InspectionResponse {
