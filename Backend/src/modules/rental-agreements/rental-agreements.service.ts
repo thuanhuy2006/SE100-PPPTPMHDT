@@ -3,6 +3,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Logger,
   NotFoundException,
   NotImplementedException,
   ServiceUnavailableException,
@@ -12,6 +13,7 @@ import {
   CancelReason,
   AlternativeSuggestion,
 } from '@shared/types';
+import { randomUUID } from 'node:crypto';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { applyWritePlan, WritePlanOp } from '../../core/supabase/write-plan';
 import { CreateBookingDto } from './dto/create-booking.dto';
@@ -42,6 +44,19 @@ const HOUR_MS = 3_600_000;
 /** Giờ Việt Nam (Asia/Ho_Chi_Minh) là UTC+7, không có giờ mùa hè. */
 const VN_UTC_OFFSET_HOURS = 7;
 const STAFF_ROLES = ['ADMIN', 'MANAGER', 'STAFF'];
+
+/** RPC của migration 014: tạo đơn có khóa theo (chi nhánh, dòng xe). */
+export const CREATE_BOOKING_RPC = 'fn_create_booking_locked';
+
+type SchedulingSnapshot = {
+  vehicles: any[];
+  intervals: ScheduleInterval[];
+  unassignedDemands: UnassignedBookingDemand[];
+  models: any[];
+  branches: any[];
+  /** Mọi hợp đồng còn hiệu lực đã đọc trong lần đọc này (dùng cho kiểm tra lại có khóa, BE1-09). */
+  agreementIds: string[];
+};
 
 type BookingCaller = BranchScopedUser & {
   profile?: BranchScopedUser['profile'] & { customer_id?: string };
@@ -85,13 +100,10 @@ export class RentalAgreementsService {
     }
   }
 
-  private async loadSchedulingSnapshot(excludeAgreementId?: string): Promise<{
-    vehicles: any[];
-    intervals: ScheduleInterval[];
-    unassignedDemands: UnassignedBookingDemand[];
-    models: any[];
-    branches: any[];
-  }> {
+  private readonly logger = new Logger(RentalAgreementsService.name);
+  private warnedMissingBookingRpc = false;
+
+  private async loadSchedulingSnapshot(excludeAgreementId?: string): Promise<SchedulingSnapshot> {
     const client = this.supabaseService.getClient();
     const nowIso = new Date().toISOString();
 
@@ -185,7 +197,8 @@ export class RentalAgreementsService {
       }
     }
 
-    return { vehicles, intervals, unassignedDemands, models, branches };
+    const agreementIds = rawAgreements.map((ag: any) => ag.agreement_id);
+    return { vehicles, intervals, unassignedDemands, models, branches, agreementIds };
   }
 
   /**
@@ -202,6 +215,8 @@ export class RentalAgreementsService {
       excludeAgreementId?: string;
       bufferDays?: number;
       includeAlternatives?: boolean;
+      /** Dùng lại một lần đọc có sẵn (tạo đơn cần cùng snapshot cho kiểm tra có khóa). */
+      snapshot?: SchedulingSnapshot;
     },
   ): Promise<AvailabilityCheckResponse> {
     if (!branchId || !modelId || !pickupAt || !returnAt) {
@@ -214,7 +229,8 @@ export class RentalAgreementsService {
     }
 
     const bufferDays = options?.bufferDays ?? 1;
-    const snapshot = await this.loadSchedulingSnapshot(options?.excludeAgreementId);
+    const snapshot =
+      options?.snapshot ?? (await this.loadSchedulingSnapshot(options?.excludeAgreementId));
 
     const calc = calculateModelSlotAvailability({
       branchId,
@@ -475,10 +491,11 @@ export class RentalAgreementsService {
     const requestedModelIds = Array.from(modelCounts.keys());
 
     // Fetch models metadata
-    const { data: models } = await client
+    const { data: models, error: modelsError } = await client
       .from('vehicle_models')
       .select('*')
       .in('model_id', requestedModelIds);
+    this.throwIfReadError(modelsError, 'dòng xe');
 
     const modelMap = new Map<string, any>();
     for (const m of models || []) {
@@ -498,7 +515,19 @@ export class RentalAgreementsService {
       dto.expected_return_at,
     );
 
-    // 2. Check model availability at pickup branch
+    // 2. Check model availability at pickup branch (một lần đọc cho mọi dòng xe; [BE1-09] kết quả
+    //    được kiểm tra lại trong khóa lúc ghi)
+    const snapshot = await this.loadSchedulingSnapshot();
+    const slotChecks: Array<{
+      branch_id: string;
+      model_id: string;
+      pickup_at: string;
+      return_at: string;
+      buffer_days: number;
+      quantity: number;
+      remaining_slots: number;
+      known_agreement_ids: string[];
+    }> = [];
     for (const [modelId, qty] of modelCounts.entries()) {
       const avail = await this.checkModelAvailability(
         dto.pickup_branch_id,
@@ -506,8 +535,18 @@ export class RentalAgreementsService {
         dto.expected_pickup_at,
         dto.expected_return_at,
         qty,
-        { bufferDays, includeAlternatives: true },
+        { bufferDays, includeAlternatives: true, snapshot },
       );
+      slotChecks.push({
+        branch_id: dto.pickup_branch_id,
+        model_id: modelId,
+        pickup_at: dto.expected_pickup_at,
+        return_at: dto.expected_return_at,
+        buffer_days: bufferDays,
+        quantity: qty,
+        remaining_slots: avail.remainingSlots,
+        known_agreement_ids: snapshot.agreementIds,
+      });
       if (!avail.available) {
         throw new ConflictException({
           message: `Xe ${modelMap.get(modelId)?.model_name || modelId} không còn sẵn tại trạm/thời gian đã chọn (cần ${qty}, còn ${avail.remainingSlots})`,
@@ -545,34 +584,29 @@ export class RentalAgreementsService {
       : new Date(Date.now() + 15 * 60 * 1000).toISOString();
     const initialStatus = isImmediateWalkIn ? 'CONFIRMED' : 'PENDING_DEPOSIT';
 
-    // 4. Persist agreement
-    const { data: createdAgreement, error: agError } = await client
-      .from('rental_agreements')
-      .insert({
-        customer_id: dto.customer_id,
-        pickup_branch_id: dto.pickup_branch_id,
-        return_branch_id: dto.return_branch_id,
-        promotion_id: promoResult.promotion_id,
-        rental_channel: dto.rental_channel || 'ONLINE',
-        expected_pickup_at: dto.expected_pickup_at,
-        expected_return_at: dto.expected_return_at,
-        total_rental_amount: totalRentalAmount,
-        discount_amount: discountAmount,
-        deposit_amount: depositAmount,
-        remaining_amount: remainingAmount,
-        payment_status: 'UNPAID',
-        status: initialStatus,
-        booking_expires_at: bookingExpiresAt,
-        note: dto.note || null,
-      })
-      .select('*')
-      .single();
-
-    if (agError || !createdAgreement) {
-      throw new BadRequestException(agError?.message || 'Không thể tạo hợp đồng thuê');
+    // 4. Xe chọn ngay tại quầy (Walk-in): kiểm tra trước khi ghi
+    const requestedVehicleIds = dto.items.map((it) => it.vehicle_id).filter(Boolean) as string[];
+    if (new Set(requestedVehicleIds).size !== requestedVehicleIds.length) {
+      throw new BadRequestException('Mỗi xe chỉ được chọn một lần trong một đơn');
+    }
+    if (requestedVehicleIds.length > 0) {
+      const { data: requestedVehicles, error: vehiclesError } = await client
+        .from('vehicles')
+        .select('*')
+        .in('vehicle_id', requestedVehicleIds);
+      this.throwIfReadError(vehiclesError, 'thông tin xe');
+      for (const item of dto.items) {
+        if (!item.vehicle_id) continue;
+        const vehicle = (requestedVehicles || []).find((v: any) => v.vehicle_id === item.vehicle_id);
+        this.assertVehicleAssignable(vehicle, item.vehicle_id, item.model_id, {
+          pickup_branch_id: dto.pickup_branch_id,
+          expected_return_at: dto.expected_return_at,
+        });
+      }
     }
 
-    // 5. Persist items (and assign vehicle immediately if provided for Walk-in)
+    // 5. [BE1-09] Ghi hợp đồng, hạng mục và giữ xe trong MỘT transaction
+    const agreementId = randomUUID();
     const defaultAccessories = [
       { name: 'Mũ bảo hiểm', quantity: 2 },
       { name: 'Áo mưa', quantity: 1 },
@@ -580,43 +614,65 @@ export class RentalAgreementsService {
     ];
     const perItemDiscount = Math.floor(discountAmount / dto.items.length);
 
-    const itemsPayload = dto.items.map((item, idx) => {
+    // Bước chặn đặt đầu: xe chọn ngay phải còn AVAILABLE lúc ghi, nếu không cả đơn bị huỷ (409)
+    const ops: WritePlanOp[] = requestedVehicleIds.map(
+      (vehicleId): WritePlanOp => ({
+        op: 'update',
+        table: 'vehicles',
+        label: `reserve vehicle ${vehicleId}`,
+        match: { vehicle_id: vehicleId, status: 'AVAILABLE' },
+        min_rows: 1,
+        values: { status: 'RESERVED' },
+      }),
+    );
+    ops.push(
+      {
+        op: 'insert',
+        table: 'rental_agreements',
+        values: {
+          agreement_id: agreementId,
+          customer_id: dto.customer_id,
+          pickup_branch_id: dto.pickup_branch_id,
+          return_branch_id: dto.return_branch_id,
+          promotion_id: promoResult.promotion_id,
+          rental_channel: dto.rental_channel || 'ONLINE',
+          expected_pickup_at: dto.expected_pickup_at,
+          expected_return_at: dto.expected_return_at,
+          total_rental_amount: totalRentalAmount,
+          discount_amount: discountAmount,
+          deposit_amount: depositAmount,
+          remaining_amount: remainingAmount,
+          payment_status: 'UNPAID',
+          status: initialStatus,
+          booking_expires_at: bookingExpiresAt,
+          note: dto.note || null,
+        },
+      },
+    );
+
+    dto.items.forEach((item, idx) => {
       const model = modelMap.get(item.model_id);
-      return {
-        agreement_id: createdAgreement.agreement_id,
-        model_id: item.model_id,
-        vehicle_id: null,
-        daily_price: Number(model.daily_rent_price),
-        rental_days: rentalDays,
-        discount_amount:
-          idx === 0
-            ? discountAmount - perItemDiscount * (dto.items.length - 1)
-            : perItemDiscount,
-        accessories: item.accessories || defaultAccessories,
-        status: 'RESERVED',
-        penalty_amount: 0,
-      };
+      ops.push({
+        op: 'insert',
+        table: 'rental_agreement_items',
+        values: {
+          agreement_id: agreementId,
+          model_id: item.model_id,
+          vehicle_id: item.vehicle_id || null,
+          daily_price: Number(model.daily_rent_price),
+          rental_days: rentalDays,
+          discount_amount:
+            idx === 0
+              ? discountAmount - perItemDiscount * (dto.items.length - 1)
+              : perItemDiscount,
+          accessories: item.accessories || defaultAccessories,
+          status: 'RESERVED',
+          penalty_amount: 0,
+        },
+      });
     });
 
-    const { data: createdItems } = await client
-      .from('rental_agreement_items')
-      .insert(itemsPayload)
-      .select('*');
-
-    if (createdItems && createdItems.length > 0) {
-      for (let i = 0; i < dto.items.length; i++) {
-        const requestedVehicleId = dto.items[i].vehicle_id;
-        if (requestedVehicleId && createdItems[i]) {
-          await this.assignPhysicalVehicle(
-            {
-              item_id: createdItems[i].item_id,
-              vehicle_id: requestedVehicleId,
-            },
-            callerUser,
-          );
-        }
-      }
-    }
+    await this.persistBookingLocked(slotChecks, ops);
 
     if (isImmediateWalkIn && promoResult.promotion_id) {
       await this.safeIncrementPromotionUsage(promoResult.promotion_id);
@@ -626,7 +682,7 @@ export class RentalAgreementsService {
       message: isImmediateWalkIn
         ? 'Đã tạo hợp đồng thuê trực tiếp, sẵn sàng giao xe'
         : 'Đặt xe thành công. Vui lòng thanh toán cọc 30% trong vòng 15 phút.',
-      agreement_id: createdAgreement.agreement_id,
+      agreement_id: agreementId,
       status: initialStatus,
       rental_channel: dto.rental_channel || 'ONLINE',
       total_rental_amount: totalRentalAmount,
@@ -635,6 +691,81 @@ export class RentalAgreementsService {
       remaining_amount: remainingAmount,
       booking_expires_at: bookingExpiresAt,
     };
+  }
+
+  /**
+   * [BE1-09] Ghi đơn mới qua RPC `fn_create_booking_locked` (migration 014): khóa theo
+   * (chi nhánh, dòng xe), kiểm tra lại chỗ trống trong khóa rồi ghi cả kế hoạch trong một
+   * transaction. Hết chỗ trong lúc xử lý thì trả 409 và không ghi gì.
+   * DB chưa có migration 014: vẫn ghi nguyên tử qua applyWritePlan nhưng không có khóa.
+   */
+  private async persistBookingLocked(slotChecks: any[], ops: WritePlanOp[]): Promise<void> {
+    const client = this.supabaseService.getClient();
+    if (typeof client?.rpc === 'function') {
+      const { error } = await client.rpc(CREATE_BOOKING_RPC, {
+        p_slot_checks: slotChecks,
+        p_ops: ops,
+      });
+      if (!error) return;
+
+      const message = String(error.message || error);
+      const code = String(error.code || '');
+      const missingRpc =
+        code === 'PGRST202' ||
+        code === '42883' ||
+        message.includes('Could not find the function') ||
+        message.includes(`function public.${CREATE_BOOKING_RPC}`);
+      if (!missingRpc) {
+        if (message.includes('BOOKING_SLOT_TAKEN') || message.includes('WRITE_PLAN_GUARD')) {
+          throw new ConflictException(
+            'Xe vừa được khách khác đặt trong lúc bạn xử lý, không còn đủ xe cho đơn này. Vui lòng chọn lại.',
+          );
+        }
+        throw new BadRequestException(`Không thể tạo hợp đồng thuê: ${message}`);
+      }
+      if (!this.warnedMissingBookingRpc) {
+        this.warnedMissingBookingRpc = true;
+        this.logger.warn(
+          `RPC ${CREATE_BOOKING_RPC} chưa có trên DB (chưa áp migration 014) -> ghi không có khóa chống đặt trùng`,
+        );
+      }
+    }
+    await applyWritePlan(client, ops);
+  }
+
+  /** Điều kiện để một xe vật lý được gán cho hạng mục (dùng khi gán xe và khi đặt Walk-in). */
+  private assertVehicleAssignable(
+    vehicle: any,
+    vehicleId: string,
+    modelId: string,
+    agreement: { pickup_branch_id: string; expected_return_at: string },
+  ): void {
+    if (!vehicle) {
+      throw new NotFoundException(`Không tìm thấy xe '${vehicleId}'`);
+    }
+    if (vehicle.model_id !== modelId) {
+      throw new BadRequestException(
+        `Dòng xe không khớp: yêu cầu '${modelId}', nhưng xe là '${vehicle.model_id}'`,
+      );
+    }
+    if (vehicle.current_branch_id !== agreement.pickup_branch_id) {
+      throw new BadRequestException('Xe hiện không ở chi nhánh nhận xe của hợp đồng');
+    }
+    if (vehicle.status !== 'AVAILABLE') {
+      throw new BadRequestException(
+        `Xe '${vehicle.license_plate}' không ở trạng thái AVAILABLE (trạng thái hiện tại: '${vehicle.status}')`,
+      );
+    }
+    // Verify mandatory civil liability insurance covers expected_return_at
+    if (vehicle.insurance_expiry_date) {
+      const expiryMs = new Date(`${vehicle.insurance_expiry_date.slice(0, 10)}T23:59:59Z`).getTime();
+      const returnMs = new Date(agreement.expected_return_at).getTime();
+      if (expiryMs <= returnMs) {
+        throw new BadRequestException(
+          `Bảo hiểm trách nhiệm dân sự bắt buộc của xe '${vehicle.license_plate}' hết hạn trước ngày trả xe dự kiến`,
+        );
+      }
+    }
   }
 
   /**
@@ -913,44 +1044,13 @@ export class RentalAgreementsService {
       'Bạn không có quyền gán xe cho hợp đồng của chi nhánh khác',
     );
 
-    const { data: vehicle } = await client
+    const { data: vehicle, error: vehicleError } = await client
       .from('vehicles')
       .select('*')
       .eq('vehicle_id', dto.vehicle_id)
-      .single();
-
-    if (!vehicle) {
-      throw new NotFoundException(`Không tìm thấy xe '${dto.vehicle_id}'`);
-    }
-
-    if (vehicle.model_id !== item.model_id) {
-      throw new BadRequestException(
-        `Dòng xe không khớp: yêu cầu '${item.model_id}', nhưng xe là '${vehicle.model_id}'`,
-      );
-    }
-
-    if (vehicle.current_branch_id !== agreement.pickup_branch_id) {
-      throw new BadRequestException(
-        'Xe hiện không ở chi nhánh nhận xe của hợp đồng',
-      );
-    }
-
-    if (vehicle.status !== 'AVAILABLE') {
-      throw new BadRequestException(
-        `Xe '${vehicle.license_plate}' không ở trạng thái AVAILABLE (trạng thái hiện tại: '${vehicle.status}')`,
-      );
-    }
-
-    // Verify mandatory civil liability insurance covers expected_return_at
-    if (vehicle.insurance_expiry_date) {
-      const expiryMs = new Date(`${vehicle.insurance_expiry_date.slice(0, 10)}T23:59:59Z`).getTime();
-      const returnMs = new Date(agreement.expected_return_at).getTime();
-      if (expiryMs <= returnMs) {
-        throw new BadRequestException(
-          `Bảo hiểm trách nhiệm dân sự bắt buộc của xe '${vehicle.license_plate}' hết hạn trước ngày trả xe dự kiến`,
-        );
-      }
-    }
+      .maybeSingle();
+    this.throwIfReadError(vehicleError, 'thông tin xe');
+    this.assertVehicleAssignable(vehicle, dto.vehicle_id, item.model_id, agreement);
 
     if (item.status === 'CANCELLED') {
       throw new BadRequestException('Hạng mục này đã bị hủy, không thể gán xe');

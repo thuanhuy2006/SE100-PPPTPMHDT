@@ -1146,4 +1146,125 @@ describe('RentalAgreementsService', () => {
       assert.equal(mock.db.receivable_debts.length, 0);
     });
   });
+  describe('BE1-09: booking is written in one locked transaction', () => {
+    const bookingDto = (extra: any = {}) => ({
+      customer_id: 'cust-1',
+      pickup_branch_id: 'bA',
+      return_branch_id: 'bA',
+      expected_pickup_at: '2027-01-10T01:00:00Z',
+      expected_return_at: '2027-01-12T01:00:00Z',
+      items: [{ model_id: 'm-vision' }],
+      ...extra,
+    });
+
+    function serviceWithRpc(
+      mock: ReturnType<typeof createMockSupabase>,
+      rpc: (fn: string, args: any) => Promise<{ data: any; error: any }>,
+    ) {
+      const base = mock.supabaseService.getClient();
+      return new RentalAgreementsService(
+        { getClient: () => ({ ...base, rpc }) } as any,
+        mock.promotionsService as any,
+        mock.customersService as any,
+      );
+    }
+
+    it('sends the slot re-check and all writes to fn_create_booking_locked in one call', async () => {
+      const mock = createMockSupabase({
+        rental_agreements: [
+          { agreement_id: 'ag-old', customer_id: 'cust-1', pickup_branch_id: 'bB', return_branch_id: 'bB', expected_pickup_at: '2027-02-01T01:00:00Z', expected_return_at: '2027-02-02T01:00:00Z', status: 'CONFIRMED' },
+        ],
+      });
+      const calls: Array<{ fn: string; args: any }> = [];
+      const service = serviceWithRpc(mock, async (fn, args) => {
+        calls.push({ fn, args });
+        return { data: [], error: null };
+      });
+
+      const res = await service.createBooking(bookingDto());
+
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].fn, 'fn_create_booking_locked');
+      const [check] = calls[0].args.p_slot_checks;
+      assert.equal(check.branch_id, 'bA');
+      assert.equal(check.model_id, 'm-vision');
+      assert.equal(check.quantity, 1);
+      assert.equal(check.remaining_slots, 1);
+      assert.deepEqual(check.known_agreement_ids, ['ag-old']);
+      const ops = calls[0].args.p_ops;
+      assert.deepEqual(
+        ops.map((o: any) => `${o.op}:${o.table}`),
+        ['insert:rental_agreements', 'insert:rental_agreement_items'],
+      );
+      assert.equal(ops[0].values.agreement_id, res.agreement_id);
+      assert.equal(ops[1].values.agreement_id, res.agreement_id);
+      // Nothing written outside the RPC
+      assert.equal(mock.db.rental_agreements.length, 1);
+    });
+
+    it('returns 409 and writes nothing when the last vehicle was booked meanwhile', async () => {
+      const mock = createMockSupabase();
+      const service = serviceWithRpc(mock, async () => ({
+        data: null,
+        error: { message: 'BOOKING_SLOT_TAKEN: model m-vision at branch bA has 1 slot(s) left, 1 taken meanwhile, 1 requested' },
+      }));
+
+      await assert.rejects(() => service.createBooking(bookingDto()), ConflictException);
+      assert.equal(mock.db.rental_agreements.length, 0);
+      assert.equal(mock.db.rental_agreement_items.length, 0);
+    });
+
+    it('without migration 014, a walk-in whose chosen vehicle was taken meanwhile leaves no booking behind', async () => {
+      const mock = createMockSupabase();
+      const missing = { data: null, error: { code: 'PGRST202', message: 'Could not find the function' } };
+      let taken = false;
+      const service = serviceWithRpc(mock, async () => {
+        if (!taken) {
+          // Another counter takes the vehicle between the checks and the write
+          taken = true;
+          mock.db.vehicles.find((v) => v.vehicle_id === 'v-vis-1')!.status = 'RESERVED';
+        }
+        return missing;
+      });
+      const staffA = { role: 'STAFF', branch_id: 'bA', profile: { branch_id: 'bA' } };
+
+      await assert.rejects(
+        () =>
+          service.createBooking(
+            bookingDto({ rental_channel: 'WALK_IN', immediate_checkout: true, items: [{ model_id: 'm-vision', vehicle_id: 'v-vis-1' }] }),
+            staffA as any,
+          ),
+        ConflictException,
+      );
+      assert.equal(mock.db.rental_agreements.length, 0);
+      assert.equal(mock.db.rental_agreement_items.length, 0);
+    });
+
+    it('walk-in with a chosen vehicle reserves it in the same write as the booking', async () => {
+      const mock = createMockSupabase();
+      const staffA = { role: 'STAFF', branch_id: 'bA', profile: { branch_id: 'bA' } };
+      const service = new RentalAgreementsService(
+        mock.supabaseService as any,
+        mock.promotionsService as any,
+        mock.customersService as any,
+      );
+
+      const res = await service.createBooking(
+        bookingDto({ rental_channel: 'WALK_IN', immediate_checkout: true, items: [{ model_id: 'm-vision', vehicle_id: 'v-vis-1' }] }),
+        staffA as any,
+      );
+      assert.equal(res.status, 'CONFIRMED');
+      assert.equal(mock.db.rental_agreement_items[0].vehicle_id, 'v-vis-1');
+      assert.equal(mock.db.vehicles.find((v) => v.vehicle_id === 'v-vis-1')?.status, 'RESERVED');
+
+      await assert.rejects(
+        () =>
+          service.createBooking(
+            bookingDto({ rental_channel: 'WALK_IN', immediate_checkout: true, items: [{ model_id: 'm-airblade', vehicle_id: 'v-vis-bB' }] }),
+            staffA as any,
+          ),
+        BadRequestException,
+      );
+    });
+  });
 });
