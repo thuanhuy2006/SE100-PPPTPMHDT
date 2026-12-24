@@ -85,6 +85,45 @@ export async function fetchRevenueByBranch(
   return adminApiClient<RevenueByBranchResponse[]>(`/reports/revenue-by-branch${qs ? `?${qs}` : ''}`);
 }
 
+/** Ngày YYYY-MM-DD theo giờ Việt Nam, cùng cách backend gộp doanh thu theo ngày */
+function vietnamDay(date: Date): string {
+  return date.toLocaleDateString('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' });
+}
+
+/**
+ * [BE3-17] GET /reports/revenue-by-day: doanh thu thuần của `days` ngày gần nhất, đủ cả ngày
+ * không có đơn. Kiểu trả về khai báo tạm tại Admin vì RevenueByDayItem chưa có trong
+ * @shared/types của dev (nằm ở PR backend BE3-09 → 19).
+ */
+export async function fetchRecentDailyRevenue(days = 7): Promise<{ date: string; amount: number }[]> {
+  const now = Date.now();
+  const dates = Array.from({ length: days }, (_, i) =>
+    vietnamDay(new Date(now - (days - 1 - i) * 86_400_000)),
+  );
+  const byDate = new Map<string, number>();
+
+  if (IS_DEMO_MODE) {
+    for (const ag of loadDemoDb().agreements) {
+      if (!['CONFIRMED', 'CHECKED_OUT', 'COMPLETED', 'INCIDENT_PROCESSING'].includes(ag.status)) continue;
+      const date = vietnamDay(new Date(ag.created_at));
+      const amount = Math.max(0, Number(ag.total_rental_amount) - Number(ag.discount_amount || 0));
+      byDate.set(date, (byDate.get(date) || 0) + amount);
+    }
+  } else {
+    // Gửi mốc giờ đầy đủ để không lệch ngày giữa giờ UTC của database và giờ Việt Nam
+    const params = new URLSearchParams({
+      startDate: new Date(`${dates[0]}T00:00:00+07:00`).toISOString(),
+      endDate: new Date(now).toISOString(),
+    });
+    const rows = await adminApiClient<{ date: string; net_revenue: number }[]>(
+      `/reports/revenue-by-day?${params}`,
+    );
+    for (const row of rows) byDate.set(row.date, Number(row.net_revenue) || 0);
+  }
+
+  return dates.map((date) => ({ date, amount: byDate.get(date) || 0 }));
+}
+
 /**
  * [FE-ADMIN-09] GET /reports/operations — lấp đầy bãi, khai thác theo dòng xe, điều chuyển, bảo dưỡng gara ngoài.
  */

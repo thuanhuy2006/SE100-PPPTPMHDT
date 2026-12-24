@@ -18,7 +18,7 @@ export async function fetchCustomers(search?: string): Promise<Customer[]> {
       (c) =>
         c.full_name.toLowerCase().includes(q) ||
         c.phone.includes(q) ||
-        c.id_number.includes(q) ||
+        c.id_number?.includes(q) ||
         (c.email && c.email.toLowerCase().includes(q)),
     );
   }
@@ -29,9 +29,10 @@ export async function fetchCustomers(search?: string): Promise<Customer[]> {
 export async function createCustomer(dto: CreateCustomerDto): Promise<Customer> {
   if (IS_DEMO_MODE) {
     const db = loadDemoDb();
+    const idNumber = dto.id_number?.trim() || '';
     const dupPhone = db.customers.some((c) => c.phone === dto.phone.trim());
     if (dupPhone) throw new Error('Số điện thoại này đã tồn tại trong hệ thống.');
-    const dupId = db.customers.some((c) => c.id_number === dto.id_number.trim());
+    const dupId = !!idNumber && db.customers.some((c) => c.id_number === idNumber);
     if (dupId) throw new Error('Số CCCD/Hộ chiếu này đã tồn tại trong hệ thống.');
 
     const created: Customer = {
@@ -44,7 +45,7 @@ export async function createCustomer(dto: CreateCustomerDto): Promise<Customer> 
       date_of_birth: dto.date_of_birth || null,
       nationality: dto.nationality || 'Việt Nam',
       id_type: dto.id_type,
-      id_number: dto.id_number.trim(),
+      id_number: idNumber,
       license_number: dto.license_number?.trim() || undefined,
       license_class: dto.license_class,
       kyc_status: dto.kyc_status || 'PENDING',
@@ -133,6 +134,30 @@ export async function verifyCustomerOriginal(customerId: string): Promise<Custom
   return adminApiClient<Customer>(`/customers/${customerId}/verify-original`, {
     method: 'PUT',
   });
+}
+
+/** Link xem ảnh giấy tờ, chỉ có hiệu lực vài phút. null: khách chưa nộp ảnh đó. */
+export interface CustomerKycImages {
+  id_front_url: string | null;
+  id_back_url: string | null;
+  license_url: string | null;
+}
+
+/**
+ * [BE3-11] GET /customers/:id/kyc-documents. Kiểu trả về khai báo tạm tại Admin vì
+ * KycDocumentUrlsResponse chưa có trong @shared/types của dev (nằm ở PR backend BE3-09 → 19).
+ */
+export async function fetchCustomerKycImages(customer: Customer): Promise<CustomerKycImages> {
+  if (IS_DEMO_MODE) {
+    return {
+      id_front_url: customer.id_front_image_url || null,
+      id_back_url: customer.id_back_image_url || null,
+      license_url: customer.license_image_url || null,
+    };
+  }
+  return adminApiClient<CustomerKycImages>(
+    `/customers/${encodeURIComponent(customer.customer_id)}/kyc-documents`,
+  );
 }
 
 // [FE-ADMIN-02] Trich xuat OCR anh CCCD / Ho chieu / GPLX (khong ghi DB).

@@ -12,6 +12,7 @@ import {
   Trash2,
   X,
   ScanLine,
+  Images,
 } from 'lucide-react';
 import {
   fetchCustomers,
@@ -21,14 +22,23 @@ import {
   verifyCustomerOriginal,
   extractCustomerOcr,
   toggleCustomerRestriction,
+  fetchCustomerKycImages,
+  type CustomerKycImages,
 } from '@/services/customer.service';
 import { getAdminUser } from '@/services/api-client';
 import { KYC_STATUS_META, StatusBadge } from '@/lib/labels';
 import ConfirmModal from '@/components/ConfirmModal';
 import Modal from '@/components/Modal';
 import RowActionMenu, { type RowActionItem } from '@/components/RowActionMenu';
+import { AlertBanner } from '@/components/AlertBanner';
 import { useToast } from '@/components/ToastProvider';
 import type { Customer, KycStatus, LicenseClass } from '@shared/types';
+
+const KYC_IMAGES: { key: keyof CustomerKycImages; label: string }[] = [
+  { key: 'id_front_url', label: 'CCCD mặt trước / Hộ chiếu' },
+  { key: 'id_back_url', label: 'CCCD mặt sau' },
+  { key: 'license_url', label: 'Giấy phép lái xe' },
+];
 
 export default function CustomersAdminPage() {
   const toast = useToast();
@@ -42,6 +52,11 @@ export default function CustomersAdminPage() {
 
   const [restrictTarget, setRestrictTarget] = useState<Customer | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Customer | null>(null);
+
+  // [BE3-11] Xem ảnh giấy tờ khách đã nộp
+  const [kycTarget, setKycTarget] = useState<Customer | null>(null);
+  const [kycImages, setKycImages] = useState<CustomerKycImages | null>(null);
+  const [kycError, setKycError] = useState<string | null>(null);
 
   // Create / Edit Modal
   const [modalOpen, setModalOpen] = useState(false);
@@ -95,12 +110,29 @@ export default function CustomersAdminPage() {
     setPhone(c.phone);
     setEmail(c.email || '');
     setIdType(c.id_type);
-    setIdNumber(c.id_number);
+    setIdNumber(c.id_number || '');
     setLicenseClass(c.license_class || 'A1');
     setLicenseNumber(c.license_number || '');
     setKycStatus(c.kyc_status || 'PENDING');
     setModalOpen(true);
   };
+
+  // Link ảnh hết hạn sau vài phút nên lấy lại mỗi lần mở
+  useEffect(() => {
+    if (!kycTarget) return;
+    let stale = false;
+    setKycImages(null);
+    setKycError(null);
+    fetchCustomerKycImages(kycTarget)
+      .then((res) => !stale && setKycImages(res))
+      .catch((err: any) => !stale && setKycError(err.message || 'Lỗi không xác định'));
+    return () => {
+      stale = true;
+    };
+  }, [kycTarget]);
+
+  // Khách đăng ký online có thể chưa nộp giấy tờ, vẫn cho sửa các thông tin khác
+  const idNumberRequired = !editing || !!editing.id_number;
 
   // [FE-ADMIN-02] Quet OCR anh giay to de dien san form (nhan vien kiem tra & sua tay)
   const handleOcrFile = async (
@@ -136,7 +168,7 @@ export default function CustomersAdminPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!fullName.trim() || !phone.trim() || !idNumber.trim()) return;
+    if (!fullName.trim() || !phone.trim() || (idNumberRequired && !idNumber.trim())) return;
     setSaving(true);
     try {
       const payload = {
@@ -150,7 +182,10 @@ export default function CustomersAdminPage() {
         kyc_status: kycStatus,
       };
       if (editing) {
-        await updateCustomer(editing.customer_id, payload);
+        await updateCustomer(editing.customer_id, {
+          ...payload,
+          id_number: payload.id_number || undefined,
+        });
         toast.success('Đã cập nhật hồ sơ khách hàng', payload.full_name);
       } else {
         await createCustomer(payload);
@@ -269,7 +304,11 @@ export default function CustomersAdminPage() {
                   <td className="px-3 py-3 text-left text-xs whitespace-nowrap">
                     <div className="text-ink font-mono tabular-nums">
                       <span className="font-sans text-muted">{c.id_type === 'PASSPORT' ? 'Hộ chiếu' : 'CCCD'}:</span>{' '}
-                      <span className="font-medium">{c.id_number}</span>
+                      {c.id_number ? (
+                        <span className="font-medium">{c.id_number}</span>
+                      ) : (
+                        <span className="font-sans text-warning font-medium">Chưa nộp</span>
+                      )}
                     </div>
                     <div className="text-[11px] text-subtle font-mono tabular-nums mt-0.5">
                       <span className="font-sans">
@@ -320,6 +359,12 @@ export default function CustomersAdminPage() {
                               },
                             ]
                           : []),
+                        {
+                          key: 'kyc-images',
+                          label: 'Xem ảnh giấy tờ',
+                          icon: <Images className="w-3.5 h-3.5 shrink-0" />,
+                          onClick: () => setKycTarget(c),
+                        },
                         {
                           key: 'edit',
                           label: 'Sửa hồ sơ & giấy tờ',
@@ -459,9 +504,11 @@ export default function CustomersAdminPage() {
                 </select>
               </div>
               <div className="col-span-2">
-                <label className="block font-medium text-muted mb-1">Số CCCD / Hộ chiếu *</label>
+                <label className="block font-medium text-muted mb-1">
+                  Số CCCD / Hộ chiếu {idNumberRequired && '*'}
+                </label>
                 <input
-                  required
+                  required={idNumberRequired}
                   value={idNumber}
                   onChange={(e) => setIdNumber(e.target.value)}
                   className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
@@ -522,6 +569,54 @@ export default function CustomersAdminPage() {
             </button>
           </div>
         </form>
+      </Modal>
+
+      <Modal open={!!kycTarget} onClose={() => setKycTarget(null)} maxWidthClass="max-w-3xl">
+        <div className="bg-canvas border border-hairline rounded-lg w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-overlay">
+          <div className="flex items-center justify-between pb-3 border-b border-hairline">
+            <h3 className="text-base font-medium text-ink">Ảnh giấy tờ của {kycTarget?.full_name}</h3>
+            <button
+              type="button"
+              aria-label="Đóng"
+              onClick={() => setKycTarget(null)}
+              className="text-subtle hover:text-ink"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+          {kycError ? (
+            <AlertBanner variant="danger" title="Không tải được ảnh giấy tờ">
+              {kycError}
+            </AlertBanner>
+          ) : !kycImages ? (
+            <p className="py-8 text-center text-xs text-subtle">Đang tải ảnh...</p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              {KYC_IMAGES.map(({ key, label }) => {
+                const src = kycImages[key];
+                return (
+                  <div key={key} className="space-y-1.5">
+                    <span className="block text-xs font-medium text-muted">{label}</span>
+                    {src ? (
+                      <a href={src} target="_blank" rel="noreferrer" title="Mở ảnh gốc" className="block">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={src}
+                          alt={label}
+                          className="h-44 w-full object-contain rounded-sm border border-hairline bg-surface-soft"
+                        />
+                      </a>
+                    ) : (
+                      <div className="h-44 rounded-sm border border-dashed border-hairline bg-surface-soft flex items-center justify-center text-xs text-subtle">
+                        Chưa nộp
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </Modal>
 
       <ConfirmModal

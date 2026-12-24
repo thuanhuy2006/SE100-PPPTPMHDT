@@ -17,10 +17,8 @@ import {
   checkinRentalAgreement,
   calculateCheckinSurcharge,
   fetchAgreementInspection,
-  type AgreementInspection,
 } from '@/services/operation.service';
 import { fetchDebts, settleDebt, type HydratedDebt } from '@/services/debt.service';
-import { IS_DEMO_MODE } from '@/services/demo-store';
 import VehiclePhotoGrid, {
   VEHICLE_PHOTO_ANGLES,
   countVehiclePhotos,
@@ -31,15 +29,12 @@ import SignaturePad from '@/components/SignaturePad';
 import ConfirmModal from '@/components/ConfirmModal';
 import { AlertBanner, ValidationMessage } from '@/components/AlertBanner';
 import { useToast } from '@/components/ToastProvider';
-import { AGREEMENT_STATUS_META, StatusBadge } from '@/lib/labels';
-import type { RentalAgreement, SurchargeCalculationResult } from '@shared/types';
-
-const DEBT_TYPE_LABEL: Record<string, string> = {
-  LATE_RETURN: 'Trễ hạn',
-  DAMAGE_COMPENSATION: 'Hư hại / phụ kiện',
-  TRAFFIC_FINE: 'Phạt nguội',
-  OTHER: 'Phụ thu khác',
-};
+import { AGREEMENT_STATUS_META, DEBT_TYPE_META, StatusBadge } from '@/lib/labels';
+import type {
+  AgreementInspection,
+  RentalAgreement,
+  SurchargeCalculationResult,
+} from '@shared/types';
 
 /** Số giờ trễ tính đến hiện tại, cùng cách backend tính khi nhận xe (POST /operations/checkin) */
 function getHoursLate(expectedReturnAt: string): number {
@@ -67,6 +62,8 @@ export default function CheckinWizardPage() {
   const [itemCheckinOdos, setItemCheckinOdos] = useState<Record<string, number>>({});
   const [hoursLate, setHoursLate] = useState<number>(0);
   const [hasDamage, setHasDamage] = useState<boolean>(false);
+  // Chỉ xe bị hư hại mới chuyển sang Bảo dưỡng, nên đơn nhiều xe phải chọn đúng xe
+  const [damagedItemId, setDamagedItemId] = useState<string>('');
   const [damagePenalty, setDamagePenalty] = useState<number>(250000);
   const [penaltyReason, setPenaltyReason] = useState<string>('');
   const [missingHelmets, setMissingHelmets] = useState<number>(0);
@@ -87,9 +84,8 @@ export default function CheckinWizardPage() {
   const [surchargeDebts, setSurchargeDebts] = useState<HydratedDebt[]>([]);
   const [debtsLoading, setDebtsLoading] = useState(false);
   const [settlingDebtId, setSettlingDebtId] = useState<string | null>(null);
-  const [returnedVehicleStatus, setReturnedVehicleStatus] = useState<'MAINTENANCE' | 'CLEANING'>(
-    'CLEANING',
-  );
+  const [staffSignature, setStaffSignature] = useState<string | null>(null);
+  const [customerSignature, setCustomerSignature] = useState<string | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
 
   const loadActiveRentals = async () => {
@@ -117,8 +113,15 @@ export default function CheckinWizardPage() {
     loadActiveRentals();
   }, []);
 
+  const resetSignatures = () => {
+    setStaffSignature(null);
+    setCustomerSignature(null);
+  };
+
   const selectAgreement = (ag: RentalAgreement) => {
     setAgreement(ag);
+    setDamagedItemId(ag.items?.[0]?.item_id || '');
+    resetSignatures();
     setItemCheckinOdos({});
     setHoursLate(getHoursLate(ag.expected_return_at));
     setHasDamage(false);
@@ -220,42 +223,57 @@ export default function CheckinWizardPage() {
     }
 
     if (!surchargePreview) return;
-    const totalPenalty = surchargePreview.totalSurcharge;
-    const reasons: string[] = [];
-    if (hoursLate > 2) reasons.push(`Trễ ${formatLate(hoursLate)}`);
-    if (hasDamage && penaltyReason) reasons.push(penaltyReason);
-    if (missingHelmets > 0) reasons.push(`Thiếu ${missingHelmets} mũ BH`);
-    if (missingRaincoats > 0) reasons.push(`Thiếu ${missingRaincoats} áo mưa`);
-    if (missingPhoneHolders > 0) reasons.push(`Thiếu ${missingPhoneHolders} giá đỡ ĐT`);
-    if (isHeavyDirt) reasons.push('Vệ sinh bùn đất nặng');
+    const accessoryReason = [
+      missingHelmets > 0 && `Thiếu ${missingHelmets} mũ BH`,
+      missingRaincoats > 0 && `Thiếu ${missingRaincoats} áo mưa`,
+      missingPhoneHolders > 0 && `Thiếu ${missingPhoneHolders} giá đỡ ĐT`,
+    ]
+      .filter(Boolean)
+      .join(', ');
 
     if (!allPhotosReady) {
       toast.warning('Thiếu ảnh nhận xe', 'Bắt buộc chụp đủ 4 góc cho từng xe khi nhận lại.');
       return;
     }
 
-    // Backend tự tính phí trễ hạn theo giờ trả thực tế, nên chỉ gửi phần phụ thu còn lại
-    // (hư hại / phụ kiện / vệ sinh) để không tính trùng. Chế độ demo vẫn gửi toàn bộ.
-    const penaltyToSend = IS_DEMO_MODE
-      ? totalPenalty
-      : Math.max(0, totalPenalty - Number(surchargePreview.lateFee));
+    if (!staffSignature || !customerSignature) {
+      toast.warning('Thiếu chữ ký', 'Nhân viên và khách hàng phải cùng ký phiếu nhận xe.');
+      return;
+    }
 
     setSubmitting(true);
     try {
       // 1. Nhận xe trước. Chỉ khi backend nhận xe thành công mới ghi tiền, để thử lại
       //    sau lỗi không thu khách hai lần.
+      // Backend tự tính phí trễ hạn theo giờ trả thực tế nên không gửi để khỏi tính trùng.
       await checkinRentalAgreement({
         agreement_id: agreement.agreement_id,
-        has_new_damage: hasDamage,
-        items: agItems.map((item, idx) => ({
-          item_id: item.item_id,
-          checkin_odometer: itemCheckinOdos[item.item_id],
-          checkin_condition:
-            reasons.length > 0 ? `Phát sinh: ${reasons.join(', ')}` : 'Ngoại quan bình thường',
-          checkin_photos: vehiclePhotoList(itemPhotos[item.item_id] || {}),
-          damage_penalty: idx === 0 ? penaltyToSend : 0,
-          penalty_reason: idx === 0 ? reasons.join(' | ') || undefined : undefined,
-        })),
+        staff_signature: staffSignature,
+        customer_signature: customerSignature,
+        items: agItems.map((item, idx) => {
+          const damaged = hasDamage && item.item_id === damagedItemId;
+          // Phụ kiện và vệ sinh nhập chung cho cả đơn, ghi vào xe đầu tiên
+          const first = idx === 0;
+          const notes = [
+            hoursLate > 2 && `Trễ ${formatLate(hoursLate)}`,
+            damaged && penaltyReason.trim(),
+            first && accessoryReason,
+            first && isHeavyDirt && 'Vệ sinh bùn đất nặng',
+          ].filter(Boolean);
+          return {
+            item_id: item.item_id,
+            checkin_odometer: itemCheckinOdos[item.item_id],
+            checkin_condition:
+              notes.length > 0 ? `Phát sinh: ${notes.join(', ')}` : 'Ngoại quan bình thường',
+            checkin_photos: vehiclePhotoList(itemPhotos[item.item_id] || {}),
+            damage_penalty: damaged ? surchargePreview.damageFee : 0,
+            penalty_reason: damaged ? penaltyReason.trim() : undefined,
+            accessory_fee: first ? surchargePreview.accessoryFee : 0,
+            accessory_reason: (first && accessoryReason) || undefined,
+            cleaning_fee: first ? surchargePreview.cleaningFee : 0,
+            cleaning_reason: first && isHeavyDirt ? 'Vệ sinh bùn đất nặng' : undefined,
+          };
+        }),
       });
     } catch (err: any) {
       toast.error('Lỗi nhận xe', err.message || 'Vui lòng kiểm tra lại thông tin.');
@@ -263,19 +281,7 @@ export default function CheckinWizardPage() {
       return;
     }
 
-    // Backend hiện đưa xe vào Bảo dưỡng khi có bất kỳ khoản phụ thu nào (damage_penalty > 0)
-    const vehicleStatus: 'MAINTENANCE' | 'CLEANING' = IS_DEMO_MODE
-      ? hasDamage
-        ? 'MAINTENANCE'
-        : 'CLEANING'
-      : penaltyToSend > 0
-        ? 'MAINTENANCE'
-        : 'CLEANING';
-    setReturnedVehicleStatus(vehicleStatus);
-    toast.success(
-      'Đã nhận xe',
-      `Xe đã chuyển sang ${vehicleStatus === 'MAINTENANCE' ? 'Bảo dưỡng' : 'Chờ vệ sinh'}.`,
-    );
+    toast.success('Đã nhận xe', returnedStatusText);
 
     // 2. Thu nốt tiền thuê còn lại tại quầy (POST /payments RENTAL_PAYMENT)
     const remaining = Number(agreement.remaining_amount || 0);
@@ -348,7 +354,7 @@ export default function CheckinWizardPage() {
       setSurchargeDebts((prev) => prev.filter((d) => d.debt_id !== debt.debt_id));
       toast.success(
         'Đã thu khoản phụ thu',
-        `${Number(debt.amount).toLocaleString('vi-VN')} đ (${DEBT_TYPE_LABEL[debt.debt_type] || debt.debt_type})`,
+        `${Number(debt.amount).toLocaleString('vi-VN')} đ (${DEBT_TYPE_META[debt.debt_type]?.label || debt.debt_type})`,
       );
     } catch (err: any) {
       toast.error('Không ghi nhận được khoản thu', err.message);
@@ -363,6 +369,12 @@ export default function CheckinWizardPage() {
     photoItems.every(
       (i) => countVehiclePhotos(itemPhotos[i.item_id] || {}) === VEHICLE_PHOTO_ANGLES.length,
     );
+  const damagedPlate = photoItems.find((i) => i.item_id === damagedItemId)?.vehicle?.license_plate;
+  const returnedStatusText = !hasDamage
+    ? 'Xe đã chuyển sang Chờ vệ sinh.'
+    : `Xe ${damagedPlate || ''} đã chuyển sang Bảo dưỡng${
+        photoItems.length > 1 ? ', các xe còn lại Chờ vệ sinh' : ''
+      }.`;
   const isOtherBranchReturn =
     !!agreement && agreement.return_branch_id !== agreement.pickup_branch_id;
 
@@ -726,6 +738,22 @@ export default function CheckinWizardPage() {
 
             {hasDamage && (
               <div className="p-4 bg-danger-bg/50 border border-danger-border rounded-sm space-y-3">
+                {photoItems.length > 1 && (
+                  <label className="block space-y-1">
+                    <span className="block text-xs font-medium text-danger">Xe bị hư hại:</span>
+                    <select
+                      value={damagedItemId}
+                      onChange={(e) => setDamagedItemId(e.target.value)}
+                      className="w-full h-9 px-2 border border-hairline rounded-xs text-xs text-ink bg-canvas"
+                    >
+                      {photoItems.map((i) => (
+                        <option key={i.item_id} value={i.item_id}>
+                          {i.vehicle?.license_plate || i.model?.model_name || i.item_id.slice(0, 8)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
                 <div className="space-y-1">
                   <label className="block text-xs font-medium text-danger">
                     Số tiền đền bù theo báo giá Garage (VNĐ) <span className="text-danger">*</span>
@@ -824,7 +852,9 @@ export default function CheckinWizardPage() {
             message={
               !allPhotosReady
                 ? `Bắt buộc chụp đủ ${VEHICLE_PHOTO_ANGLES.length} góc cho từng xe khi nhận lại.`
-                : null
+                : !staffSignature || !customerSignature
+                  ? 'Cần đủ chữ ký của nhân viên và khách hàng trước khi quyết toán.'
+                  : null
             }
           />
 
@@ -848,13 +878,22 @@ export default function CheckinWizardPage() {
 
           {/* Electronic Signatures on Return Report */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-hairline">
-            <SignaturePad label="Chữ ký Nhân viên tiếp nhận (Phiếu nhận)" />
-            <SignaturePad label="Chữ ký Khách hàng xác nhận quyết toán" />
+            <SignaturePad
+              label="Chữ ký Nhân viên tiếp nhận (Phiếu nhận)"
+              onChange={setStaffSignature}
+            />
+            <SignaturePad
+              label="Chữ ký Khách hàng xác nhận quyết toán"
+              onChange={setCustomerSignature}
+            />
           </div>
 
           <div className="flex justify-between pt-4 border-t border-hairline">
             <button
-              onClick={() => setStep(2)}
+              onClick={() => {
+                resetSignatures();
+                setStep(2);
+              }}
               className="h-10 px-4 rounded-md border border-hairline text-ink text-xs font-medium hover:bg-surface-soft"
             >
               &larr; Quay lại
@@ -863,6 +902,8 @@ export default function CheckinWizardPage() {
               disabled={
                 submitting ||
                 !allPhotosReady ||
+                !staffSignature ||
+                !customerSignature ||
                 !surchargePreview ||
                 (hasDamage && (damagePenalty <= 0 || !penaltyReason.trim()))
               }
@@ -888,8 +929,8 @@ export default function CheckinWizardPage() {
             Tiếp nhận trả xe hoàn tất!
           </h2>
           <p className="text-xs text-muted max-w-md mx-auto">
-            Hợp đồng đã chuyển sang trạng thái <strong>Hoàn tất</strong>. Xe vật lý đã chuyển về trạm trả với trạng thái{' '}
-            <strong>{returnedVehicleStatus === 'MAINTENANCE' ? 'Bảo dưỡng' : 'Chờ vệ sinh'}</strong>.
+            Hợp đồng đã chuyển sang trạng thái <strong>Hoàn tất</strong>. Xe đã về trạm trả.{' '}
+            <strong>{returnedStatusText}</strong>
           </p>
 
           {rentalPaymentError && (
@@ -930,7 +971,7 @@ export default function CheckinWizardPage() {
                   >
                     <div className="min-w-0">
                       <div className="font-medium text-ink">
-                        {DEBT_TYPE_LABEL[debt.debt_type] || debt.debt_type}:{' '}
+                        {DEBT_TYPE_META[debt.debt_type]?.label || debt.debt_type}:{' '}
                         <span className="font-mono">
                           {Number(debt.amount).toLocaleString('vi-VN')} đ
                         </span>
