@@ -10,7 +10,34 @@ import type {
   UpdateIncidentDto,
   ResolveIncidentDto,
   QueryIncidentDto,
+  SignedUploadUrlResponse,
 } from '@shared/types';
+
+/**
+ * [BE1-13] Backend không nhận ảnh base64 trong JSON. Ảnh mới chọn (data URL) được tải thẳng lên
+ * kho riêng tư `incident-photos` qua link backend cấp; ảnh đã lưu (đường dẫn hoặc URL cũ) giữ nguyên.
+ */
+async function uploadIncidentPhotos(agreementId: string, photos: string[] = []): Promise<string[]> {
+  return Promise.all(
+    photos.map(async (photo) => {
+      if (!photo.startsWith('data:')) return photo;
+      const { path, signedUrl } = await adminApiClient<SignedUploadUrlResponse>(
+        `/incidents/agreements/${encodeURIComponent(agreementId)}/photos/upload-url`,
+        { method: 'POST', body: JSON.stringify({ content_type: 'image/jpeg' }) },
+      );
+      const file = await (await fetch(photo)).blob();
+      const uploaded = await fetch(signedUrl, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'image/jpeg' },
+        body: file,
+      }).catch(() => null);
+      if (!uploaded?.ok) {
+        throw new Error('Không tải được ảnh sự cố lên kho lưu trữ. Kiểm tra kết nối mạng rồi thử lại.');
+      }
+      return path;
+    }),
+  );
+}
 
 // Che do demo: luu bien ban su co rieng trong localStorage (khong doi cau truc DemoDatabase)
 const DEMO_INCIDENT_KEY = 'motorental_admin_demo_incidents_v1';
@@ -95,13 +122,18 @@ export async function createIncident(dto: CreateIncidentDto): Promise<IncidentRe
     saveDemoIncidents([created, ...loadDemoIncidents()]);
     return hydrateDemoIncident(created);
   }
+  const photos = await uploadIncidentPhotos(dto.agreement_id, dto.photos);
   return adminApiClient<IncidentReport>('/incidents', {
     method: 'POST',
-    body: JSON.stringify(dto),
+    body: JSON.stringify({ ...dto, photos }),
   });
 }
 
-export async function updateIncident(incidentId: string, dto: UpdateIncidentDto): Promise<IncidentReport> {
+export async function updateIncident(
+  incidentId: string,
+  dto: UpdateIncidentDto,
+  agreementId?: string,
+): Promise<IncidentReport> {
   if (IS_DEMO_MODE) {
     const list = loadDemoIncidents();
     const idx = list.findIndex((i) => i.incident_id === incidentId);
@@ -113,9 +145,13 @@ export async function updateIncident(incidentId: string, dto: UpdateIncidentDto)
     saveDemoIncidents(list);
     return hydrateDemoIncident(list[idx]);
   }
+  const body =
+    dto.photos !== undefined && agreementId
+      ? { ...dto, photos: await uploadIncidentPhotos(agreementId, dto.photos) }
+      : dto;
   return adminApiClient<IncidentReport>(`/incidents/${incidentId}`, {
     method: 'PUT',
-    body: JSON.stringify(dto),
+    body: JSON.stringify(body),
   });
 }
 

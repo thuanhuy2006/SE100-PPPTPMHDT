@@ -13,7 +13,11 @@ export class UpdateIncidentDto {
   @IsString()
   description?: string;
 
-  @ApiPropertyOptional({ type: [String], description: 'Danh sách URL ảnh minh chứng sự cố' })
+  @ApiPropertyOptional({
+    type: [String],
+    description:
+      'Đường dẫn ảnh minh chứng trong kho incident-photos (lấy từ API cấp link tải ảnh sự cố). Không gửi ảnh base64.',
+  })
   @IsOptional()
   @IsArray()
   @IsString({ each: true })

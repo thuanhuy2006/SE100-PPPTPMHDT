@@ -95,6 +95,8 @@ export default function IncidentsPage() {
   const [faultParty, setFaultParty] = useState<IncidentFaultParty>('CUSTOMER');
   const [garageQuote, setGarageQuote] = useState(0);
   const [photos, setPhotos] = useState<string[]>([]);
+  // [BE1-13] Ảnh đã lưu là đường dẫn trong kho riêng tư: map sang link xem có thời hạn để hiển thị
+  const [photoPreview, setPhotoPreview] = useState<Record<string, string>>({});
   const [photoBusy, setPhotoBusy] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -149,6 +151,7 @@ export default function IncidentsPage() {
     setFaultParty('CUSTOMER');
     setGarageQuote(0);
     setPhotos([]);
+    setPhotoPreview({});
     try {
       const list = await loadActiveRentals();
       const preset = list.find((a) => a.agreement_id === presetAgreementId) || list[0];
@@ -180,6 +183,11 @@ export default function IncidentsPage() {
     setFaultParty(inc.fault_party);
     setGarageQuote(Number(inc.garage_quote_amount) || 0);
     setPhotos(inc.photos || []);
+    setPhotoPreview(
+      Object.fromEntries(
+        (inc.photos || []).map((p, i) => [p, inc.photo_urls?.[i] || p] as [string, string]),
+      ),
+    );
     setFormOpen(true);
   };
 
@@ -216,7 +224,7 @@ export default function IncidentsPage() {
           fault_party: faultParty,
           garage_quote_amount: Math.max(0, Number(garageQuote) || 0),
           status: editing.status === 'OPEN' ? 'IN_PROGRESS' : undefined,
-        });
+        }, editing.agreement_id);
         toast.success('Đã cập nhật biên bản sự cố');
       } else {
         if (!agreementId) throw new Error('Vui lòng chọn hợp đồng đang thuê');
@@ -393,7 +401,9 @@ export default function IncidentsPage() {
                         <div className="text-body leading-relaxed">{inc.description}</div>
                         {inc.photos?.length > 0 && (
                           <div className="flex flex-wrap gap-1 mt-1.5">
-                            {inc.photos.map((src, i) => (
+                            {inc.photos.map((path, i) => {
+                              const src = inc.photo_urls?.[i] || path;
+                              return (
                               <button key={i} type="button" onClick={() => setPreviewPhoto(src)}>
                                 <img
                                   src={src}
@@ -401,7 +411,8 @@ export default function IncidentsPage() {
                                   className="w-10 h-10 object-cover rounded-xs border border-hairline"
                                 />
                               </button>
-                            ))}
+                              );
+                            })}
                           </div>
                         )}
                         {inc.resolution_type && (
@@ -596,7 +607,7 @@ export default function IncidentsPage() {
             <div className="flex flex-wrap gap-2">
               {photos.map((src, i) => (
                 <div key={i} className="relative">
-                  <img src={src} alt={`Ảnh ${i + 1}`} className="w-16 h-16 object-cover rounded-xs border border-hairline" />
+                  <img src={photoPreview[src] || src} alt={`Ảnh ${i + 1}`} className="w-16 h-16 object-cover rounded-xs border border-hairline" />
                   <button
                     type="button"
                     onClick={() => setPhotos((prev) => prev.filter((_, idx) => idx !== i))}

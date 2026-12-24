@@ -2266,6 +2266,39 @@ paths:
               schema:
                 $ref: '#/components/schemas/IncidentReport'
 
+  /incidents/agreements/{agreementId}/photos/upload-url:
+    post:
+      tags: [Incidents]
+      summary: Create a signed upload URL for an incident photo in Supabase Storage bucket `incident-photos`
+      description: |
+        Staff requests a signed upload URL for an agreement that is CHECKED_OUT or INCIDENT_PROCESSING,
+        uploads the image directly to Supabase Storage, then sends the returned `path` in `photos`
+        when creating or updating the incident. Base64/data URLs in `photos` are rejected, and storage
+        paths must belong to the incident's agreement (BE1-13).
+      operationId: createIncidentPhotoUploadUrl
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: agreementId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateIncidentPhotoUploadUrlDto'
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignedUploadUrlResponse'
+        '400':
+          description: Agreement is not out with the customer
+        '403':
+          description: Caller lacks access to this agreement's branch
+        '404':
+          description: Agreement not found
+
   /incidents/{id}:
     get:
       tags: [Incidents]
@@ -2552,6 +2585,14 @@ components:
         item_id: { type: string, format: uuid }
         content_type: { type: string, enum: [image/jpeg, image/png, image/webp], default: image/jpeg }
         angle: { type: string, example: front }
+
+    CreateIncidentPhotoUploadUrlDto:
+      type: object
+      properties:
+        content_type:
+          type: string
+          enum: [image/jpeg, image/png, image/webp]
+          default: image/jpeg
 
     SignedUploadUrlResponse:
       type: object
@@ -4321,8 +4362,15 @@ components:
           type: string
         photos:
           type: array
+          description: Storage paths in bucket `incident-photos` (older rows may hold URLs)
           items:
             type: string
+        photo_urls:
+          type: array
+          description: Signed view URLs for `photos`, same order (null where a file cannot be signed)
+          items:
+            type: string
+            nullable: true
         severity:
           type: string
           enum: [LOW, MEDIUM, HIGH, CRITICAL]
