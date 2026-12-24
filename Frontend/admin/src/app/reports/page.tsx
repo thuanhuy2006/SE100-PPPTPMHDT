@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import {
   fetchDashboardSummary,
+  fetchRecentDailyRevenue,
   fetchRevenueByBranch,
 } from '@/services/report.service';
 import { fetchVehicles } from '@/services/fleet.service';
@@ -24,17 +25,6 @@ import type {
   Vehicle,
 } from '@shared/types';
 
-// Mock 7-day daily revenue trend for visual chart alongside live branch totals
-const DAILY_TREND = [
-  { day: '18/11', amount: 850000 },
-  { day: '19/11', amount: 1120000 },
-  { day: '20/11', amount: 940000 },
-  { day: '21/11', amount: 1480000 },
-  { day: '22/11', amount: 1850000 },
-  { day: '23/11', amount: 1620000 },
-  { day: '24/11', amount: 2150000 },
-];
-
 const BAR_COLORS = ['#2563eb', '#059669', '#d97706', '#7c3aed'];
 
 export default function ReportsAdminPage() {
@@ -42,6 +32,8 @@ export default function ReportsAdminPage() {
   const [revenues, setRevenues] = useState<RevenueByBranchResponse[]>([]);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [unpaidDebt, setUnpaidDebt] = useState(0);
+  const [dailyTrend, setDailyTrend] = useState<{ date: string; amount: number }[]>([]);
+  const [trendError, setTrendError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   // [FE-ADMIN-09] Tab Vận hành / Tài chính chỉ dành cho ADMIN, MANAGER (theo quyền API)
   const [tab, setTab] = useState<'overview' | 'operations' | 'finance'>('overview');
@@ -54,6 +46,13 @@ export default function ReportsAdminPage() {
 
   const loadData = async () => {
     setLoading(true);
+    // Tải riêng để biểu đồ này lỗi thì các số liệu khác vẫn hiện
+    fetchRecentDailyRevenue()
+      .then((rows) => {
+        setDailyTrend(rows);
+        setTrendError(null);
+      })
+      .catch((err: any) => setTrendError(err.message || 'Lỗi không xác định'));
     try {
       const [sum, rev, vehList, debtSum] = await Promise.all([
         fetchDashboardSummary(),
@@ -76,7 +75,7 @@ export default function ReportsAdminPage() {
 
   const totalRevenue = revenues.reduce((s, r) => s + r.total_revenue, 0);
   const maxBranchRev = Math.max(100000, ...revenues.map((r) => r.total_revenue));
-  const maxTrend = Math.max(100000, ...DAILY_TREND.map((d) => d.amount));
+  const maxTrend = Math.max(100000, ...dailyTrend.map((d) => d.amount));
 
   // Fleet status breakdown for Donut Chart
   const statusCounts = [
@@ -113,10 +112,10 @@ export default function ReportsAdminPage() {
   let cumulativeOffset = 0;
 
   // Build SVG polyline points for 7-day trend (offset right of Y-axis labels to prevent overlap)
-  const trendPoints = DAILY_TREND.map((d, i) => {
-    const x = 66 + (i * 400) / (DAILY_TREND.length - 1);
+  const trendPoints = dailyTrend.map((d, i) => {
+    const x = 66 + (i * 400) / (dailyTrend.length - 1);
     const y = 165 - (d.amount / maxTrend) * 130;
-    return { x, y, ...d };
+    return { x, y, amount: d.amount, day: d.date.slice(5).split('-').reverse().join('/') };
   });
   const polylineStr = trendPoints.map((p) => `${p.x},${p.y}`).join(' ');
   const areaStr = `66,165 ${polylineStr} 466,165`;
@@ -306,50 +305,58 @@ export default function ReportsAdminPage() {
               <TrendingUp className="w-4 h-4 text-success" />
               Xu hướng doanh thu 7 ngày gần nhất
             </h2>
-            <p className="text-xs text-subtle mt-0.5">Biến động lượng đặt xe & thu tiền toàn chuỗi Đà Lạt</p>
+            <p className="text-xs text-subtle mt-0.5">
+              Giá trị đơn thuê tạo mỗi ngày, đã trừ khuyến mãi
+            </p>
           </div>
 
-          <div className="w-full overflow-x-auto">
-            <svg viewBox="0 0 500 210" className="w-full h-56">
-              <defs>
-                <linearGradient id="revArea" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#2563eb" stopOpacity="0.25" />
-                  <stop offset="100%" stopColor="#2563eb" stopOpacity="0.02" />
-                </linearGradient>
-              </defs>
-              {[0, 0.5, 1].map((ratio) => {
-                const y = 165 - ratio * 130;
-                return (
-                  <g key={ratio}>
-                    <line x1="40" y1={y} x2="465" y2={y} stroke="#e2e8f0" strokeDasharray="3 3" />
-                    <text x="34" y={y + 3} textAnchor="end" fontSize="9" fill="#64748b">
-                      {(maxTrend * ratio / 1000000).toFixed(1)}M
+          {trendError ? (
+            <div className="h-56 flex items-center justify-center text-center text-xs text-danger">
+              Không tải được doanh thu theo ngày: {trendError}
+            </div>
+          ) : (
+            <div className="w-full overflow-x-auto">
+              <svg viewBox="0 0 500 210" className="w-full h-56">
+                <defs>
+                  <linearGradient id="revArea" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#2563eb" stopOpacity="0.25" />
+                    <stop offset="100%" stopColor="#2563eb" stopOpacity="0.02" />
+                  </linearGradient>
+                </defs>
+                {[0, 0.5, 1].map((ratio) => {
+                  const y = 165 - ratio * 130;
+                  return (
+                    <g key={ratio}>
+                      <line x1="40" y1={y} x2="465" y2={y} stroke="#e2e8f0" strokeDasharray="3 3" />
+                      <text x="34" y={y + 3} textAnchor="end" fontSize="9" fill="#64748b">
+                        {(maxTrend * ratio / 1000000).toFixed(1)}M
+                      </text>
+                    </g>
+                  );
+                })}
+                <polygon points={areaStr} fill="url(#revArea)" />
+                <polyline
+                  fill="none"
+                  stroke="#2563eb"
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  points={polylineStr}
+                />
+                {trendPoints.map((p) => (
+                  <g key={p.day}>
+                    <circle cx={p.x} cy={p.y} r="4" fill="#ffffff" stroke="#2563eb" strokeWidth="2.5" />
+                    <text x={p.x} y={p.y - 9} textAnchor="middle" fontSize="9" fill="#334155" fontWeight="600">
+                      {(p.amount / 1000000).toFixed(2)}M
+                    </text>
+                    <text x={p.x} y={188} textAnchor="middle" fontSize="10" fill="#64748b">
+                      {p.day}
                     </text>
                   </g>
-                );
-              })}
-              <polygon points={areaStr} fill="url(#revArea)" />
-              <polyline
-                fill="none"
-                stroke="#2563eb"
-                strokeWidth="2.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                points={polylineStr}
-              />
-              {trendPoints.map((p) => (
-                <g key={p.day}>
-                  <circle cx={p.x} cy={p.y} r="4" fill="#ffffff" stroke="#2563eb" strokeWidth="2.5" />
-                  <text x={p.x} y={p.y - 9} textAnchor="middle" fontSize="9" fill="#334155" fontWeight="600">
-                    {(p.amount / 1000000).toFixed(2)}M
-                  </text>
-                  <text x={p.x} y={188} textAnchor="middle" fontSize="10" fill="#64748b">
-                    {p.day}
-                  </text>
-                </g>
-              ))}
-            </svg>
-          </div>
+                ))}
+              </svg>
+            </div>
+          )}
         </div>
       </div>
 

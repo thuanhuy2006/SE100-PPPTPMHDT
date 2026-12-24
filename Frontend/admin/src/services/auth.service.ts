@@ -4,6 +4,8 @@ import { MOCK_STAFF_ACCOUNTS } from '../../../mock-data';
 
 export interface LoginResponse {
   access_token: string;
+  /** Có khi backend hỗ trợ gia hạn phiên (BE3-13) */
+  refresh_token?: string;
   user: {
     id: string;
     fullName: string;
@@ -47,7 +49,7 @@ export async function loginAdmin(
   });
 
   if (data?.access_token) {
-    setAdminToken(data.access_token, rememberMe);
+    setAdminToken(data.access_token, rememberMe, data.refresh_token);
     setAdminUser(data.user, rememberMe);
   }
 

@@ -87,16 +87,22 @@ export async function fetchStaffs(): Promise<Staff[]> {
   return adminApiClient<Staff[]>('/staffs');
 }
 
-export async function createStaff(dto: CreateStaffDto): Promise<Staff> {
+/** [BE3-09] Backend tạo tài khoản đăng nhập từ email và mật khẩu tạm, không nhận user_id từ form */
+export type CreateStaffInput = Omit<CreateStaffDto, 'user_id' | 'email'> & {
+  email: string;
+  password: string;
+};
+
+export async function createStaff(dto: CreateStaffInput): Promise<Staff> {
   if (IS_DEMO_MODE) {
     const db = loadDemoDb();
     const created: Staff = {
       staff_id: makeDemoId('st'),
-      user_id: dto.user_id || makeDemoId('usr'),
+      user_id: makeDemoId('usr'),
       branch_id: dto.role === 'ADMIN' ? null : dto.branch_id || null,
       full_name: dto.full_name.trim(),
       phone: dto.phone.trim(),
-      email: dto.email?.trim() || undefined,
+      email: dto.email.trim(),
       role: dto.role,
       status: 'ACTIVE',
     };

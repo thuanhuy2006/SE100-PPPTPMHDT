@@ -67,6 +67,9 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
   // Per-vehicle ODO inputs for dispatch & receipt
   const [odoInputs, setOdoInputs] = useState<Record<string, number>>({});
   const [damagedMap, setDamagedMap] = useState<Record<string, boolean>>({});
+  // [BE1-12] Xe đã xuất bến nhưng không đến trạm đích
+  const [missingMap, setMissingMap] = useState<Record<string, boolean>>({});
+  const [missingNote, setMissingNote] = useState('');
 
   const loadOrder = async () => {
     setLoading(true);
@@ -128,12 +131,18 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
     }
   };
 
+  // Backend yêu cầu khai đủ mọi xe đã xuất bến: nhận được hoặc thiếu
+  const dispatchedItems = (order?.items || []).filter((item) => item.status === 'DISPATCHED');
+  const missingItems = dispatchedItems.filter((item) => missingMap[item.vehicle_id]);
+
   const handleReceive = async () => {
     if (!order) return;
     setProcessing(true);
     try {
       await receiveTransferOrder(order.transfer_order_id, {
-        items: (order.items || []).map((item) => ({
+        missing_vehicle_ids: missingItems.map((item) => item.vehicle_id),
+        missing_note: missingItems.length > 0 ? missingNote.trim() : undefined,
+        items: dispatchedItems.filter((item) => !missingMap[item.vehicle_id]).map((item) => ({
           vehicle_id: item.vehicle_id,
           odometer_at_receipt: Number(
             odoInputs[item.vehicle_id] ?? item.odometer_at_dispatch ?? item.vehicle?.odometer ?? 0,
@@ -144,7 +153,11 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
             : 'Xe nguyên vẹn khi nhập trạm đích',
         })),
       });
-      showSuccess('Đã nhập bến thành công! Xe đã cập nhật về trạm đích.');
+      showSuccess(
+        missingItems.length > 0
+          ? `Đã nhập bến. ${missingItems.length} xe không đến được ghi nhận là thiếu.`
+          : 'Đã nhập bến thành công! Xe đã cập nhật về trạm đích.',
+      );
     } catch (err: any) {
       toast.error('Lỗi nhập bến', err.message);
     } finally {
@@ -351,10 +364,11 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
                         )}
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono tabular-nums text-subtle">
-                        {order.status === 'IN_TRANSIT' ? (
+                        {order.status === 'IN_TRANSIT' && item.status === 'DISPATCHED' ? (
                           <div className="inline-flex items-center gap-2">
                             <input
                               type="number"
+                              disabled={!!missingMap[item.vehicle_id]}
                               value={odoInputs[item.vehicle_id] ?? 0}
                               onChange={(e) =>
                                 setOdoInputs((prev) => ({
@@ -362,21 +376,38 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
                                   [item.vehicle_id]: Number(e.target.value),
                                 }))
                               }
-                              className="w-24 h-7 px-2 border border-hairline rounded-xs text-right text-ink bg-canvas"
+                              className="w-24 h-7 px-2 border border-hairline rounded-xs text-right text-ink bg-canvas disabled:opacity-40"
                             />
-                            <label className="inline-flex items-center gap-1 text-[11px] text-danger cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={!!damagedMap[item.vehicle_id]}
-                                onChange={(e) =>
-                                  setDamagedMap((prev) => ({
-                                    ...prev,
-                                    [item.vehicle_id]: e.target.checked,
-                                  }))
-                                }
-                              />
-                              Hư hỏng
-                            </label>
+                            <div className="flex flex-col items-start gap-1 whitespace-nowrap">
+                              <label className="inline-flex items-center gap-1 text-[11px] text-danger cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  disabled={!!missingMap[item.vehicle_id]}
+                                  checked={!!damagedMap[item.vehicle_id]}
+                                  onChange={(e) =>
+                                    setDamagedMap((prev) => ({
+                                      ...prev,
+                                      [item.vehicle_id]: e.target.checked,
+                                    }))
+                                  }
+                                />
+                                Hư hỏng
+                              </label>
+                              <label className="inline-flex items-center gap-1 text-[11px] text-danger cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={!!missingMap[item.vehicle_id]}
+                                  onChange={(e) => {
+                                    const missing = e.target.checked;
+                                    setMissingMap((prev) => ({ ...prev, [item.vehicle_id]: missing }));
+                                    if (missing) {
+                                      setDamagedMap((prev) => ({ ...prev, [item.vehicle_id]: false }));
+                                    }
+                                  }}
+                                />
+                                Không đến
+                              </label>
+                            </div>
                           </div>
                         ) : item.odometer_at_receipt ? (
                           `${Number(item.odometer_at_receipt).toLocaleString('vi-VN')} km`
@@ -467,10 +498,24 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
               <div className="text-xs text-success">
                 Khi xe đến trạm đích, kiểm tra ODO nhập bến và xác nhận hoàn tất điều chuyển.
               </div>
+              {missingItems.length > 0 && (
+                <label className="basis-full space-y-1">
+                  <span className="block text-xs font-medium text-danger">
+                    Lý do {missingItems.length} xe không đến *
+                  </span>
+                  <input
+                    type="text"
+                    value={missingNote}
+                    onChange={(e) => setMissingNote(e.target.value)}
+                    placeholder="VD: Xe tải gặp sự cố, xe được giữ lại dọc đường"
+                    className="w-full h-9 px-3 border border-hairline rounded-sm text-xs text-ink bg-canvas"
+                  />
+                </label>
+              )}
               <button
                 onClick={() => setConfirmAction('RECEIVE')}
-                disabled={processing}
-                className="h-9 px-4 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium inline-flex items-center gap-1.5"
+                disabled={processing || (missingItems.length > 0 && !missingNote.trim())}
+                className="h-9 px-4 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>{processing ? 'Đang xử lý...' : 'Xác nhận Nhập bến & Hoàn tất'}</span>
@@ -568,7 +613,11 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
 
       <ConfirmModal
         open={!!confirmAction}
-        variant={confirmAction === 'CANCEL' ? 'danger' : 'primary'}
+        variant={
+          confirmAction === 'CANCEL' || (confirmAction === 'RECEIVE' && missingItems.length > 0)
+            ? 'danger'
+            : 'primary'
+        }
         loading={processing}
         title={
           confirmAction === 'APPROVE'
@@ -585,7 +634,13 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
             : confirmAction === 'DISPATCH'
               ? 'Trạng thái các xe trong lệnh sẽ chuyển sang Đang chuyển trạm cùng chỉ số ODO xuất bến vừa nhập.'
               : confirmAction === 'RECEIVE'
-                ? 'Các xe nguyên vẹn sẽ cập nhật vị trí sang trạm đích ở trạng thái Sẵn sàng; xe đánh dấu hư hỏng sẽ chuyển Bảo dưỡng.'
+                ? `Các xe nguyên vẹn sẽ cập nhật vị trí sang trạm đích ở trạng thái Sẵn sàng; xe đánh dấu hư hỏng sẽ chuyển Bảo dưỡng.${
+                    missingItems.length > 0
+                      ? ` ${missingItems.length} xe không đến (${missingItems
+                          .map((i) => i.vehicle?.license_plate || i.vehicle_id.slice(0, 8))
+                          .join(', ')}) sẽ bị ghi nhận là Thất lạc.`
+                      : ''
+                  }`
                 : 'Lệnh điều chuyển sẽ bị hủy và giải phóng toàn bộ xe đang giữ trong lệnh.'
         }
         confirmLabel={confirmAction === 'CANCEL' ? 'Hủy lệnh' : 'Xác nhận'}

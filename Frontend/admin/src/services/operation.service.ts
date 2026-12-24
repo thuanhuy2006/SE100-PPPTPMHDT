@@ -1,55 +1,51 @@
 import { adminApiClient } from './api-client';
 import { IS_DEMO_MODE, loadDemoDb, saveDemoDb, makeDemoId } from './demo-store';
 import type {
-  AgreementStatus,
+  AgreementInspection,
   CheckoutAgreementDto,
   CheckinAgreementDto,
   CalculateSurchargeDto,
+  DebtType,
+  SignedUploadUrlResponse,
   SurchargeCalculationResult,
-  Vehicle,
 } from '@shared/types';
 
-export interface CheckinAgreementPayload extends CheckinAgreementDto {
-  /**
-   * Chỉ dùng ở chế độ demo. Backend hiện tự quyết định trạng thái xe theo damage_penalty > 0,
-   * nên giá trị này không được gửi lên API thật.
-   */
-  has_new_damage?: boolean;
-}
-
-/** [FE-ADMIN-03] Một lần giao hoặc nhận xe trong biên bản (GET /operations/inspections/:agreementId) */
-export interface InspectionRecord {
-  odometer?: number | null;
-  condition?: string | null;
-  photos: string[];
-  staff_id?: string | null;
-  staff_name?: string | null;
-  at?: string | null;
-}
-
-export interface InspectionItem {
-  item_id: string;
-  status: string;
-  vehicle?: Partial<Vehicle> | null;
-  accessories: { name: string; quantity: number }[];
-  checkout: InspectionRecord;
-  checkin: InspectionRecord & { penalty_amount: number };
-}
-
 /**
- * [FE-ADMIN-03] Dữ liệu backend trả về cho biên bản giao nhận.
- * Khai báo tại admin vì issue #21 không sửa Shared; khi Shared/types cập nhật InspectionResponse
- * cho đúng backend thì có thể chuyển sang dùng kiểu chung.
+ * [BE2-11] Backend không nhận ảnh base64 trong JSON. Với từng ảnh: xin link tải lên, đưa file vào
+ * kho riêng tư `inspection-photos`, rồi trả về đường dẫn để gửi kèm biên bản.
  */
-export interface AgreementInspection {
-  agreement_id: string;
-  customer_id: string;
-  status: AgreementStatus;
-  pickup_branch_id: string;
-  return_branch_id: string;
-  expected_pickup_at: string;
-  expected_return_at: string;
-  items: InspectionItem[];
+async function uploadInspectionPhotos(
+  agreementId: string,
+  phase: 'checkout' | 'checkin',
+  itemId: string,
+  photos: string[] = [],
+): Promise<string[]> {
+  return Promise.all(
+    photos.map(async (photo, idx) => {
+      const { path, signedUrl } = await adminApiClient<SignedUploadUrlResponse>(
+        `/operations/inspections/${encodeURIComponent(agreementId)}/photos/upload-url`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            phase,
+            item_id: itemId,
+            content_type: 'image/jpeg',
+            angle: `angle-${idx + 1}`,
+          }),
+        },
+      );
+      const file = await (await fetch(photo)).blob();
+      const uploaded = await fetch(signedUrl, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'image/jpeg' },
+        body: file,
+      }).catch(() => null);
+      if (!uploaded?.ok) {
+        throw new Error('Không tải được ảnh xe lên kho lưu trữ. Kiểm tra kết nối mạng rồi thử lại.');
+      }
+      return path;
+    }),
+  );
 }
 
 export async function calculateCheckinSurcharge(
@@ -158,6 +154,8 @@ export async function checkoutRentalAgreement(dto: CheckoutAgreementDto): Promis
       vehicle.odometer = item.checkout_odometer;
     }
 
+    ag.checkout_customer_signature = dto.customer_signature || null;
+    ag.checkout_staff_signature = dto.staff_signature || null;
     ag.status = 'CHECKED_OUT';
     saveDemoDb(db);
     return {
@@ -168,13 +166,24 @@ export async function checkoutRentalAgreement(dto: CheckoutAgreementDto): Promis
     };
   }
 
+  const items = await Promise.all(
+    dto.items.map(async (item) => ({
+      ...item,
+      checkout_photos: await uploadInspectionPhotos(
+        dto.agreement_id,
+        'checkout',
+        item.item_id,
+        item.checkout_photos,
+      ),
+    })),
+  );
   return adminApiClient('/operations/checkout', {
     method: 'POST',
-    body: JSON.stringify(dto),
+    body: JSON.stringify({ ...dto, items }),
   });
 }
 
-export async function checkinRentalAgreement(dto: CheckinAgreementPayload): Promise<any> {
+export async function checkinRentalAgreement(dto: CheckinAgreementDto): Promise<any> {
   if (IS_DEMO_MODE) {
     const db = loadDemoDb();
     const ag = db.agreements.find((a) => a.agreement_id === dto.agreement_id);
@@ -184,8 +193,11 @@ export async function checkinRentalAgreement(dto: CheckinAgreementPayload): Prom
     }
 
     const nowIso = new Date().toISOString();
+    const hoursLate = Math.max(
+      0,
+      (Date.now() - new Date(ag.expected_return_at).getTime()) / 3_600_000,
+    );
     let totalPenalty = 0;
-    const hasNewDamage = !!dto.has_new_damage;
 
     for (const item of dto.items) {
       const dbItem = (ag.items || []).find((i) => i.item_id === item.item_id);
@@ -198,7 +210,15 @@ export async function checkinRentalAgreement(dto: CheckinAgreementPayload): Prom
         );
       }
 
-      const penalty = Math.max(0, Number(item.damage_penalty) || 0);
+      // Giống backend: phí trễ tính theo từng xe, mỗi loại phí thành một công nợ riêng
+      const { lateFee } = await calculateCheckinSurcharge({
+        dailyPrice: Number(dbItem.daily_price) || 0,
+        hoursLate,
+      });
+      const damageFee = Math.max(0, Number(item.damage_penalty) || 0);
+      const accessoryFee = Math.max(0, Number(item.accessory_fee) || 0);
+      const cleaningFee = Math.max(0, Number(item.cleaning_fee) || 0);
+      const penalty = lateFee + damageFee + accessoryFee + cleaningFee;
       totalPenalty += penalty;
 
       dbItem.checkin_odometer = item.checkin_odometer;
@@ -213,31 +233,41 @@ export async function checkinRentalAgreement(dto: CheckinAgreementPayload): Prom
         if (vehicle) {
           vehicle.current_branch_id = ag.return_branch_id;
           // Only route physically damaged vehicles to MAINTENANCE; late return or lost helmet goes to CLEANING
-          vehicle.status = hasNewDamage ? 'MAINTENANCE' : 'CLEANING';
+          vehicle.status = damageFee > 0 ? 'MAINTENANCE' : 'CLEANING';
           vehicle.odometer = item.checkin_odometer;
         }
       }
 
       // Giống backend: phụ thu luôn ghi thành công nợ UNPAID, nhân viên xác nhận thu từng khoản sau
-      if (penalty > 0) {
+      const fees: [DebtType, number, string][] = [
+        ['DAMAGE_COMPENSATION', damageFee, item.penalty_reason || 'Bồi thường hư hại khi trả xe'],
+        ['LOST_ACCESSORY', accessoryFee, item.accessory_reason || 'Thiếu phụ kiện khi trả xe'],
+        ['OTHER', cleaningFee, item.cleaning_reason || 'Phí vệ sinh xe bẩn nặng'],
+        ['LATE_RETURN', lateFee, `Trả xe trễ ${hoursLate.toFixed(1)} giờ`],
+      ];
+      for (const [debt_type, amount, description] of fees) {
+        if (amount <= 0) continue;
         db.debts.unshift({
           debt_id: makeDemoId('debt'),
           customer_id: ag.customer_id,
           agreement_id: ag.agreement_id,
           item_id: dbItem.item_id,
-          debt_type: hasNewDamage ? 'DAMAGE_COMPENSATION' : 'LATE_RETURN',
-          amount: penalty,
+          debt_type,
+          amount,
           due_date: new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10),
-          description:
-            item.penalty_reason || 'Phụ thu hư hại / trễ hạn / thiếu phụ kiện khi trả xe',
+          description,
           status: 'UNPAID',
           created_at: nowIso,
         });
+      }
+      if (penalty > 0) {
         const cust = db.customers.find((c) => c.customer_id === ag.customer_id);
         if (cust) cust.is_restricted = true;
       }
     }
 
+    ag.checkin_customer_signature = dto.customer_signature || null;
+    ag.checkin_staff_signature = dto.staff_signature || null;
     ag.status = 'COMPLETED';
     saveDemoDb(db);
 
@@ -247,18 +277,25 @@ export async function checkinRentalAgreement(dto: CheckinAgreementPayload): Prom
       agreement_id: ag.agreement_id,
       status: ag.status,
       totalPenalty,
-      vehicleStatus: hasNewDamage ? 'MAINTENANCE' : 'CLEANING',
     };
   }
 
-  // Backend ghi phụ thu (trễ hạn / hư hại) thành công nợ UNPAID. Trang check-in cho nhân viên
-  // xác nhận thu từng khoản sau khi nhận xe thành công, không tự gạch nợ.
+  // Backend tự tính phí trễ hạn và ghi từng loại phụ thu thành công nợ UNPAID. Trang check-in cho
+  // nhân viên xác nhận thu từng khoản sau khi nhận xe thành công, không tự gạch nợ.
+  const items = await Promise.all(
+    dto.items.map(async (item) => ({
+      ...item,
+      checkin_photos: await uploadInspectionPhotos(
+        dto.agreement_id,
+        'checkin',
+        item.item_id,
+        item.checkin_photos,
+      ),
+    })),
+  );
   return adminApiClient<Record<string, unknown>>('/operations/checkin', {
     method: 'POST',
-    body: JSON.stringify({
-      agreement_id: dto.agreement_id,
-      items: dto.items,
-    }),
+    body: JSON.stringify({ ...dto, items }),
   });
 }
 
@@ -278,10 +315,20 @@ export async function fetchAgreementInspection(agreementId: string): Promise<Agr
       return_branch_id: ag.return_branch_id,
       expected_pickup_at: ag.expected_pickup_at,
       expected_return_at: ag.expected_return_at,
+      checkout_customer_signature: ag.checkout_customer_signature,
+      checkout_staff_signature: ag.checkout_staff_signature,
+      checkin_customer_signature: ag.checkin_customer_signature,
+      checkin_staff_signature: ag.checkin_staff_signature,
       items: (ag.items || []).map((i) => ({
         item_id: i.item_id,
         status: i.status,
-        vehicle: i.vehicle || null,
+        vehicle: i.vehicle
+          ? {
+              vehicle_id: i.vehicle.vehicle_id,
+              license_plate: i.vehicle.license_plate,
+              model_id: i.vehicle.model_id,
+            }
+          : null,
         accessories: i.accessories || [],
         checkout: {
           odometer: i.checkout_odometer,

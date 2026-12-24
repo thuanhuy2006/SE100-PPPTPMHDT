@@ -304,6 +304,16 @@ export async function receiveTransferOrder(
       }
     }
 
+    for (const vehicleId of dto.missing_vehicle_ids || []) {
+      const item = (tr.items || []).find((i) => i.vehicle_id === vehicleId);
+      if (item) {
+        item.status = 'MISSING';
+        item.condition_note = dto.missing_note || 'Không có mặt khi trạm đích tiếp nhận';
+      }
+      const v = db.vehicles.find((veh) => veh.vehicle_id === vehicleId);
+      if (v) v.status = 'LOST';
+    }
+
     for (const rItem of dto.items) {
       const item = (tr.items || []).find((i) => i.vehicle_id === rItem.vehicle_id);
       if (item) {

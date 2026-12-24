@@ -73,6 +73,8 @@ export default function CheckoutWizardPage() {
   // Xe đã giao nhưng chưa ghi được tiền thuê còn lại (tiền mặt / chuyển khoản)
   const [rentalPaymentError, setRentalPaymentError] = useState<string | null>(null);
   const [retryingRentalPayment, setRetryingRentalPayment] = useState(false);
+  const [staffSignature, setStaffSignature] = useState<string | null>(null);
+  const [customerSignature, setCustomerSignature] = useState<string | null>(null);
   const [conditionNote, setConditionNote] = useState<string>('Ngoại quan sạch sẽ, không xước xát lớn.');
   const [submitting, setSubmitting] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -98,6 +100,11 @@ export default function CheckoutWizardPage() {
     loadReadyAgreements();
   }, []);
 
+  const resetSignatures = () => {
+    setStaffSignature(null);
+    setCustomerSignature(null);
+  };
+
   const selectAgreement = (ag: RentalAgreement) => {
     setAgreement(ag);
     const odoMap: Record<string, number> = {};
@@ -106,6 +113,7 @@ export default function CheckoutWizardPage() {
     }
     setItemOdos(odoMap);
     setItemPhotos({});
+    resetSignatures();
     setCollectRemaining(true);
     setRemainingMethod('CASH');
     setVnpay(null);
@@ -226,6 +234,10 @@ export default function CheckoutWizardPage() {
       toast.warning('Thiếu ảnh bàn giao', 'Bắt buộc chụp đủ 4 góc cho từng xe trước khi bàn giao.');
       return;
     }
+    if (!staffSignature || !customerSignature) {
+      toast.warning('Thiếu chữ ký', 'Nhân viên và khách hàng phải cùng ký phiếu giao xe.');
+      return;
+    }
     if (waitingForVnpay) {
       toast.warning(
         'Chưa nhận được thanh toán VNPAY',
@@ -240,6 +252,8 @@ export default function CheckoutWizardPage() {
       //    sau lỗi không thu khách hai lần.
       await checkoutRentalAgreement({
         agreement_id: agreement.agreement_id,
+        staff_signature: staffSignature,
+        customer_signature: customerSignature,
         items: agItems.map((item) => ({
           item_id: item.item_id,
           checkout_odometer: Number(itemOdos[item.item_id] ?? item.vehicle?.odometer ?? 0),
@@ -636,8 +650,14 @@ export default function CheckoutWizardPage() {
 
           {/* Electronic Signatures on Handover Report */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-hairline">
-            <SignaturePad label="Chữ ký Nhân viên bàn giao (Phiếu giao)" />
-            <SignaturePad label="Chữ ký Khách hàng xác nhận nhận xe" />
+            <SignaturePad
+              label="Chữ ký Nhân viên bàn giao (Phiếu giao)"
+              onChange={setStaffSignature}
+            />
+            <SignaturePad
+              label="Chữ ký Khách hàng xác nhận nhận xe"
+              onChange={setCustomerSignature}
+            />
           </div>
 
           {Number(agreement.remaining_amount || 0) > 0 && (
@@ -756,19 +776,30 @@ export default function CheckoutWizardPage() {
             message={
               !allPhotosReady
                 ? `Bắt buộc chụp đủ ${VEHICLE_PHOTO_ANGLES.length} góc cho từng xe trước khi bàn giao (còn thiếu ${missingPhotoCount} ảnh).`
-                : null
+                : !staffSignature || !customerSignature
+                  ? 'Cần đủ chữ ký của nhân viên và khách hàng trước khi bàn giao.'
+                  : null
             }
           />
 
           <div className="flex justify-between pt-4 border-t border-hairline">
             <button
-              onClick={() => setStep(2)}
+              onClick={() => {
+                resetSignatures();
+                setStep(2);
+              }}
               className="h-10 px-4 rounded-md border border-hairline text-ink text-xs font-medium hover:bg-surface-soft"
             >
               &larr; Quay lại
             </button>
             <button
-              disabled={submitting || !allPhotosReady || waitingForVnpay}
+              disabled={
+                submitting ||
+                !allPhotosReady ||
+                !staffSignature ||
+                !customerSignature ||
+                waitingForVnpay
+              }
               onClick={() => setConfirmOpen(true)}
               className="h-10 px-5 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium flex items-center gap-2 disabled:opacity-50"
             >

@@ -33,6 +33,7 @@ export default function StaffsSettingsPage() {
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [role, setRole] = useState<'ADMIN' | 'MANAGER' | 'STAFF'>('STAFF');
   const [branchId, setBranchId] = useState('');
 
@@ -77,6 +78,7 @@ export default function StaffsSettingsPage() {
     setFullName('');
     setPhone('');
     setEmail('');
+    setPassword('');
     setRole('STAFF');
     setBranchId(branches[0]?.branch_id || '');
     setModalOpen(true);
@@ -108,10 +110,10 @@ export default function StaffsSettingsPage() {
         toast.success('Đã cập nhật thông tin nhân sự', fullName.trim());
       } else {
         await createStaff({
-          user_id: `u-${Date.now()}`,
           full_name: fullName.trim(),
           phone: phone.trim(),
-          email: email.trim() || undefined,
+          email: email.trim(),
+          password,
           role,
           branch_id: role === 'ADMIN' ? undefined : branchId,
         });
@@ -317,9 +319,10 @@ export default function StaffsSettingsPage() {
                 />
               </div>
               <div>
-                <label className="block font-medium text-muted mb-1">Email</label>
+                <label className="block font-medium text-muted mb-1">Email {!editing && '*'}</label>
                 <input
                   type="email"
+                  required={!editing}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="name@motorental.vn"
@@ -327,6 +330,26 @@ export default function StaffsSettingsPage() {
                 />
               </div>
             </div>
+            {!editing && (
+              <div>
+                <label htmlFor="staff-password" className="block font-medium text-muted mb-1">
+                  Mật khẩu tạm *
+                </label>
+                <input
+                  id="staff-password"
+                  type="password"
+                  required
+                  minLength={6}
+                  autoComplete="new-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas"
+                />
+                <p className="mt-1 text-[11px] text-subtle">
+                  Ít nhất 6 ký tự. Nhân viên đăng nhập bằng email và mật khẩu này.
+                </p>
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block font-medium text-muted mb-1">Vai trò</label>

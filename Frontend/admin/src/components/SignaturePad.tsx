@@ -5,12 +5,14 @@ import { RotateCcw, CheckCircle2 } from 'lucide-react';
 
 interface SignaturePadProps {
   label: string;
-  onChange?: (hasSignature: boolean) => void;
+  /** Ảnh chữ ký PNG (data URL, vài KB) sau mỗi nét ký; null khi xóa để ký lại */
+  onChange: (signature: string | null) => void;
 }
 
 export default function SignaturePad({ label, onChange }: SignaturePadProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef(false);
+  const hasInkRef = useRef(false);
   const [signed, setSigned] = useState(false);
 
   const getCoords = (
@@ -57,13 +59,14 @@ export default function SignaturePad({ label, onChange }: SignaturePadProps) {
     const { x, y } = getCoords(e);
     ctx.lineTo(x, y);
     ctx.stroke();
-    if (!signed) {
-      setSigned(true);
-      onChange?.(true);
-    }
+    hasInkRef.current = true;
+    if (!signed) setSigned(true);
   };
 
   const stopDraw = () => {
+    if (drawingRef.current && hasInkRef.current && canvasRef.current) {
+      onChange(canvasRef.current.toDataURL('image/png'));
+    }
     drawingRef.current = false;
   };
 
@@ -73,8 +76,9 @@ export default function SignaturePad({ label, onChange }: SignaturePadProps) {
     if (canvas && ctx) {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
     }
+    hasInkRef.current = false;
     setSigned(false);
-    onChange?.(false);
+    onChange(null);
   };
 
   return (

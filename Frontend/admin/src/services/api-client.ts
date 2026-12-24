@@ -11,6 +11,7 @@ const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api/v1';
 
 export const AUTH_TOKEN_KEY = 'motorental_admin_token';
+export const AUTH_REFRESH_KEY = 'motorental_admin_refresh_token';
 export const AUTH_USER_KEY = 'motorental_admin_user';
 
 export function getAdminToken(): string | null {
@@ -18,15 +19,16 @@ export function getAdminToken(): string | null {
   return localStorage.getItem(AUTH_TOKEN_KEY) || sessionStorage.getItem(AUTH_TOKEN_KEY);
 }
 
-export function setAdminToken(token: string, remember = true): void {
+export function setAdminToken(token: string, remember = true, refreshToken?: string): void {
   if (typeof window === 'undefined') return;
-  if (remember) {
-    localStorage.setItem(AUTH_TOKEN_KEY, token);
-    sessionStorage.removeItem(AUTH_TOKEN_KEY);
-  } else {
-    sessionStorage.setItem(AUTH_TOKEN_KEY, token);
-    localStorage.removeItem(AUTH_TOKEN_KEY);
-  }
+  const [keep, drop] = remember
+    ? [localStorage, sessionStorage]
+    : [sessionStorage, localStorage];
+  keep.setItem(AUTH_TOKEN_KEY, token);
+  drop.removeItem(AUTH_TOKEN_KEY);
+  drop.removeItem(AUTH_REFRESH_KEY);
+  if (refreshToken) keep.setItem(AUTH_REFRESH_KEY, refreshToken);
+  else keep.removeItem(AUTH_REFRESH_KEY);
 }
 
 export function getAdminUser(): any | null {
@@ -64,15 +66,42 @@ export function getLockedBranchId(): string | null {
 
 export function clearAdminAuth(): void {
   if (typeof window === 'undefined') return;
-  localStorage.removeItem(AUTH_TOKEN_KEY);
-  localStorage.removeItem(AUTH_USER_KEY);
-  sessionStorage.removeItem(AUTH_TOKEN_KEY);
-  sessionStorage.removeItem(AUTH_USER_KEY);
+  for (const storage of [localStorage, sessionStorage]) {
+    storage.removeItem(AUTH_TOKEN_KEY);
+    storage.removeItem(AUTH_REFRESH_KEY);
+    storage.removeItem(AUTH_USER_KEY);
+  }
+}
+
+/** Các request cùng gặp 401 dùng chung một lần gia hạn, vì refresh token chỉ dùng được một lần */
+let refreshing: Promise<void> | null = null;
+
+/**
+ * [BE3-13] Đổi refresh token lấy phiên mới qua POST /auth/refresh. Refresh token hết hiệu lực thì
+ * giữ nguyên token cũ (nơi gọi sẽ đăng xuất); lỗi mạng hoặc máy chủ thì ném lỗi, không đăng xuất.
+ */
+async function refreshAdminSession(): Promise<void> {
+  const remembered = localStorage.getItem(AUTH_REFRESH_KEY);
+  const refreshToken = remembered || sessionStorage.getItem(AUTH_REFRESH_KEY);
+  if (!refreshToken) return;
+
+  const response = await fetch(`${API_BASE_URL}/auth/refresh`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ refresh_token: refreshToken }),
+  });
+  if (response.status >= 500) {
+    throw new Error('Chưa gia hạn được phiên đăng nhập do máy chủ đang lỗi. Vui lòng thử lại.');
+  }
+  if (!response.ok) return;
+  const session = await response.json();
+  setAdminToken(session.access_token, !!remembered, session.refresh_token || refreshToken);
 }
 
 export async function adminApiClient<T>(
   endpoint: string,
   options: RequestInit = {},
+  retried = false,
 ): Promise<T> {
   const url = `${API_BASE_URL}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
 
@@ -93,23 +122,30 @@ export async function adminApiClient<T>(
       headers,
     });
 
-    // Phiên hết hạn: xóa phiên và về trang đăng nhập. Bỏ qua 401 do sai mật khẩu, và chỉ
-    // chuyển trang một lần khi nhiều request cùng lỗi (lần đầu đã xóa user khỏi storage).
-    if (
-      response.status === 401 &&
-      !endpoint.startsWith('/auth/login') &&
-      getAdminUser() &&
-      getAdminToken() === token
-    ) {
-      clearAdminAuth();
-      window.location.replace('/login?expired=1');
+    // Bỏ qua 401 do sai mật khẩu
+    if (response.status === 401 && !endpoint.startsWith('/auth/login')) {
+      if (token && !retried) {
+        // Token đã khác thì request hoặc tab khác vừa gia hạn xong, chỉ cần gửi lại
+        if (getAdminToken() === token) {
+          refreshing ??= refreshAdminSession().finally(() => {
+            refreshing = null;
+          });
+          await refreshing;
+        }
+        const current = getAdminToken();
+        if (current && current !== token) return await adminApiClient<T>(endpoint, options, true);
+      }
+      // Không gia hạn được: xóa phiên và về trang đăng nhập. Chỉ chuyển trang một lần khi
+      // nhiều request cùng lỗi (lần đầu đã xóa user khỏi storage).
+      if (getAdminUser() && getAdminToken() === token) {
+        clearAdminAuth();
+        window.location.replace('/login?expired=1');
+      }
     }
 
     if (response.status === 413) {
-      // Ảnh biên bản gửi dạng data URL trong JSON; backend hiện giới hạn body mặc định 100kb
-      throw new Error(
-        'Dữ liệu gửi lên (ảnh biên bản) vượt giới hạn dung lượng của máy chủ. Backend cần nâng giới hạn body hoặc có API tải ảnh riêng.',
-      );
+      // Chỉ còn ảnh sự cố gửi thẳng trong JSON (backend chưa có API tải ảnh sự cố, việc BE1-13)
+      throw new Error('Ảnh đính kèm vượt giới hạn dung lượng của máy chủ. Hãy bớt ảnh rồi thử lại.');
     }
 
     if (!response.ok) {
