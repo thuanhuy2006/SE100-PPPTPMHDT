@@ -283,7 +283,8 @@ export class PromotionsService {
         .from('promotions')
         .update({
           used_count: newUsedCount,
-          status: isExpired ? 'EXPIRED' : 'ACTIVE',
+          // Chỉ chuyển ACTIVE -> EXPIRED; mã Admin đã tắt (DISABLED) phải giữ nguyên
+          status: isExpired && promo.status === 'ACTIVE' ? 'EXPIRED' : promo.status,
         })
         .eq('promotion_id', promotionId)
         .eq('used_count', currentUsed);

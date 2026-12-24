@@ -161,8 +161,11 @@ export class CustomersService {
       .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
       .map((v) => `${v.trim()}/`);
 
+    // Tên tệp chỉ gồm chữ, số, '.', '_', '-': storage-js ghép thẳng path vào URL nên ký tự mã hóa
+    // như %2e%2e sẽ được chuẩn hóa thành '..' và trỏ sang thư mục của khách khác.
     const matched = allowedPrefixes.some(
-      (prefix) => cleaned.startsWith(prefix) && cleaned.length > prefix.length,
+      (prefix) =>
+        cleaned.startsWith(prefix) && /^[A-Za-z0-9._-]+$/.test(cleaned.slice(prefix.length)),
     );
     return matched ? cleaned : null;
   }

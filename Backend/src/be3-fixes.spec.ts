@@ -809,6 +809,76 @@ describe('BE3-09 -> BE3-19 Regression Tests (SANG)', () => {
       expect(rpcSpy).not.toHaveBeenCalled();
     });
 
+    it('BE3-11: rejects percent-encoded traversal in KYC image paths and refuses to sign them', async () => {
+      // storage-js ghép thẳng path vào URL, và %2e%2e trong URL được chuẩn hóa thành ".."
+      const encodedPath = 'uid-1/%2e%2e/uid-OTHER/front.jpg';
+      const customerRow = {
+        customer_id: 'cust-1',
+        user_id: 'uid-1',
+        id_front_image_url: encodedPath,
+        id_back_image_url: null,
+        license_image_url: null,
+      };
+      const update = jest.fn();
+      const client = {
+        from: () => ({
+          select: () => ({
+            eq: () => ({
+              single: jest.fn().mockResolvedValue({ data: customerRow, error: null }),
+            }),
+          }),
+          update,
+        }),
+      };
+      const createSignedViewUrl = jest.fn().mockResolvedValue('signed://leaked');
+      const svc = new CustomersService({ getClient: () => client } as any, { createSignedViewUrl } as any);
+      const caller = { role: 'CUSTOMER', profile: { id: 'cust-1' } };
+
+      await expect(
+        svc.update('cust-1', { license_image_url: encodedPath } as any, caller),
+      ).rejects.toThrow(BadRequestException);
+      expect(update).not.toHaveBeenCalled();
+
+      const urls = await svc.getKycDocumentUrls('cust-1', caller);
+      expect(urls.id_front_url).toBeNull();
+      expect(createSignedViewUrl).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { from: 'DISABLED', used: 2, expected: 'DISABLED' },
+      { from: 'DISABLED', used: 4, expected: 'DISABLED' },
+      { from: 'ACTIVE', used: 2, expected: 'ACTIVE' },
+      { from: 'ACTIVE', used: 4, expected: 'EXPIRED' },
+    ])(
+      'BE3-16: incrementUsage moves a $from promotion at $used/5 uses to $expected',
+      async ({ from, used, expected }) => {
+        const promo = { promotion_id: 'p-1', used_count: used, usage_limit: 5, status: from };
+        const client = {
+          from: () => ({
+            select: () => ({
+              eq: () => ({ single: async () => ({ data: { ...promo }, error: null }) }),
+            }),
+            update: (values: Partial<typeof promo>) => {
+              const chain: any = {
+                eq: () => chain,
+                lt: () => chain,
+                select: () => chain,
+                maybeSingle: async () => {
+                  Object.assign(promo, values);
+                  return { data: { promotion_id: promo.promotion_id }, error: null };
+                },
+              };
+              return chain;
+            },
+          }),
+        };
+
+        await new PromotionsService({ getClient: () => client } as any).incrementUsage('p-1');
+
+        expect(promo).toMatchObject({ used_count: used + 1, status: expected });
+      },
+    );
+
     it('StaffsService.update syncs email change to Supabase Auth and rolls back on DB failure', async () => {
       const updateUserById = jest.fn().mockResolvedValue({ data: { user: {} }, error: null });
       let failDbUpdate = false;

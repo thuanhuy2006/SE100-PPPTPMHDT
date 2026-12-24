@@ -5,7 +5,8 @@
 -- Chạy toàn bộ file này 1 lần trong Supabase Dashboard -> SQL Editor -> RUN.
 -- Bao gồm: Migrations 004 -> 017 (đầy đủ 010a/010b, 011a/011b, 012, 013, 014, 015, 016, 017)
 --          + Seed dữ liệu mẫu (Đà Lạt).
--- Chạy lại trên DB đã có các migration này cũng an toàn (idempotent).
+-- Chạy lại cũng an toàn (idempotent): phần seed chỉ thêm dòng còn thiếu (ON CONFLICT DO NOTHING),
+-- không ghi đè trạng thái xe, số km, chi nhánh hay hồ sơ khách đang có trong DB.
 -- ============================================================================
 
 -- ----------------------------------------------------------------------------
@@ -357,13 +358,7 @@ VALUES
   ('10000000-0000-4000-8000-000000000001', 'Trạm Bến xe Liên tỉnh Đà Lạt', '01 Tô Hiến Thành, Phường 3, TP. Đà Lạt, Lâm Đồng', '02633821122', 30, 85.00, 'ACTIVE'),
   ('10000000-0000-4000-8000-000000000002', 'Trạm Chợ Đêm - Trung tâm Đà Lạt', '18 Nguyễn Thị Minh Khai, Phường 1, TP. Đà Lạt, Lâm Đồng', '02633768899', 25, 85.00, 'ACTIVE'),
   ('10000000-0000-4000-8000-000000000003', 'Trạm Khu du lịch Hồ Tuyền Lâm', 'Đường Hoa Phượng Tím, Phường 4, TP. Đà Lạt, Lâm Đồng', '02633554433', 20, 80.00, 'ACTIVE')
-ON CONFLICT ("branch_id") DO UPDATE SET
-  "branch_name" = EXCLUDED."branch_name",
-  "address" = EXCLUDED."address",
-  "phone" = EXCLUDED."phone",
-  "max_capacity" = EXCLUDED."max_capacity",
-  "target_capacity_rate" = EXCLUDED."target_capacity_rate",
-  "status" = EXCLUDED."status";
+ON CONFLICT ("branch_id") DO NOTHING;
 
 INSERT INTO "customers" (
   "customer_id", "full_name", "phone", "email", "address",
@@ -388,16 +383,7 @@ VALUES
     '680119007788', 'A1', '2023-06-01', '2033-06-01',
     'ORIGINAL_VERIFIED', false
   )
-ON CONFLICT ("customer_id") DO UPDATE SET
-  "full_name" = EXCLUDED."full_name",
-  "phone" = EXCLUDED."phone",
-  "email" = EXCLUDED."email",
-  "date_of_birth" = EXCLUDED."date_of_birth",
-  "nationality" = EXCLUDED."nationality",
-  "license_class" = EXCLUDED."license_class",
-  "license_issue_date" = EXCLUDED."license_issue_date",
-  "license_expiry_date" = EXCLUDED."license_expiry_date",
-  "kyc_status" = EXCLUDED."kyc_status";
+ON CONFLICT ("customer_id") DO NOTHING;
 
 INSERT INTO "vehicle_models" ("model_id", "model_name", "brand", "vehicle_type", "displacement", "daily_rent_price", "thumbnail_url", "description", "status")
 VALUES
@@ -406,11 +392,7 @@ VALUES
   ('30000000-0000-4000-8000-000000000003', 'Yamaha Exciter 155 VVA', 'Yamaha', 'MANUAL_CLUTCH', 155, 200000, 'https://images.unsplash.com/photo-1609630875171-b1321377ee65?w=500&auto=format&fit=crop&q=60', 'Xe côn tay thể thao, thích hợp săn mây Cầu Đất, leo đèo Tà Nung.', 'ACTIVE'),
   ('30000000-0000-4000-8000-000000000004', 'Honda Wave Alpha 110', 'Honda', 'SEMI_AUTOMATIC', 110, 100000, 'https://images.unsplash.com/photo-1591637333184-19aa84b3e01f?w=500&auto=format&fit=crop&q=60', 'Xe số bền bỉ, dễ đi dốc đèo, tiết kiệm nhiên liệu tối đa.', 'ACTIVE'),
   ('30000000-0000-4000-8000-000000000005', 'VinFast Feliz S Smart Electric', 'VinFast', 'ELECTRIC', 0, 160000, 'https://images.unsplash.com/photo-1571188654248-7a89213915f7?w=500&auto=format&fit=crop&q=60', 'Xe máy điện cao cấp, vận hành êm ái quanh Hồ Xuân Hương.', 'ACTIVE')
-ON CONFLICT ("model_id") DO UPDATE SET
-  "model_name" = EXCLUDED."model_name",
-  "daily_rent_price" = EXCLUDED."daily_rent_price",
-  "description" = EXCLUDED."description",
-  "status" = EXCLUDED."status";
+ON CONFLICT ("model_id") DO NOTHING;
 
 INSERT INTO "vehicles" (
   "vehicle_id", "model_id", "current_branch_id", "license_plate",
@@ -428,14 +410,7 @@ VALUES
   ('40000000-0000-4000-8000-000000000009', '30000000-0000-4000-8000-000000000003', '10000000-0000-4000-8000-000000000002', '49-B1 999.99', 6100, '2027-12-31', 2000, 5000, 'AVAILABLE'),
   ('40000000-0000-4000-8000-000000000010', '30000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000003', '49-B1 123.45', 1500, '2027-12-31', 2000, 1000, 'AVAILABLE'),
   ('40000000-0000-4000-8000-000000000011', '30000000-0000-4000-8000-000000000004', '10000000-0000-4000-8000-000000000003', '49-B1 678.90', 3100, '2027-12-31', 2000, 2000, 'AVAILABLE')
-ON CONFLICT ("vehicle_id") DO UPDATE SET
-  "model_id" = EXCLUDED."model_id",
-  "current_branch_id" = EXCLUDED."current_branch_id",
-  "odometer" = EXCLUDED."odometer",
-  "insurance_expiry_date" = EXCLUDED."insurance_expiry_date",
-  "maintenance_interval_km" = EXCLUDED."maintenance_interval_km",
-  "last_maintenance_odo" = EXCLUDED."last_maintenance_odo",
-  "status" = EXCLUDED."status";
+ON CONFLICT ("vehicle_id") DO NOTHING;
 
 INSERT INTO "promotions" (
   "promotion_id", "code", "discount_type", "discount_value", "max_discount_amount",
@@ -444,15 +419,7 @@ INSERT INTO "promotions" (
 VALUES
   ('50000000-0000-4000-8000-000000000001', 'CHAOHANHTRINH', 'PERCENTAGE', 10.00, 50000.00, 100000.00, 1, 1000, 12, '2025-01-01', '2027-12-31', 'ACTIVE'),
   ('50000000-0000-4000-8000-000000000002', 'SE100DEMO', 'FIXED_AMOUNT', 30000.00, 30000.00, 150000.00, 1, 500, 5, '2025-01-01', '2027-12-31', 'ACTIVE')
-ON CONFLICT ("promotion_id") DO UPDATE SET
-  "code" = EXCLUDED."code",
-  "discount_type" = EXCLUDED."discount_type",
-  "discount_value" = EXCLUDED."discount_value",
-  "max_discount_amount" = EXCLUDED."max_discount_amount",
-  "min_rental_amount" = EXCLUDED."min_rental_amount",
-  "start_date" = EXCLUDED."start_date",
-  "end_date" = EXCLUDED."end_date",
-  "status" = EXCLUDED."status";
+ON CONFLICT ("promotion_id") DO NOTHING;
 
 INSERT INTO "surcharge_policies" ("policy_id", "policy_code", "policy_name", "charge_type", "amount", "branch_id", "is_active", "description")
 VALUES
@@ -460,13 +427,7 @@ VALUES
   ('60000000-0000-4000-8000-000000000002', 'RAINCOAT_LOST', 'Mất Áo mưa thương hiệu MotoRental', 'FIXED_AMOUNT', 50000.00, NULL, true, 'Phí bồi thường áo mưa cánh dơi.'),
   ('60000000-0000-4000-8000-000000000003', 'PHONE_HOLDER_LOST', 'Mất / Gãy Giá đỡ điện thoại hợp kim', 'FIXED_AMOUNT', 100000.00, NULL, true, 'Phí bồi thường giá đỡ điện thoại gắn chân gương.'),
   ('60000000-0000-4000-8000-000000000004', 'HEAVY_DIRT_CLEANING', 'Phí vệ sinh chuyên sâu (bùn đất nặng / đi đèo)', 'FIXED_AMOUNT', 70000.00, NULL, true, 'Áp dụng khi xe bám bùn đất dày cần rửa gầm & xích chuyên sâu.')
-ON CONFLICT ("policy_id") DO UPDATE SET
-  "policy_code" = EXCLUDED."policy_code",
-  "policy_name" = EXCLUDED."policy_name",
-  "charge_type" = EXCLUDED."charge_type",
-  "amount" = EXCLUDED."amount",
-  "is_active" = EXCLUDED."is_active",
-  "description" = EXCLUDED."description";
+ON CONFLICT ("policy_id") DO NOTHING;
 
 INSERT INTO "vehicle_gps" ("vehicle_id", "lat", "lng", "speed_kmh", "battery_pct", "location_label", "gps_status", "last_ping_at")
 VALUES
@@ -481,14 +442,7 @@ VALUES
   ('40000000-0000-4000-8000-000000000009', 11.9440, 108.4380, 18, 84, 'Đường Nguyễn Thị Minh Khai, Đà Lạt', 'ONLINE', now()),
   ('40000000-0000-4000-8000-000000000010', 11.9510, 108.4490, 0, 79, 'Khu vực Đại học Đà Lạt', 'ONLINE', now()),
   ('40000000-0000-4000-8000-000000000011', 11.9220, 108.4550, 0, 92, 'Trung tâm TP. Đà Lạt', 'ONLINE', now())
-ON CONFLICT ("vehicle_id") DO UPDATE SET
-  "lat" = EXCLUDED."lat",
-  "lng" = EXCLUDED."lng",
-  "speed_kmh" = EXCLUDED."speed_kmh",
-  "battery_pct" = EXCLUDED."battery_pct",
-  "location_label" = EXCLUDED."location_label",
-  "gps_status" = EXCLUDED."gps_status",
-  "last_ping_at" = EXCLUDED."last_ping_at";
+ON CONFLICT ("vehicle_id") DO NOTHING;
 
 
 -- ============================================================================

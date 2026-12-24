@@ -61,7 +61,7 @@ Toàn bộ 12 bảng dữ liệu đều đã được kích hoạt tính năng *
    * Mọi thay đổi về cấu trúc bảng (thêm cột, sửa kiểu dữ liệu) phải được viết trong một file migration mới tiếp theo.
 3. **Cách áp dụng migration & seed vào Supabase**:
    * Mở giao diện **Supabase Dashboard** $\rightarrow$ **SQL Editor**.
-   * Nếu database của bạn đã chạy `001`–`003` và cần đồng bộ lên mới nhất + nạp dữ liệu mẫu một lần: mở `Database/supabase_sync_and_seed.sql`, dán toàn bộ vào SQL Editor và nhấn **RUN** (script hoàn toàn idempotent, chạy lại nhiều lần vẫn an toàn).
+   * Nếu database của bạn đã chạy `001`–`003` và cần đồng bộ lên mới nhất + nạp dữ liệu mẫu một lần: mở `Database/supabase_sync_and_seed.sql`, dán toàn bộ vào SQL Editor và nhấn **RUN** (script idempotent, chạy lại nhiều lần vẫn an toàn: phần dữ liệu mẫu chỉ thêm dòng còn thiếu, không ghi đè dữ liệu đang có).
    * Hoặc chạy tuần tự các file trong `Database/migrations/` (theo thứ tự ở mục 4 bên dưới) rồi chạy `Database/seed.sql`.
 4. **Thứ tự migration hiện có**:
    * `001_initial_schema.sql` → `009_maintenance_records.sql`
