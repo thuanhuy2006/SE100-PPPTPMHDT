@@ -20,6 +20,7 @@ import { OcrService, UploadedImageFile } from './ocr.service';
 import { CreateCustomerDto } from './dto/create-customer.dto';
 import { UpdateCustomerDto } from './dto/update-customer.dto';
 import { OcrExtractDto } from './dto/ocr-extract.dto';
+import { KycUploadUrlDto } from './dto/kyc-upload-url.dto';
 import { JwtAuthGuard } from '../../core/auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../../core/auth/guards/roles.guard';
 import { Roles } from '../../core/auth/decorators/roles.decorator';
@@ -79,6 +80,36 @@ export class CustomersController {
   @ApiOperation({ summary: 'Kiểm tra tín nhiệm và điều kiện thuê xe của khách (Khách hàng tự xem hoặc Nhân viên)' })
   async checkEligibility(@Param('id') id: string, @CurrentUser() user: any) {
     return this.customersService.checkEligibility(id, user);
+  }
+
+  @Get(':id/kyc-documents')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary:
+      'Cấp link xem ảnh giấy tờ KYC (CCCD/GPLX) có thời hạn cho nhân viên hoặc chính khách hàng đó (BE3-11)',
+  })
+  async getKycDocuments(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.customersService.getKycDocumentUrls(id, user);
+  }
+
+  @Post(':id/kyc-documents/upload-url')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Cấp signed upload URL để tải ảnh KYC lên bucket private kyc-documents (BE3-11)',
+  })
+  async createKycUploadUrl(
+    @Param('id') id: string,
+    @Body() body: KycUploadUrlDto,
+    @CurrentUser() user: any,
+  ) {
+    return this.customersService.createKycUploadUrl(
+      id,
+      body.document_side,
+      body.file_ext,
+      user,
+    );
   }
 
   @Post()

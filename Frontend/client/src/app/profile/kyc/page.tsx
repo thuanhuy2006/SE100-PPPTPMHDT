@@ -437,7 +437,7 @@ export default function KycPage() {
         phone: updated.phone,
         email: updated.email ?? email.trim(),
         address: updated.address,
-        idNumber: updated.id_number,
+        idNumber: updated.id_number ?? undefined,
         licenseClass: updated.license_class,
         licenseNumber: updated.license_number,
       });

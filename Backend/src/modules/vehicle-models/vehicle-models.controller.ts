@@ -16,11 +16,17 @@ export class VehicleModelsController {
   @ApiOperation({ summary: 'Lấy danh sách các dòng xe (Catalog cho khách và admin)' })
   @ApiQuery({ name: 'type', required: false, enum: ['SCOOTER', 'SEMI_AUTOMATIC', 'MANUAL_CLUTCH', 'ELECTRIC'] })
   @ApiQuery({ name: 'branchId', required: false, type: String })
+  @ApiQuery({ name: 'includeInactive', required: false, type: Boolean, description: 'Bao gồm cả dòng xe đã ngưng kinh doanh (INACTIVE)' })
   async findAll(
     @Query('type') type?: string,
     @Query('branchId') branchId?: string,
+    @Query('includeInactive') includeInactive?: string,
   ) {
-    return this.vehicleModelsService.findAll({ type, branchId });
+    return this.vehicleModelsService.findAll({
+      type,
+      branchId,
+      includeInactive: includeInactive === 'true',
+    });
   }
 
   @Get(':id')

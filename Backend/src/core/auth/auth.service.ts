@@ -1,14 +1,17 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createClient } from '@supabase/supabase-js';
 import { SupabaseService } from '../supabase/supabase.service';
 import { pgrstQuote } from '../supabase/postgrest-filter';
+import { isSupabaseConnectionError } from './supabase-error.helper';
 import { LoginDto } from './dto/login.dto';
 import { RegisterCustomerDto } from './dto/register.dto';
 import { OtpService } from './otp.service';
@@ -70,34 +73,53 @@ export class AuthService {
   /**
    * Đăng nhập người dùng bằng Email/Số điện thoại và Mật khẩu (100% Supabase Auth)
    */
-  async login(dto: LoginDto): Promise<{ access_token: string; user: AuthUser }> {
+  async login(
+    dto: LoginDto,
+  ): Promise<{ access_token: string; refresh_token: string; user: AuthUser }> {
     const ident = dto.identifier.trim();
     const client = this.supabaseService.getClient();
     if (!client) {
-      throw new UnauthorizedException('Dịch vụ xác thực CSDL chưa sẵn sàng');
+      throw new ServiceUnavailableException('Dịch vụ xác thực CSDL chưa sẵn sàng');
     }
 
     // 1. Tra cứu email tương ứng nếu người dùng nhập số điện thoại
     let loginEmail = ident;
     if (!ident.includes('@')) {
       try {
-        const { data: custByPhone } = await client
+        const { data: custByPhone, error: custErr } = await client
           .from('customers')
           .select('email')
           .eq('phone', ident)
           .maybeSingle();
 
+        if (custErr && isSupabaseConnectionError(custErr)) {
+          throw new ServiceUnavailableException(
+            'Không thể kết nối dịch vụ xác thực Supabase, vui lòng thử lại sau',
+          );
+        }
+
         if (custByPhone?.email) {
           loginEmail = custByPhone.email;
         } else {
-          const { data: staffByPhone } = await client
+          const { data: staffByPhone, error: staffErr } = await client
             .from('staffs')
             .select('email')
             .eq('phone', ident)
             .maybeSingle();
+          if (staffErr && isSupabaseConnectionError(staffErr)) {
+            throw new ServiceUnavailableException(
+              'Không thể kết nối dịch vụ xác thực Supabase, vui lòng thử lại sau',
+            );
+          }
           if (staffByPhone?.email) loginEmail = staffByPhone.email;
         }
       } catch (e) {
+        if (e instanceof ServiceUnavailableException) throw e;
+        if (isSupabaseConnectionError(e)) {
+          throw new ServiceUnavailableException(
+            'Không thể kết nối dịch vụ xác thực Supabase, vui lòng thử lại sau',
+          );
+        }
         console.warn('Lỗi tra cứu email từ SĐT trên Supabase:', e);
       }
     }
@@ -112,12 +134,31 @@ export class AuthService {
           })
         : client;
 
-    const { data: authData, error: authError } = await authClient.auth.signInWithPassword({
-      email: loginEmail,
-      password: dto.password,
-    });
+    let authData: any;
+    let authError: any;
+    try {
+      const res = await authClient.auth.signInWithPassword({
+        email: loginEmail,
+        password: dto.password,
+      });
+      authData = res.data;
+      authError = res.error;
+    } catch (e) {
+      if (isSupabaseConnectionError(e)) {
+        throw new ServiceUnavailableException(
+          'Không thể kết nối dịch vụ xác thực Supabase, vui lòng thử lại sau',
+        );
+      }
+      throw new UnauthorizedException('Tài khoản hoặc mật khẩu không chính xác');
+    }
 
-    if (authError || !authData.user || !authData.session) {
+    if (authError && isSupabaseConnectionError(authError)) {
+      throw new ServiceUnavailableException(
+        'Không thể kết nối dịch vụ xác thực Supabase, vui lòng thử lại sau',
+      );
+    }
+
+    if (authError || !authData?.user || !authData?.session) {
       // Không trả nguyên văn lỗi Supabase (vd. "Email not confirmed") để không lộ tài khoản nào tồn tại
       if (authError?.message) console.warn('[AuthService.login] Supabase auth error:', authError.message);
       throw new UnauthorizedException('Tài khoản hoặc mật khẩu không chính xác');
@@ -125,37 +166,84 @@ export class AuthService {
 
     const authUser = authData.user;
 
-    // 3. Lấy thông tin Profile nhân sự / khách hàng từ Database
+    // 3. Lấy thông tin Profile nhân sự / khách hàng từ Database (không lấy role từ user_metadata)
     let userProfile: AuthUser;
     try {
       const profileRes = await this.getCurrentUserProfile(authUser.id);
       userProfile = profileRes.profile;
-    } catch {
-      // Fallback nếu user mới tạo trên Supabase Auth Dashboard chưa kịp liên kết bảng
-      const inferredRole = (
-        authUser.user_metadata?.role ||
-        authUser.app_metadata?.role ||
-        'CUSTOMER'
-      ).toUpperCase();
-
-      const isStaff = ['ADMIN', 'MANAGER', 'STAFF'].includes(inferredRole);
-
-      userProfile = {
-        id: authUser.id,
-        fullName:
-          authUser.user_metadata?.full_name ||
-          authUser.user_metadata?.name ||
-          loginEmail.split('@')[0],
-        email: authUser.email || loginEmail,
-        phone: authUser.phone || authUser.user_metadata?.phone || '',
-        role: (isStaff ? inferredRole : 'CUSTOMER') as any,
-        type: isStaff ? 'STAFF' : 'CUSTOMER',
-      };
+    } catch (err) {
+      if (err instanceof ServiceUnavailableException) throw err;
+      throw new ForbiddenException(
+        'Tài khoản chưa được liên kết hồ sơ khách hàng/nhân viên hoặc đã bị vô hiệu hóa',
+      );
     }
 
     return {
       access_token: authData.session.access_token,
+      refresh_token: authData.session.refresh_token || '',
       user: userProfile,
+    };
+  }
+
+  /**
+   * [BE3-13] Gia hạn phiên đăng nhập bằng refresh_token của Supabase Auth
+   */
+  async refreshSession(
+    refreshToken: string,
+  ): Promise<{ access_token: string; refresh_token: string; user: AuthUser }> {
+    const client = this.supabaseService.getClient();
+    if (!client) {
+      throw new ServiceUnavailableException('Dịch vụ xác thực CSDL chưa sẵn sàng');
+    }
+
+    const rawUrl = this.configService.get<string>('SUPABASE_URL');
+    const rawKey = this.configService.get<string>('SUPABASE_SERVICE_ROLE_KEY');
+    const authClient =
+      rawUrl && rawKey
+        ? createClient(rawUrl, rawKey, {
+            auth: { autoRefreshToken: false, persistSession: false },
+          })
+        : client;
+
+    let refreshData: any;
+    let refreshError: any;
+    try {
+      const res = await authClient.auth.refreshSession({ refresh_token: refreshToken });
+      refreshData = res.data;
+      refreshError = res.error;
+    } catch (e) {
+      if (isSupabaseConnectionError(e)) {
+        throw new ServiceUnavailableException(
+          'Không thể kết nối dịch vụ xác thực Supabase, vui lòng thử lại sau',
+        );
+      }
+      throw new UnauthorizedException('Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại');
+    }
+
+    if (refreshError && isSupabaseConnectionError(refreshError)) {
+      throw new ServiceUnavailableException(
+        'Không thể kết nối dịch vụ xác thực Supabase, vui lòng thử lại sau',
+      );
+    }
+
+    if (refreshError || !refreshData?.session || !refreshData?.user) {
+      throw new UnauthorizedException('Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại');
+    }
+
+    let profileRes: any;
+    try {
+      profileRes = await this.getCurrentUserProfile(refreshData.user.id);
+    } catch (err) {
+      if (err instanceof ServiceUnavailableException) throw err;
+      throw new ForbiddenException(
+        'Tài khoản chưa được liên kết hồ sơ khách hàng/nhân viên hoặc đã bị vô hiệu hóa',
+      );
+    }
+
+    return {
+      access_token: refreshData.session.access_token,
+      refresh_token: refreshData.session.refresh_token || '',
+      user: profileRes.profile,
     };
   }
 
@@ -164,7 +252,7 @@ export class AuthService {
    */
   async registerCustomer(
     dto: RegisterCustomerDto,
-  ): Promise<{ access_token: string; user: AuthUser; message: string }> {
+  ): Promise<{ access_token: string; refresh_token: string; user: AuthUser; message: string }> {
     const client = this.supabaseService.getClient();
     if (!client) {
       throw new BadRequestException('Kết nối CSDL Supabase chưa sẵn sàng');
@@ -198,7 +286,6 @@ export class AuthService {
       user_metadata: {
         full_name: dto.fullName.trim(),
         phone: cleanPhone,
-        role: 'CUSTOMER',
       },
     });
 
@@ -210,21 +297,28 @@ export class AuthService {
 
     const authUserId = authResult.user.id;
 
-    // 3. Tạo bản ghi hồ sơ khách hàng trong bảng customers
+    // 3. Tạo bản ghi hồ sơ khách hàng trong bảng customers (BE3-10: không tự điền CCCD/GPLX giả)
+    const cleanIdNumber = dto.idNumber?.trim() || null;
+    const cleanLicenseNumber = dto.licenseNumber?.trim() || null;
+    const customerInsertPayload: Record<string, any> = {
+      user_id: authUserId,
+      full_name: dto.fullName.trim(),
+      phone: cleanPhone,
+      email: cleanEmail,
+      address: dto.address?.trim() || null,
+      id_type: 'CCCD',
+      id_number: cleanIdNumber,
+      license_number: cleanLicenseNumber,
+      kyc_status: 'PENDING', // DB mặc định PRE_VERIFIED; tài khoản mới chưa nộp giấy tờ
+      is_restricted: false,
+    };
+    if (dto.licenseClass) {
+      customerInsertPayload.license_class = dto.licenseClass;
+    }
+
     const { data: customerRecord, error: insertError } = await client
       .from('customers')
-      .insert({
-        user_id: authUserId,
-        full_name: dto.fullName.trim(),
-        phone: cleanPhone,
-        email: cleanEmail,
-        address: dto.address || 'TP. Hồ Chí Minh',
-        id_type: 'CCCD',
-        id_number: dto.idNumber || '079201000999',
-        license_number: dto.licenseNumber || 'A1-9999888',
-        kyc_status: 'PENDING', // DB mặc định PRE_VERIFIED; tài khoản mới chưa nộp giấy tờ
-        is_restricted: false,
-      })
+      .insert(customerInsertPayload)
       .select()
       .single();
 
@@ -264,24 +358,38 @@ export class AuthService {
     return {
       message: 'Đăng ký tài khoản thành công',
       access_token: signInData?.session?.access_token || '',
+      refresh_token: signInData?.session?.refresh_token || '',
       user: userProfile,
     };
   }
 
   /**
-   * Quên mật khẩu: gửi OTP nếu email thuộc một khách hàng.
+   * Quên mật khẩu: gửi OTP nếu email thuộc khách hàng hoặc nhân viên đang hoạt động (BE3-19).
    * Luôn trả cùng một thông báo để không lộ email nào đã đăng ký.
    */
   async forgotPassword(email: string): Promise<{ message: string }> {
     const message = 'Nếu email đã đăng ký, mã OTP đặt lại mật khẩu đã được gửi tới email này';
-    const { data: cust } = await this.supabaseService
-      .getClient()
+    const client = this.supabaseService.getClient();
+    const { data: cust } = await client
       .from('customers')
       .select('customer_id')
       .eq('email', email)
       .limit(1)
       .maybeSingle();
-    if (!cust) return { message };
+
+    let exists = Boolean(cust);
+    if (!exists) {
+      const { data: staff } = await client
+        .from('staffs')
+        .select('staff_id')
+        .eq('email', email)
+        .eq('status', 'ACTIVE')
+        .limit(1)
+        .maybeSingle();
+      exists = Boolean(staff);
+    }
+
+    if (!exists) return { message };
     try {
       await this.otpService.send(email, 'RESET_PASSWORD');
     } catch (e) {
@@ -300,23 +408,41 @@ export class AuthService {
   }
 
   /**
-   * Đặt lại mật khẩu bằng mã OTP gửi qua email
+   * Đặt lại mật khẩu bằng mã OTP gửi qua email (hỗ trợ cả khách hàng và nhân viên ACTIVE - BE3-19)
    */
   async resetPassword(dto: ResetPasswordDto): Promise<{ message: string }> {
     await this.otpService.verify(dto.email, 'RESET_PASSWORD', dto.otpCode);
 
     const client = this.supabaseService.getClient();
+    let targetUserId: string | null = null;
+
     const { data: cust } = await client
       .from('customers')
       .select('user_id')
       .eq('email', dto.email)
       .limit(1)
       .maybeSingle();
-    if (!cust?.user_id) {
+
+    if (cust?.user_id) {
+      targetUserId = cust.user_id;
+    } else {
+      const { data: staff } = await client
+        .from('staffs')
+        .select('user_id')
+        .eq('email', dto.email)
+        .eq('status', 'ACTIVE')
+        .limit(1)
+        .maybeSingle();
+      if (staff?.user_id) {
+        targetUserId = staff.user_id;
+      }
+    }
+
+    if (!targetUserId) {
       throw new BadRequestException('Mã OTP không hợp lệ hoặc đã hết hạn, vui lòng gửi lại mã');
     }
 
-    const { error } = await client.auth.admin.updateUserById(cust.user_id, {
+    const { error } = await client.auth.admin.updateUserById(targetUserId, {
       password: dto.newPassword,
     });
     if (error) {
@@ -331,15 +457,21 @@ export class AuthService {
   async getCurrentUserProfile(userId: string): Promise<any> {
     const client = this.supabaseService.getClient();
     if (!client) {
-      throw new NotFoundException('Không thể kết nối CSDL Supabase');
+      throw new ServiceUnavailableException('Không thể kết nối CSDL Supabase');
     }
 
     // 1. Kiểm tra bảng staffs (tra theo user_id hoặc staff_id)
-    const { data: staff } = await client
+    const { data: staff, error: staffErr } = await client
       .from('staffs')
       .select('*')
       .or(`user_id.eq.${userId},staff_id.eq.${userId}`)
       .maybeSingle();
+
+    if (staffErr && isSupabaseConnectionError(staffErr)) {
+      throw new ServiceUnavailableException(
+        'Không thể kết nối CSDL Supabase, vui lòng thử lại sau',
+      );
+    }
 
     if (staff && staff.status === 'ACTIVE') {
       return {
@@ -360,11 +492,17 @@ export class AuthService {
     }
 
     // 2. Kiểm tra bảng customers (tra theo user_id hoặc customer_id)
-    const { data: cust } = await client
+    const { data: cust, error: custErr } = await client
       .from('customers')
       .select('*')
       .or(`user_id.eq.${userId},customer_id.eq.${userId}`)
       .maybeSingle();
+
+    if (custErr && isSupabaseConnectionError(custErr)) {
+      throw new ServiceUnavailableException(
+        'Không thể kết nối CSDL Supabase, vui lòng thử lại sau',
+      );
+    }
 
     if (cust) {
       return {

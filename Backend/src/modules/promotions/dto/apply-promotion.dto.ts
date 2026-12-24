@@ -1,5 +1,14 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsNotEmpty, IsString, IsNumber, Min } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  IsArray,
+  IsInt,
+  IsNotEmpty,
+  IsNumber,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Min,
+} from 'class-validator';
 
 export class ApplyPromotionDto {
   @ApiProperty({ description: 'Mã voucher khách hàng nhập', example: 'HELLOSUMMER2026' })
@@ -12,4 +21,21 @@ export class ApplyPromotionDto {
   @IsNumber()
   @Min(0)
   total_rental_amount: number;
+
+  @ApiPropertyOptional({ description: 'Số ngày thuê của đơn hàng', example: 3 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  rental_days?: number;
+
+  @ApiPropertyOptional({ description: 'Chi nhánh nhận xe (branch_id)' })
+  @IsOptional()
+  @IsUUID()
+  branch_id?: string;
+
+  @ApiPropertyOptional({ type: [String], description: 'Danh sách model_id các xe trong đơn' })
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  model_ids?: string[];
 }

@@ -61,14 +61,43 @@ Toàn bộ 12 bảng dữ liệu đều đã được kích hoạt tính năng *
    * Mọi thay đổi về cấu trúc bảng (thêm cột, sửa kiểu dữ liệu) phải được viết trong một file migration mới tiếp theo.
 3. **Cách áp dụng migration & seed vào Supabase**:
    * Mở giao diện **Supabase Dashboard** $\rightarrow$ **SQL Editor**.
-   * Nếu database của bạn đã chạy `001`–`003` và cần đồng bộ lên `011` + nạp dữ liệu mẫu một lần: mở [`Database/supabase_sync_and_seed.sql`](file:///c:/Github/SE100-PPPTPMHDT/Database/supabase_sync_and_seed.sql), dán toàn bộ vào SQL Editor và nhấn **RUN** (script hoàn toàn idempotent, chạy lại trên DB đã có `011` cũng an toàn).
-   * Hoặc chạy tuần tự các file trong `Database/migrations/` (`001` đến `011`, theo thứ tự ở mục 4 bên dưới) rồi chạy [`Database/seed.sql`](file:///c:/Github/SE100-PPPTPMHDT/Database/seed.sql).
-4. **Thứ tự migration hiện có và hai file số `010`**:
-   * Thứ tự chạy: `001` → `009` → `010_vehicle_gps_revoke_public_read.sql` → `010_maintenance_vehicle_sync_trigger.sql` → `011_atomic_write_plan.sql`.
-   * Có **hai file cùng số `010`** do hai PR được gộp song song. Hai file không phụ thuộc nhau (một file thu hồi quyền đọc GPS công khai, một file tạo trigger bảo dưỡng cần bảng của `009`), đều idempotent nên chạy theo thứ tự nào cũng được.
-   * **Không đổi tên** hai file này: cả hai đã được chạy tay trên Supabase chung, repo không có bảng theo dõi phiên bản migration, và theo nguyên tắc bất biến ở trên thì file đã chạy giữ nguyên. Migration tiếp theo dùng số **`012`**.
+   * Nếu database của bạn đã chạy `001`–`003` và cần đồng bộ lên mới nhất + nạp dữ liệu mẫu một lần: mở `Database/supabase_sync_and_seed.sql`, dán toàn bộ vào SQL Editor và nhấn **RUN** (script idempotent, chạy lại nhiều lần vẫn an toàn: phần dữ liệu mẫu chỉ thêm dòng còn thiếu, không ghi đè dữ liệu đang có).
+   * Hoặc chạy tuần tự các file trong `Database/migrations/` (theo thứ tự ở mục 4 bên dưới) rồi chạy `Database/seed.sql`.
+4. **Thứ tự migration hiện có**:
+   * `001_initial_schema.sql` → `009_maintenance_records.sql`
+   * `010_vehicle_gps_revoke_public_read.sql` và `010_maintenance_vehicle_sync_trigger.sql` (hai file cùng số `010` do hai PR gộp song song, không phụ thuộc nhau và đều idempotent; **không đổi tên** vì đã chạy trên Supabase chung)
+   * `011_atomic_write_plan.sql` và `011_kyc_documents_storage.sql` (hai file cùng số `011`, độc lập nhau)
+   * `012_email_otps.sql` (bảng mã OTP xác thực email khi đăng ký & quên mật khẩu)
+   * `013_transfer_orders_write_plan.sql` (*đã chạy trên Supabase chung ngày 23/12/2026*) (THUẬN — BE1-12): cho `fn_apply_write_plan` ghi `transfer_orders`, `transfer_order_items`. Chạy sau `011_atomic_write_plan.sql`.
+   * `014_booking_locked_create.sql` (*đã chạy trên Supabase chung ngày 23/12/2026*) (THUẬN — BE1-09): hàm `fn_create_booking_locked`, tạo đơn có khóa theo (chi nhánh, dòng xe). Chạy sau `013`.
+   * `015_nullable_kyc_and_storage_buckets.sql` (SANG — BE3-10, BE3-11): cho phép `customers.id_number` để trống, xóa số CCCD/GPLX giả, tạo 3 bucket private `inspection-photos`, `incident-photos`, `evidence-photos`.
    * `016_operations_payments_scheduler_hardening.sql` (*đã chạy trên Supabase chung ngày 23/12/2026*) (TRẠNG — `BE2-11`, `BE2-13`, `BE2-15`, `BE2-18`): tạo bucket riêng tư `inspection-photos`, tách cột phí (`late_fee`, `damage_fee`, `accessory_fee`, `cleaning_fee`), thêm 4 cột chữ ký giao/nhận trên `rental_agreements`, thêm `expires_at` + unique index hoàn tiền trên `payment_transactions`, và cập nhật lý do `DEPOSIT_EXPIRED` cho đơn hết hạn cọc.
-5. **Migration của BE1 (THUẬN): `013`, `014`** (*đã chạy trên Supabase chung ngày 23/12/2026*):
-   * `013_transfer_orders_write_plan.sql` (BE1-12): cho `fn_apply_write_plan` ghi `transfer_orders`, `transfer_order_items`. Chạy sau `011_atomic_write_plan.sql`. **Phải chạy trước khi deploy backend có BE1-12**, nếu không mọi thao tác điều chuyển trả lỗi `table transfer_orders is not allowed`.
-   * `014_booking_locked_create.sql` (BE1-09): hàm `fn_create_booking_locked`, tạo đơn có khóa theo (chi nhánh, dòng xe). Chạy sau `013`. Chưa chạy thì backend vẫn tạo đơn nguyên tử nhưng không có khóa chống hai khách giành chiếc xe cuối.
-   * Cả hai chỉ dùng `CREATE OR REPLACE FUNCTION`, chạy lại an toàn. Migration tiếp theo theo bảng phân công trong `docs/backend-task-allocation.md` (mục 7).
+   * `017_security_advisor_hardening.sql` (SANG — BE3-19): cố định `search_path = public` cho các hàm trigger, thu hồi quyền `EXECUTE` trên `public.rls_auto_enable()` khỏi `PUBLIC, anon, authenticated` và đảm bảo bật RLS toàn bộ bảng.
+
+---
+
+## 👤 5. Tạo tài khoản ADMIN đầu tiên trên Supabase
+
+Sau khi chạy migration trên project Supabase mới, tạo tài khoản quản trị viên đầu tiên theo 2 bước:
+
+1. **Tạo user trên Supabase Authentication**:
+   * Vào **Supabase Dashboard** → **Authentication** → **Users** → **Add user** → **Create new user**.
+   * Nhập email (vd. `admin@motogo.vn`) và mật khẩu, tick **Auto Confirm User**, rồi sao chép **User UID** (UUID).
+2. **Liên kết hồ sơ ADMIN trong bảng `staffs`** (chạy trong **SQL Editor**, thay `<USER_UID>` bằng UUID vừa sao chép):
+   ```sql
+   INSERT INTO public.staffs (user_id, branch_id, full_name, phone, email, role, status)
+   VALUES (
+     '<USER_UID>',
+     NULL,
+     'Quản Trị Viên Hệ Thống',
+     '0900000001',
+     'admin@motogo.vn',
+     'ADMIN',
+     'ACTIVE'
+   )
+   ON CONFLICT (user_id) DO UPDATE
+     SET role = 'ADMIN', status = 'ACTIVE';
+   ```
+3. **Bật bảo vệ mật khẩu đã lộ (Security Advisor)**:
+   * Vào **Supabase Dashboard** → **Authentication** → **Attack Protection** (hoặc **Settings**) và bật **Prevent the use of leaked passwords**.
+   * *Lưu ý*: Tính năng này yêu cầu **gói Supabase Pro** trở lên, chưa áp dụng được với **gói Free**.

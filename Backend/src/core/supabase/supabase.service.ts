@@ -7,7 +7,7 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
  * SUPABASE SERVICE
  * ============================================================================
  * Cung cấp Supabase Client sử dụng SERVICE_ROLE_KEY.
- * Tự động chuyển sang chế độ Demo Offline an toàn nếu thiếu cấu hình .env.
+ * Dừng ngay khi khởi động nếu thiếu SUPABASE_URL hoặc SUPABASE_SERVICE_ROLE_KEY.
  * ============================================================================
  */
 @Injectable()
@@ -17,26 +17,30 @@ export class SupabaseService implements OnModuleInit {
   constructor(private configService: ConfigService) {}
 
   onModuleInit() {
-    const rawUrl = this.configService.get<string>('SUPABASE_URL');
-    const rawKey = this.configService.get<string>('SUPABASE_SERVICE_ROLE_KEY');
+    const rawUrl = this.configService.get<string>('SUPABASE_URL')?.trim();
+    const rawKey = this.configService.get<string>('SUPABASE_SERVICE_ROLE_KEY')?.trim();
 
-    const supabaseUrl = rawUrl && rawUrl.startsWith('http') ? rawUrl : 'https://demo-motogo.supabase.co';
-    const serviceRoleKey = rawKey || 'demo-placeholder-service-key-1234567890';
-
-    if (!rawUrl || !rawKey) {
-      console.warn('⚠️ [SupabaseService] Chưa cấu hình SUPABASE_URL/.env -> Tự động chuyển chế độ Demo Offline.');
+    const missingVars: string[] = [];
+    if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) {
+      missingVars.push('SUPABASE_URL (phải là URL http/https hợp lệ)');
+    }
+    if (!rawKey) {
+      missingVars.push('SUPABASE_SERVICE_ROLE_KEY');
     }
 
-    try {
-      this.client = createClient(supabaseUrl, serviceRoleKey, {
-        auth: {
-          autoRefreshToken: false,
-          persistSession: false,
-        },
-      });
-    } catch (err) {
-      console.warn('⚠️ [SupabaseService] Khởi tạo Supabase client gặp lỗi:', err);
+    if (missingVars.length > 0) {
+      throw new Error(
+        `[SupabaseService] Thiếu cấu hình biến môi trường bắt buộc: ${missingVars.join(', ')}. ` +
+          'Vui lòng tạo file .env ở thư mục gốc từ .env.example trước khi khởi động backend.',
+      );
     }
+
+    this.client = createClient(rawUrl!, rawKey!, {
+      auth: {
+        autoRefreshToken: false,
+        persistSession: false,
+      },
+    });
   }
 
   getClient(): SupabaseClient {

@@ -386,6 +386,9 @@ export class RentalAgreementsService {
         const res = await this.promotionsService.validateAndCalculate({
           code: params.promotionCode,
           total_rental_amount: params.totalRentalAmount,
+          rental_days: params.rentalDays,
+          branch_id: params.branchId,
+          model_ids: params.modelIds,
         });
         return res;
       } catch (err) {
@@ -431,6 +434,43 @@ export class RentalAgreementsService {
       });
     } catch (err: any) {
       throw new BadRequestException(err.message || 'Mã khuyến mãi không hợp lệ');
+    }
+  }
+
+  private async safeDecrementPromotionUsage(promotionId: string): Promise<void> {
+    try {
+      if (typeof this.promotionsService?.decrementUsage === 'function') {
+        await this.promotionsService.decrementUsage(promotionId);
+        return;
+      }
+    } catch (err) {
+      if (!(err instanceof NotImplementedException)) {
+        return;
+      }
+    }
+
+    try {
+      const client = this.supabaseService.getClient();
+      const { data: promo } = await client
+        .from('promotions')
+        .select('*')
+        .eq('promotion_id', promotionId)
+        .single();
+
+      if (promo && Number(promo.used_count || 0) > 0) {
+        const newCount = Number(promo.used_count || 0) - 1;
+        const newStatus =
+          promo.status === 'EXPIRED' &&
+          (promo.usage_limit == null || newCount < Number(promo.usage_limit))
+            ? 'ACTIVE'
+            : promo.status;
+        await client
+          .from('promotions')
+          .update({ used_count: newCount, status: newStatus })
+          .eq('promotion_id', promotionId);
+      }
+    } catch {
+      // Best-effort rollback: không che khuất lỗi gốc của giao dịch đặt xe / xác nhận cọc
     }
   }
 
@@ -677,10 +717,18 @@ export class RentalAgreementsService {
       });
     });
 
-    await this.persistBookingLocked(slotChecks, ops);
+    const shouldConsumePromo = Boolean(isImmediateWalkIn && promoResult.promotion_id);
+    if (shouldConsumePromo) {
+      await this.safeIncrementPromotionUsage(promoResult.promotion_id!);
+    }
 
-    if (isImmediateWalkIn && promoResult.promotion_id) {
-      await this.safeIncrementPromotionUsage(promoResult.promotion_id);
+    try {
+      await this.persistBookingLocked(slotChecks, ops);
+    } catch (err) {
+      if (shouldConsumePromo) {
+        await this.safeDecrementPromotionUsage(promoResult.promotion_id!);
+      }
+      throw err;
     }
 
     return {
@@ -1417,25 +1465,33 @@ export class RentalAgreementsService {
       );
     }
 
-    // [BE1-11] Chỉ chuyển CONFIRMED khi đơn VẪN còn PENDING_DEPOSIT lúc ghi: nếu tác vụ
-    // định kỳ vừa huỷ đơn hết hạn giữ chỗ thì không được làm đơn đó "sống lại" (409).
-    await applyWritePlan(client, [
-      {
-        op: 'update',
-        table: 'rental_agreements',
-        label: 'confirm deposit',
-        match: { agreement_id: agreementId, status: 'PENDING_DEPOSIT' },
-        min_rows: 1,
-        values: {
-          status: 'CONFIRMED',
-          payment_status: 'DEPOSITED',
-          booking_expires_at: null,
-        },
-      },
-    ]);
-
+    // [BE3-16] Giữ lượt mã khuyến mãi trước khi xác nhận cọc để tránh xác nhận đơn khi mã đã hết lượt
     if (agreement.promotion_id) {
       await this.safeIncrementPromotionUsage(agreement.promotion_id);
+    }
+
+    // [BE1-11] Chỉ chuyển CONFIRMED khi đơn VẪN còn PENDING_DEPOSIT lúc ghi: nếu tác vụ
+    // định kỳ vừa huỷ đơn hết hạn giữ chỗ thì không được làm đơn đó "sống lại" (409).
+    try {
+      await applyWritePlan(client, [
+        {
+          op: 'update',
+          table: 'rental_agreements',
+          label: 'confirm deposit',
+          match: { agreement_id: agreementId, status: 'PENDING_DEPOSIT' },
+          min_rows: 1,
+          values: {
+            status: 'CONFIRMED',
+            payment_status: 'DEPOSITED',
+            booking_expires_at: null,
+          },
+        },
+      ]);
+    } catch (err) {
+      if (agreement.promotion_id) {
+        await this.safeDecrementPromotionUsage(agreement.promotion_id);
+      }
+      throw err;
     }
 
     return {

@@ -1,4 +1,9 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  ConflictException,
+} from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { CreatePromotionDto } from './dto/create-promotion.dto';
 import { UpdatePromotionDto } from './dto/update-promotion.dto';
@@ -60,6 +65,9 @@ export class PromotionsService {
           discount_value: dto.discount_value,
           max_discount_amount: dto.max_discount_amount,
           min_rental_amount: dto.min_rental_amount ?? 0,
+          min_rental_days: dto.min_rental_days ?? 1,
+          applicable_model_ids: dto.applicable_model_ids ?? null,
+          applicable_branch_ids: dto.applicable_branch_ids ?? null,
           usage_limit: dto.usage_limit,
           used_count: 0,
           start_date: dto.start_date,
@@ -198,6 +206,31 @@ export class PromotionsService {
       );
     }
 
+    const minRentalDays = Number(promo.min_rental_days || 1);
+    if (minRentalDays > 1) {
+      if (dto.rental_days === undefined || dto.rental_days === null || dto.rental_days < minRentalDays) {
+        throw new BadRequestException(
+          `Mã khuyến mãi yêu cầu thời gian thuê tối thiểu ${minRentalDays} ngày`,
+        );
+      }
+    }
+
+    if (Array.isArray(promo.applicable_branch_ids) && promo.applicable_branch_ids.length > 0) {
+      if (!dto.branch_id || !promo.applicable_branch_ids.includes(dto.branch_id)) {
+        throw new BadRequestException('Mã khuyến mãi không áp dụng cho chi nhánh đã chọn');
+      }
+    }
+
+    if (Array.isArray(promo.applicable_model_ids) && promo.applicable_model_ids.length > 0) {
+      const requestedModels = Array.isArray(dto.model_ids) ? dto.model_ids : [];
+      const hasApplicableModel = requestedModels.some((id) =>
+        promo.applicable_model_ids.includes(id),
+      );
+      if (!hasApplicableModel) {
+        throw new BadRequestException('Mã khuyến mãi không áp dụng cho dòng xe đã chọn');
+      }
+    }
+
     let discountAmount = 0;
     if (promo.discount_type === 'PERCENTAGE') {
       discountAmount = (dto.total_rental_amount * promo.discount_value) / 100;
@@ -220,27 +253,109 @@ export class PromotionsService {
   }
 
   /**
-   * [PROMO-04] Increment promotion usage count
+   * [PROMO-04] Increment promotion usage count with conditional optimistic update (BE3-16)
    */
   async incrementUsage(promotionId: string): Promise<void> {
     const client = this.supabaseService.getClient();
-    const { data: promo } = await client
-      .from('promotions')
-      .select('used_count, usage_limit')
-      .eq('promotion_id', promotionId)
-      .single();
 
-    if (!promo) return;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { data: promo, error: fetchErr } = await client
+        .from('promotions')
+        .select('used_count, usage_limit, status')
+        .eq('promotion_id', promotionId)
+        .single();
 
-    const newUsedCount = (promo.used_count || 0) + 1;
-    const isExpired = promo.usage_limit && newUsedCount >= promo.usage_limit;
+      if (fetchErr || !promo) return;
 
-    await client
-      .from('promotions')
-      .update({
-        used_count: newUsedCount,
-        status: isExpired ? 'EXPIRED' : 'ACTIVE',
-      })
-      .eq('promotion_id', promotionId);
+      const currentUsed = Number(promo.used_count || 0);
+      const usageLimit = promo.usage_limit !== null && promo.usage_limit !== undefined
+        ? Number(promo.usage_limit)
+        : null;
+
+      if (usageLimit !== null && currentUsed >= usageLimit) {
+        throw new ConflictException('Mã khuyến mãi đã hết lượt sử dụng');
+      }
+
+      const newUsedCount = currentUsed + 1;
+      const isExpired = usageLimit !== null && newUsedCount >= usageLimit;
+
+      let updateQuery = client
+        .from('promotions')
+        .update({
+          used_count: newUsedCount,
+          // Chỉ chuyển ACTIVE -> EXPIRED; mã Admin đã tắt (DISABLED) phải giữ nguyên
+          status: isExpired && promo.status === 'ACTIVE' ? 'EXPIRED' : promo.status,
+        })
+        .eq('promotion_id', promotionId)
+        .eq('used_count', currentUsed);
+
+      if (usageLimit !== null) {
+        updateQuery = updateQuery.lt('used_count', usageLimit);
+      }
+
+      const { data: updated, error: updateErr } = await updateQuery
+        .select('promotion_id')
+        .maybeSingle();
+
+      if (updateErr) {
+        throw new BadRequestException(
+          `Không thể cập nhật lượt sử dụng khuyến mãi: ${updateErr.message}`,
+        );
+      }
+
+      if (updated) {
+        return;
+      }
+    }
+
+    throw new ConflictException(
+      'Mã khuyến mãi vừa hết lượt hoặc đang có giao dịch đồng thời, vui lòng thử lại',
+    );
+  }
+
+  /**
+   * [BE3-16] Hoàn lại 1 lượt sử dụng khuyến mãi khi giao dịch ghi đơn/xác nhận cọc thất bại
+   * sau khi đã giữ lượt trước đó.
+   */
+  async decrementUsage(promotionId: string): Promise<void> {
+    const client = this.supabaseService.getClient();
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { data: promo, error: fetchErr } = await client
+        .from('promotions')
+        .select('used_count, usage_limit, status, end_date')
+        .eq('promotion_id', promotionId)
+        .single();
+
+      if (fetchErr || !promo) return;
+
+      const currentUsed = Number(promo.used_count || 0);
+      if (currentUsed <= 0) return;
+
+      const newUsedCount = currentUsed - 1;
+      const todayStr = new Date().toISOString().slice(0, 10);
+      const endDateStr = promo.end_date ? String(promo.end_date).slice(0, 10) : null;
+      const canReactivate =
+        promo.status === 'EXPIRED' &&
+        (!endDateStr || todayStr <= endDateStr) &&
+        (promo.usage_limit === null ||
+          promo.usage_limit === undefined ||
+          newUsedCount < Number(promo.usage_limit));
+
+      const { data: updated, error: updateErr } = await client
+        .from('promotions')
+        .update({
+          used_count: newUsedCount,
+          status: canReactivate ? 'ACTIVE' : promo.status,
+        })
+        .eq('promotion_id', promotionId)
+        .eq('used_count', currentUsed)
+        .select('promotion_id')
+        .maybeSingle();
+
+      if (updateErr || updated) {
+        return;
+      }
+    }
   }
 }

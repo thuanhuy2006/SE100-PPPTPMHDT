@@ -1,10 +1,12 @@
 -- ============================================================================
 -- SE100 - SUPABASE SYNC & SEED (ONE-SHOT IDEMPOTENT SCRIPT)
 -- ============================================================================
--- Dùng cho Supabase đã chạy migrations 001 -> 003 và đang trống dữ liệu.
+-- Dùng cho Supabase đã chạy migrations 001 -> 003 (hoặc cần đồng bộ lên mới nhất).
 -- Chạy toàn bộ file này 1 lần trong Supabase Dashboard -> SQL Editor -> RUN.
--- Bao gồm: Migrations 004 -> 011 (hai file 010: GPS revoke và trigger bảo dưỡng) + Seed dữ liệu mẫu (Đà Lạt).
--- Chạy lại trên DB đã có các migration này cũng an toàn (idempotent).
+-- Bao gồm: Migrations 004 -> 017 (đầy đủ 010a/010b, 011a/011b, 012, 013, 014, 015, 016, 017)
+--          + Seed dữ liệu mẫu (Đà Lạt).
+-- Chạy lại cũng an toàn (idempotent): phần seed chỉ thêm dòng còn thiếu (ON CONFLICT DO NOTHING),
+-- không ghi đè trạng thái xe, số km, chi nhánh hay hồ sơ khách đang có trong DB.
 -- ============================================================================
 
 -- ----------------------------------------------------------------------------
@@ -356,13 +358,7 @@ VALUES
   ('10000000-0000-4000-8000-000000000001', 'Trạm Bến xe Liên tỉnh Đà Lạt', '01 Tô Hiến Thành, Phường 3, TP. Đà Lạt, Lâm Đồng', '02633821122', 30, 85.00, 'ACTIVE'),
   ('10000000-0000-4000-8000-000000000002', 'Trạm Chợ Đêm - Trung tâm Đà Lạt', '18 Nguyễn Thị Minh Khai, Phường 1, TP. Đà Lạt, Lâm Đồng', '02633768899', 25, 85.00, 'ACTIVE'),
   ('10000000-0000-4000-8000-000000000003', 'Trạm Khu du lịch Hồ Tuyền Lâm', 'Đường Hoa Phượng Tím, Phường 4, TP. Đà Lạt, Lâm Đồng', '02633554433', 20, 80.00, 'ACTIVE')
-ON CONFLICT ("branch_id") DO UPDATE SET
-  "branch_name" = EXCLUDED."branch_name",
-  "address" = EXCLUDED."address",
-  "phone" = EXCLUDED."phone",
-  "max_capacity" = EXCLUDED."max_capacity",
-  "target_capacity_rate" = EXCLUDED."target_capacity_rate",
-  "status" = EXCLUDED."status";
+ON CONFLICT ("branch_id") DO NOTHING;
 
 INSERT INTO "customers" (
   "customer_id", "full_name", "phone", "email", "address",
@@ -387,16 +383,7 @@ VALUES
     '680119007788', 'A1', '2023-06-01', '2033-06-01',
     'ORIGINAL_VERIFIED', false
   )
-ON CONFLICT ("customer_id") DO UPDATE SET
-  "full_name" = EXCLUDED."full_name",
-  "phone" = EXCLUDED."phone",
-  "email" = EXCLUDED."email",
-  "date_of_birth" = EXCLUDED."date_of_birth",
-  "nationality" = EXCLUDED."nationality",
-  "license_class" = EXCLUDED."license_class",
-  "license_issue_date" = EXCLUDED."license_issue_date",
-  "license_expiry_date" = EXCLUDED."license_expiry_date",
-  "kyc_status" = EXCLUDED."kyc_status";
+ON CONFLICT ("customer_id") DO NOTHING;
 
 INSERT INTO "vehicle_models" ("model_id", "model_name", "brand", "vehicle_type", "displacement", "daily_rent_price", "thumbnail_url", "description", "status")
 VALUES
@@ -405,11 +392,7 @@ VALUES
   ('30000000-0000-4000-8000-000000000003', 'Yamaha Exciter 155 VVA', 'Yamaha', 'MANUAL_CLUTCH', 155, 200000, 'https://images.unsplash.com/photo-1609630875171-b1321377ee65?w=500&auto=format&fit=crop&q=60', 'Xe côn tay thể thao, thích hợp săn mây Cầu Đất, leo đèo Tà Nung.', 'ACTIVE'),
   ('30000000-0000-4000-8000-000000000004', 'Honda Wave Alpha 110', 'Honda', 'SEMI_AUTOMATIC', 110, 100000, 'https://images.unsplash.com/photo-1591637333184-19aa84b3e01f?w=500&auto=format&fit=crop&q=60', 'Xe số bền bỉ, dễ đi dốc đèo, tiết kiệm nhiên liệu tối đa.', 'ACTIVE'),
   ('30000000-0000-4000-8000-000000000005', 'VinFast Feliz S Smart Electric', 'VinFast', 'ELECTRIC', 0, 160000, 'https://images.unsplash.com/photo-1571188654248-7a89213915f7?w=500&auto=format&fit=crop&q=60', 'Xe máy điện cao cấp, vận hành êm ái quanh Hồ Xuân Hương.', 'ACTIVE')
-ON CONFLICT ("model_id") DO UPDATE SET
-  "model_name" = EXCLUDED."model_name",
-  "daily_rent_price" = EXCLUDED."daily_rent_price",
-  "description" = EXCLUDED."description",
-  "status" = EXCLUDED."status";
+ON CONFLICT ("model_id") DO NOTHING;
 
 INSERT INTO "vehicles" (
   "vehicle_id", "model_id", "current_branch_id", "license_plate",
@@ -427,14 +410,7 @@ VALUES
   ('40000000-0000-4000-8000-000000000009', '30000000-0000-4000-8000-000000000003', '10000000-0000-4000-8000-000000000002', '49-B1 999.99', 6100, '2027-12-31', 2000, 5000, 'AVAILABLE'),
   ('40000000-0000-4000-8000-000000000010', '30000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000003', '49-B1 123.45', 1500, '2027-12-31', 2000, 1000, 'AVAILABLE'),
   ('40000000-0000-4000-8000-000000000011', '30000000-0000-4000-8000-000000000004', '10000000-0000-4000-8000-000000000003', '49-B1 678.90', 3100, '2027-12-31', 2000, 2000, 'AVAILABLE')
-ON CONFLICT ("vehicle_id") DO UPDATE SET
-  "model_id" = EXCLUDED."model_id",
-  "current_branch_id" = EXCLUDED."current_branch_id",
-  "odometer" = EXCLUDED."odometer",
-  "insurance_expiry_date" = EXCLUDED."insurance_expiry_date",
-  "maintenance_interval_km" = EXCLUDED."maintenance_interval_km",
-  "last_maintenance_odo" = EXCLUDED."last_maintenance_odo",
-  "status" = EXCLUDED."status";
+ON CONFLICT ("vehicle_id") DO NOTHING;
 
 INSERT INTO "promotions" (
   "promotion_id", "code", "discount_type", "discount_value", "max_discount_amount",
@@ -443,15 +419,7 @@ INSERT INTO "promotions" (
 VALUES
   ('50000000-0000-4000-8000-000000000001', 'CHAOHANHTRINH', 'PERCENTAGE', 10.00, 50000.00, 100000.00, 1, 1000, 12, '2025-01-01', '2027-12-31', 'ACTIVE'),
   ('50000000-0000-4000-8000-000000000002', 'SE100DEMO', 'FIXED_AMOUNT', 30000.00, 30000.00, 150000.00, 1, 500, 5, '2025-01-01', '2027-12-31', 'ACTIVE')
-ON CONFLICT ("promotion_id") DO UPDATE SET
-  "code" = EXCLUDED."code",
-  "discount_type" = EXCLUDED."discount_type",
-  "discount_value" = EXCLUDED."discount_value",
-  "max_discount_amount" = EXCLUDED."max_discount_amount",
-  "min_rental_amount" = EXCLUDED."min_rental_amount",
-  "start_date" = EXCLUDED."start_date",
-  "end_date" = EXCLUDED."end_date",
-  "status" = EXCLUDED."status";
+ON CONFLICT ("promotion_id") DO NOTHING;
 
 INSERT INTO "surcharge_policies" ("policy_id", "policy_code", "policy_name", "charge_type", "amount", "branch_id", "is_active", "description")
 VALUES
@@ -459,13 +427,7 @@ VALUES
   ('60000000-0000-4000-8000-000000000002', 'RAINCOAT_LOST', 'Mất Áo mưa thương hiệu MotoRental', 'FIXED_AMOUNT', 50000.00, NULL, true, 'Phí bồi thường áo mưa cánh dơi.'),
   ('60000000-0000-4000-8000-000000000003', 'PHONE_HOLDER_LOST', 'Mất / Gãy Giá đỡ điện thoại hợp kim', 'FIXED_AMOUNT', 100000.00, NULL, true, 'Phí bồi thường giá đỡ điện thoại gắn chân gương.'),
   ('60000000-0000-4000-8000-000000000004', 'HEAVY_DIRT_CLEANING', 'Phí vệ sinh chuyên sâu (bùn đất nặng / đi đèo)', 'FIXED_AMOUNT', 70000.00, NULL, true, 'Áp dụng khi xe bám bùn đất dày cần rửa gầm & xích chuyên sâu.')
-ON CONFLICT ("policy_id") DO UPDATE SET
-  "policy_code" = EXCLUDED."policy_code",
-  "policy_name" = EXCLUDED."policy_name",
-  "charge_type" = EXCLUDED."charge_type",
-  "amount" = EXCLUDED."amount",
-  "is_active" = EXCLUDED."is_active",
-  "description" = EXCLUDED."description";
+ON CONFLICT ("policy_id") DO NOTHING;
 
 INSERT INTO "vehicle_gps" ("vehicle_id", "lat", "lng", "speed_kmh", "battery_pct", "location_label", "gps_status", "last_ping_at")
 VALUES
@@ -480,11 +442,378 @@ VALUES
   ('40000000-0000-4000-8000-000000000009', 11.9440, 108.4380, 18, 84, 'Đường Nguyễn Thị Minh Khai, Đà Lạt', 'ONLINE', now()),
   ('40000000-0000-4000-8000-000000000010', 11.9510, 108.4490, 0, 79, 'Khu vực Đại học Đà Lạt', 'ONLINE', now()),
   ('40000000-0000-4000-8000-000000000011', 11.9220, 108.4550, 0, 92, 'Trung tâm TP. Đà Lạt', 'ONLINE', now())
-ON CONFLICT ("vehicle_id") DO UPDATE SET
-  "lat" = EXCLUDED."lat",
-  "lng" = EXCLUDED."lng",
-  "speed_kmh" = EXCLUDED."speed_kmh",
-  "battery_pct" = EXCLUDED."battery_pct",
-  "location_label" = EXCLUDED."location_label",
-  "gps_status" = EXCLUDED."gps_status",
-  "last_ping_at" = EXCLUDED."last_ping_at";
+ON CONFLICT ("vehicle_id") DO NOTHING;
+
+
+-- ============================================================================
+-- MIGRATION 011b: BUCKET STORAGE RIÊNG TƯ CHO ẢNH GIẤY TỜ KYC
+-- ============================================================================
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES ('kyc-documents', 'kyc-documents', false, 10485760, ARRAY['image/jpeg', 'image/png', 'image/webp'])
+ON CONFLICT (id) DO NOTHING;
+
+DROP POLICY IF EXISTS "KYC owner insert" ON storage.objects;
+CREATE POLICY "KYC owner insert" ON storage.objects
+  FOR INSERT TO authenticated
+  WITH CHECK (bucket_id = 'kyc-documents' AND (storage.foldername(name))[1] = auth.uid()::text);
+
+DROP POLICY IF EXISTS "KYC owner select" ON storage.objects;
+CREATE POLICY "KYC owner select" ON storage.objects
+  FOR SELECT TO authenticated
+  USING (bucket_id = 'kyc-documents' AND (storage.foldername(name))[1] = auth.uid()::text);
+
+DROP POLICY IF EXISTS "KYC owner update" ON storage.objects;
+CREATE POLICY "KYC owner update" ON storage.objects
+  FOR UPDATE TO authenticated
+  USING (bucket_id = 'kyc-documents' AND (storage.foldername(name))[1] = auth.uid()::text);
+
+-- ============================================================================
+-- MIGRATION 012: MÃ OTP XÁC THỰC QUA EMAIL
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS "email_otps" (
+  "otp_id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "email" varchar(255) NOT NULL,
+  "purpose" varchar(20) NOT NULL CHECK ("purpose" IN ('REGISTER', 'RESET_PASSWORD')),
+  "code_hash" char(64) NOT NULL,
+  "expires_at" timestamptz NOT NULL,
+  "attempts" integer NOT NULL DEFAULT 0,
+  "consumed_at" timestamptz,
+  "created_at" timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS "idx_email_otps_lookup"
+  ON "email_otps" ("email", "purpose", "created_at" DESC);
+
+ALTER TABLE "email_otps" ENABLE ROW LEVEL SECURITY;
+
+-- ============================================================================
+-- MIGRATION 013: TRANSFER ORDERS IN fn_apply_write_plan (BE1-12)
+-- ============================================================================
+CREATE OR REPLACE FUNCTION public.fn_apply_write_plan(p_ops jsonb)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  c_allowed CONSTANT text[] := ARRAY[
+    'rental_agreements',
+    'rental_agreement_items',
+    'vehicles',
+    'receivable_debts',
+    'payment_transactions',
+    'customers',
+    'incident_reports',
+    'maintenance_records',
+    'transfer_orders',
+    'transfer_order_items'
+  ];
+  v_op      jsonb;
+  v_kind    text;
+  v_table   text;
+  v_values  jsonb;
+  v_match   jsonb;
+  v_cols    text;
+  v_where   text;
+  v_key     text;
+  v_val     jsonb;
+  v_conds   text[];
+  v_sql     text;
+  v_rows    integer;
+  v_min     integer;
+  v_row     jsonb;
+  v_results jsonb := '[]'::jsonb;
+BEGIN
+  IF p_ops IS NULL OR jsonb_typeof(p_ops) <> 'array' THEN
+    RAISE EXCEPTION 'WRITE_PLAN_INVALID: p_ops must be a JSON array';
+  END IF;
+
+  FOR v_op IN SELECT value FROM jsonb_array_elements(p_ops) LOOP
+    v_kind := v_op->>'op';
+    v_table := v_op->>'table';
+    v_values := v_op->'values';
+
+    IF v_table IS NULL OR NOT (v_table = ANY (c_allowed)) THEN
+      RAISE EXCEPTION 'WRITE_PLAN_INVALID: table % is not allowed', v_table;
+    END IF;
+    IF v_values IS NULL OR jsonb_typeof(v_values) <> 'object' OR v_values = '{}'::jsonb THEN
+      RAISE EXCEPTION 'WRITE_PLAN_INVALID: values must be a non-empty object';
+    END IF;
+
+    SELECT k INTO v_key
+    FROM jsonb_object_keys(v_values) AS k
+    WHERE NOT EXISTS (
+      SELECT 1 FROM information_schema.columns c
+      WHERE c.table_schema = 'public' AND c.table_name = v_table AND c.column_name = k
+    )
+    LIMIT 1;
+    IF v_key IS NOT NULL THEN
+      RAISE EXCEPTION 'WRITE_PLAN_INVALID: unknown column %.%', v_table, v_key;
+    END IF;
+
+    SELECT string_agg(quote_ident(k), ', ') INTO v_cols FROM jsonb_object_keys(v_values) AS k;
+
+    IF v_kind = 'insert' THEN
+      v_sql := format(
+        'INSERT INTO public.%I AS t (%s) SELECT %s FROM jsonb_populate_record(NULL::public.%I, $1) RETURNING to_jsonb(t.*)',
+        v_table, v_cols, v_cols, v_table
+      );
+      EXECUTE v_sql INTO v_row USING v_values;
+      v_results := v_results || jsonb_build_array(v_row);
+
+    ELSIF v_kind = 'update' THEN
+      v_match := v_op->'match';
+      IF v_match IS NULL OR jsonb_typeof(v_match) <> 'object' OR v_match = '{}'::jsonb THEN
+        RAISE EXCEPTION 'WRITE_PLAN_INVALID: update on % needs a non-empty match', v_table;
+      END IF;
+
+      v_conds := ARRAY[]::text[];
+      FOR v_key, v_val IN SELECT key, value FROM jsonb_each(v_match) LOOP
+        IF NOT EXISTS (
+          SELECT 1 FROM information_schema.columns c
+          WHERE c.table_schema = 'public' AND c.table_name = v_table AND c.column_name = v_key
+        ) THEN
+          RAISE EXCEPTION 'WRITE_PLAN_INVALID: unknown match column %.%', v_table, v_key;
+        END IF;
+
+        IF jsonb_typeof(v_val) = 'null' THEN
+          v_conds := v_conds || format('%I IS NULL', v_key);
+        ELSIF jsonb_typeof(v_val) = 'object' AND v_val ? 'in' THEN
+          v_conds := v_conds || format(
+            '%I::text = ANY (ARRAY(SELECT jsonb_array_elements_text(%L::jsonb)))',
+            v_key, v_val->'in'
+          );
+        ELSIF jsonb_typeof(v_val) = 'object' AND v_val ? 'neq' THEN
+          v_conds := v_conds || format('%I::text IS DISTINCT FROM %L', v_key, v_val->>'neq');
+        ELSE
+          v_conds := v_conds || format('%I::text = %L', v_key, v_val #>> '{}');
+        END IF;
+      END LOOP;
+      v_where := array_to_string(v_conds, ' AND ');
+
+      v_sql := format(
+        'UPDATE public.%I SET (%s) = (SELECT %s FROM jsonb_populate_record(NULL::public.%I, $1)) WHERE %s',
+        v_table, v_cols, v_cols, v_table, v_where
+      );
+      EXECUTE v_sql USING v_values;
+      GET DIAGNOSTICS v_rows = ROW_COUNT;
+
+      v_min := COALESCE((v_op->>'min_rows')::integer, 0);
+      IF v_rows < v_min THEN
+        RAISE EXCEPTION 'WRITE_PLAN_GUARD: % on % matched % row(s), expected at least %',
+          COALESCE(v_op->>'label', 'update'), v_table, v_rows, v_min;
+      END IF;
+      v_results := v_results || jsonb_build_array(jsonb_build_object('rows', v_rows));
+
+    ELSE
+      RAISE EXCEPTION 'WRITE_PLAN_INVALID: unsupported op %', v_kind;
+    END IF;
+  END LOOP;
+
+  RETURN v_results;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.fn_apply_write_plan(jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.fn_apply_write_plan(jsonb) FROM anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.fn_apply_write_plan(jsonb) TO service_role;
+
+-- ============================================================================
+-- MIGRATION 014: LOCKED BOOKING CREATION (fn_create_booking_locked) - BE1-09
+-- ============================================================================
+CREATE OR REPLACE FUNCTION public.fn_create_booking_locked(p_slot_checks jsonb, p_ops jsonb)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  c_allowed CONSTANT text[] := ARRAY['rental_agreements', 'rental_agreement_items', 'vehicles'];
+  v_check     jsonb;
+  v_branch    uuid;
+  v_model     uuid;
+  v_pickup    timestamptz;
+  v_return    timestamptz;
+  v_buffer    interval;
+  v_qty       integer;
+  v_remaining integer;
+  v_known     text[];
+  v_new       integer;
+  v_bad_table text;
+BEGIN
+  IF p_slot_checks IS NULL OR jsonb_typeof(p_slot_checks) <> 'array' OR jsonb_array_length(p_slot_checks) = 0 THEN
+    RAISE EXCEPTION 'BOOKING_INVALID: p_slot_checks must be a non-empty JSON array';
+  END IF;
+  IF p_ops IS NULL OR jsonb_typeof(p_ops) <> 'array' THEN
+    RAISE EXCEPTION 'BOOKING_INVALID: p_ops must be a JSON array';
+  END IF;
+
+  SELECT op->>'table' INTO v_bad_table
+  FROM jsonb_array_elements(p_ops) AS op
+  WHERE NOT ((op->>'table') = ANY (c_allowed))
+  LIMIT 1;
+  IF FOUND THEN
+    RAISE EXCEPTION 'BOOKING_INVALID: table % is not allowed in a booking', v_bad_table;
+  END IF;
+
+  FOR v_check IN
+    SELECT value FROM jsonb_array_elements(p_slot_checks)
+    ORDER BY value->>'branch_id', value->>'model_id'
+  LOOP
+    PERFORM pg_advisory_xact_lock(
+      hashtextextended('booking:' || (v_check->>'branch_id') || ':' || (v_check->>'model_id'), 0)
+    );
+  END LOOP;
+
+  FOR v_check IN SELECT value FROM jsonb_array_elements(p_slot_checks) LOOP
+    v_branch    := (v_check->>'branch_id')::uuid;
+    v_model     := (v_check->>'model_id')::uuid;
+    v_pickup    := (v_check->>'pickup_at')::timestamptz;
+    v_return    := (v_check->>'return_at')::timestamptz;
+    v_buffer    := make_interval(days => GREATEST(COALESCE((v_check->>'buffer_days')::integer, 1), 0));
+    v_qty       := COALESCE((v_check->>'quantity')::integer, 0);
+    v_remaining := COALESCE((v_check->>'remaining_slots')::integer, 0);
+    v_known     := ARRAY(SELECT jsonb_array_elements_text(COALESCE(v_check->'known_agreement_ids', '[]'::jsonb)));
+
+    IF v_branch IS NULL OR v_model IS NULL OR v_pickup IS NULL OR v_return IS NULL OR v_qty <= 0 THEN
+      RAISE EXCEPTION 'BOOKING_INVALID: slot check needs branch_id, model_id, pickup_at, return_at, quantity';
+    END IF;
+
+    SELECT count(*) INTO v_new
+    FROM public.rental_agreement_items i
+    JOIN public.rental_agreements a ON a.agreement_id = i.agreement_id
+    WHERE i.model_id = v_model
+      AND a.pickup_branch_id = v_branch
+      AND i.status <> 'CANCELLED'
+      AND a.status IN ('PENDING_DEPOSIT', 'CONFIRMED', 'CHECKED_OUT', 'INCIDENT_PROCESSING')
+      AND NOT (
+        a.status = 'PENDING_DEPOSIT'
+        AND a.booking_expires_at IS NOT NULL
+        AND a.booking_expires_at <= now()
+      )
+      AND NOT (a.agreement_id::text = ANY (v_known))
+      AND (
+        (a.expected_pickup_at - v_buffer < v_return AND a.expected_return_at + v_buffer > v_pickup)
+        OR (a.return_branch_id <> v_branch AND a.expected_pickup_at <= v_pickup)
+      );
+
+    IF v_new + v_qty > v_remaining THEN
+      RAISE EXCEPTION 'BOOKING_SLOT_TAKEN: model % at branch % has % slot(s) left, % taken meanwhile, % requested',
+        v_model, v_branch, v_remaining, v_new, v_qty;
+    END IF;
+  END LOOP;
+
+  RETURN public.fn_apply_write_plan(p_ops);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.fn_create_booking_locked(jsonb, jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.fn_create_booking_locked(jsonb, jsonb) FROM anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.fn_create_booking_locked(jsonb, jsonb) TO service_role;
+
+-- ============================================================================
+-- MIGRATION 015: CHO PHÉP TRỐNG CCCD/GPLX & BỔ SUNG 3 KHO ẢNH STORAGE PRIVATE
+-- ============================================================================
+ALTER TABLE "customers"
+  ALTER COLUMN "id_number" DROP NOT NULL;
+
+UPDATE "customers" SET "id_number" = NULL WHERE "id_number" = '079201000999';
+UPDATE "customers" SET "license_number" = NULL WHERE "license_number" = 'A1-9999888';
+
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES
+  ('inspection-photos', 'inspection-photos', false, 10485760, ARRAY['image/jpeg', 'image/png', 'image/webp']),
+  ('incident-photos',   'incident-photos',   false, 10485760, ARRAY['image/jpeg', 'image/png', 'image/webp']),
+  ('evidence-photos',   'evidence-photos',   false, 10485760, ARRAY['image/jpeg', 'image/png', 'image/webp'])
+ON CONFLICT (id) DO NOTHING;
+
+-- ============================================================================
+-- MIGRATION 016: OPERATIONS, PAYMENTS & SCHEDULER HARDENING
+-- ============================================================================
+ALTER TABLE "rental_agreement_items"
+  ADD COLUMN IF NOT EXISTS "late_fee" numeric(12,2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "damage_fee" numeric(12,2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "accessory_fee" numeric(12,2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "cleaning_fee" numeric(12,2) NOT NULL DEFAULT 0;
+
+ALTER TABLE "rental_agreements"
+  ADD COLUMN IF NOT EXISTS "checkout_customer_signature" text,
+  ADD COLUMN IF NOT EXISTS "checkout_staff_signature" text,
+  ADD COLUMN IF NOT EXISTS "checkin_customer_signature" text,
+  ADD COLUMN IF NOT EXISTS "checkin_staff_signature" text;
+
+ALTER TABLE "payment_transactions"
+  ADD COLUMN IF NOT EXISTS "expires_at" timestamptz;
+
+CREATE UNIQUE INDEX IF NOT EXISTS "uq_payment_refund_once"
+  ON "payment_transactions"("related_transaction_id")
+  WHERE "transaction_type" = 'REFUND' AND "related_transaction_id" IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS "idx_payments_pending_vnpay"
+  ON "payment_transactions"("payment_method", "status", "expires_at")
+  WHERE "payment_method" = 'VNPAY' AND "status" = 'PENDING';
+
+UPDATE "rental_agreements"
+SET "cancel_reason" = 'DEPOSIT_EXPIRED'
+WHERE "status" = 'CANCELLED'
+  AND ("cancel_reason" IS NULL OR "cancel_reason" = 'CUSTOMER_CANCELLED')
+  AND "note" ILIKE '%15-minute deposit window expired%';
+
+-- ============================================================================
+-- MIGRATION 017: XỬ LÝ CẢNH BÁO SUPABASE SECURITY ADVISOR
+-- ============================================================================
+DO $$
+DECLARE
+  fn_sig text;
+  fn_list text[] := ARRAY[
+    'public.update_updated_at_column()',
+    'public.fn_auto_update_vehicle_location_on_return()',
+    'public.fn_auto_update_vehicle_on_transfer_completed()',
+    'public.fn_sync_vehicle_on_maintenance_change()'
+  ];
+BEGIN
+  FOREACH fn_sig IN ARRAY fn_list LOOP
+    IF to_regprocedure(fn_sig) IS NOT NULL THEN
+      EXECUTE format('ALTER FUNCTION %s SET search_path = public', fn_sig);
+    END IF;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regprocedure('public.rls_auto_enable()') IS NOT NULL THEN
+    REVOKE EXECUTE ON FUNCTION public.rls_auto_enable() FROM PUBLIC, anon, authenticated;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  tbl text;
+  tbl_list text[] := ARRAY[
+    'branches',
+    'customers',
+    'staffs',
+    'vehicle_models',
+    'vehicles',
+    'promotions',
+    'rental_agreements',
+    'rental_agreement_items',
+    'receivable_debts',
+    'payment_transactions',
+    'transfer_orders',
+    'transfer_order_items',
+    'surcharge_policies',
+    'incident_reports',
+    'vehicle_gps',
+    'maintenance_records',
+    'email_otps'
+  ];
+BEGIN
+  FOREACH tbl IN ARRAY tbl_list LOOP
+    IF to_regclass(format('public.%I', tbl)) IS NOT NULL THEN
+      EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', tbl);
+    END IF;
+  END LOOP;
+END $$;
+
+NOTIFY pgrst, 'reload schema';

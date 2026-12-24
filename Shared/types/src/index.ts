@@ -58,6 +58,38 @@ export interface ResetPasswordDto extends VerifyOtpDto {
   newPassword: string;
 }
 
+/** POST /auth/refresh (BE3-13) */
+export interface RefreshTokenDto {
+  refresh_token: string;
+}
+
+export interface AuthSessionResponse {
+  access_token: string;
+  refresh_token: string;
+  user: any;
+}
+
+export type StorageBucket =
+  | 'kyc-documents'
+  | 'inspection-photos'
+  | 'incident-photos'
+  | 'evidence-photos';
+
+export interface SignedUploadUrlResponse {
+  bucket: StorageBucket | string;
+  path: string;
+  signedUrl: string;
+  token: string;
+}
+
+export interface KycDocumentUrlsResponse {
+  customer_id: string;
+  expires_in: number;
+  id_front_url: string | null;
+  id_back_url: string | null;
+  license_url: string | null;
+}
+
 // ----------------------------------------------------------------------------
 // BRANCHES
 // ----------------------------------------------------------------------------
@@ -186,7 +218,7 @@ export interface Customer {
   date_of_birth?: string | null;
   nationality?: string;
   id_type: 'CCCD' | 'PASSPORT';
-  id_number: string;
+  id_number?: string | null;
   id_front_image_url?: string;
   id_back_image_url?: string;
   license_number?: string;
@@ -208,7 +240,7 @@ export interface CreateCustomerDto {
   date_of_birth?: string;
   nationality?: string;
   id_type: 'CCCD' | 'PASSPORT';
-  id_number: string;
+  id_number?: string | null;
   id_front_image_url?: string;
   id_back_image_url?: string;
   license_number?: string;
@@ -271,11 +303,12 @@ export interface Staff {
 }
 
 export interface CreateStaffDto {
-  user_id: string;
+  user_id?: string;
   branch_id?: string;
   full_name: string;
   phone: string;
-  email?: string;
+  email: string;
+  password?: string;
   role: 'ADMIN' | 'MANAGER' | 'STAFF';
 }
 
@@ -576,13 +609,6 @@ export interface CreateInspectionPhotoUploadUrlDto {
   item_id: string;
   content_type?: 'image/jpeg' | 'image/png' | 'image/webp';
   angle?: string;
-}
-
-export interface SignedUploadUrlResponse {
-  bucket: string;
-  path: string;
-  signedUrl: string;
-  token: string;
 }
 
 export interface InspectionResponse {
@@ -902,6 +928,14 @@ export interface RevenueByBranchResponse {
   branch_id: string;
   branch_name: string;
   total_revenue: number;
+}
+
+export interface RevenueByDayItem {
+  date: string;
+  agreements_count: number;
+  gross_revenue: number;
+  discount_amount: number;
+  net_revenue: number;
 }
 
 export interface BranchOccupancyItem {

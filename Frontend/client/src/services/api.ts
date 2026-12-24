@@ -646,7 +646,7 @@ export async function loginApi(identifier: string, password: string): Promise<Au
           phone: registered.phone,
           role: 'CUSTOMER',
           type: 'CUSTOMER',
-          idNumber: registered.id_number,
+          idNumber: registered.id_number ?? undefined,
           licenseClass: registered.license_class,
           licenseNumber: registered.license_number,
           address: registered.address,

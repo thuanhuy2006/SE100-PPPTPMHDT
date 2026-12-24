@@ -1,6 +1,7 @@
 import {
   Injectable,
   Logger,
+  Optional,
   NotFoundException,
   BadRequestException,
   ForbiddenException,
@@ -16,6 +17,7 @@ import { QueryPaymentDto } from './dto/query-payment.dto';
 import { PaymentTransaction, VnPayCallbackResult, VnPayIpnResponse } from '@shared/types';
 import { RentalAgreementsService } from '../rental-agreements/rental-agreements.service';
 import { DebtsService } from '../debts/debts.service';
+import { PromotionsService } from '../promotions/promotions.service';
 import {
   assertBranchAccess,
   getRestrictedBranchId,
@@ -80,7 +82,12 @@ export class PaymentsService {
     private rentalAgreementsService: RentalAgreementsService,
     private debtsService: DebtsService,
     private configService: ConfigService,
+    @Optional() private promotionsService?: PromotionsService,
   ) {}
+
+  private getPromotionsService(): PromotionsService {
+    return this.promotionsService ?? new PromotionsService(this.supabaseService);
+  }
 
   /**
    * TODO [PAYMENT-01] Initialize Payment Transaction
@@ -188,6 +195,7 @@ export class PaymentsService {
 
     const ops: WritePlanOp[] = [];
     let txResultIndex = 0;
+    let depositPromotionId: string | null = null;
 
     if (dto.transaction_type === 'DEPOSIT') {
       if (!dto.agreement_id) {
@@ -214,6 +222,8 @@ export class PaymentsService {
           `Số tiền cọc thanh toán (${paidAmount} đ) phải khớp chính xác tiền cọc hợp đồng (${expectedDeposit} đ)`,
         );
       }
+
+      depositPromotionId = agreement.promotion_id || null;
 
       ops.push({
         op: 'update',
@@ -338,9 +348,21 @@ export class PaymentsService {
       ops.push(txInsertOp);
     }
 
-    const results = await applyWritePlan(client, ops);
-    if (dto.transaction_type === 'DEPOSIT' && dto.agreement_id) {
-      await this.incrementAgreementPromotionSafely(dto.agreement_id);
+    // [BE3-16] Giữ lượt mã khuyến mãi bằng optimistic incrementUsage trước khi ghi giao dịch cọc
+    if (depositPromotionId) {
+      await this.getPromotionsService().incrementUsage(depositPromotionId);
+    }
+
+    let results: any[];
+    try {
+      results = await applyWritePlan(client, ops);
+    } catch (err) {
+      if (depositPromotionId) {
+        await this.getPromotionsService()
+          .decrementUsage(depositPromotionId)
+          .catch(() => undefined);
+      }
+      throw err;
     }
     return (results[txResultIndex] || txInsertOp.values) as PaymentTransaction;
   }
@@ -355,22 +377,13 @@ export class PaymentsService {
         .single();
       if (!ag?.promotion_id) return;
 
-      const { data: promo } = await client
-        .from('promotions')
-        .select('promotion_id, used_count, usage_limit, status')
-        .eq('promotion_id', ag.promotion_id)
-        .single();
-      if (!promo) return;
-
-      const newCount = Number(promo.used_count || 0) + 1;
-      const newStatus =
-        promo.usage_limit != null && newCount >= Number(promo.usage_limit) ? 'EXPIRED' : promo.status;
-      await client
-        .from('promotions')
-        .update({ used_count: newCount, status: newStatus })
-        .eq('promotion_id', promo.promotion_id);
-    } catch {
-      // Non-blocking: không làm lỗi giao dịch đã commit
+      // [BE3-16] Dùng incrementUsage có điều kiện để không bao giờ tăng vượt usage_limit
+      await this.getPromotionsService().incrementUsage(ag.promotion_id);
+    } catch (err: any) {
+      // Non-blocking cho VNPAY IPN sau khi tiền đã thu & giao dịch đã commit
+      this.logger.warn(
+        `Không thể tăng lượt dùng khuyến mãi cho hợp đồng ${agreementId}: ${err?.message || err}`,
+      );
     }
   }
 

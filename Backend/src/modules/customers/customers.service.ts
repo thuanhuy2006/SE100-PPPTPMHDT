@@ -4,12 +4,21 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  InternalServerErrorException,
+  Optional,
 } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+import { StorageService, SignedUploadUrlResult } from '../../core/supabase/storage.service';
 import { pgrstQuote } from '../../core/supabase/postgrest-filter';
 import { CreateCustomerDto } from './dto/create-customer.dto';
 import { UpdateCustomerDto } from './dto/update-customer.dto';
 import { isKycComplete } from '../rental-agreements/rental-domain.engine';
+
+const KYC_IMAGE_FIELDS = [
+  'id_front_image_url',
+  'id_back_image_url',
+  'license_image_url',
+] as const;
 
 const KYC_DOC_FIELDS = [
   'id_type',
@@ -26,29 +35,31 @@ const KYC_DOC_FIELDS = [
 
 @Injectable()
 export class CustomersService {
-  constructor(private supabaseService: SupabaseService) {}
+  constructor(
+    private supabaseService: SupabaseService,
+    @Optional() private storageService?: StorageService,
+  ) {}
 
   async findAll(search?: string): Promise<any[]> {
-    try {
-      const client = this.supabaseService.getClient();
-      if (!client) return [];
-
-      let query = client.from('customers').select('*');
-
-      if (search) {
-        const pattern = pgrstQuote(`%${search}%`);
-        query = query.or(`full_name.ilike.${pattern},phone.ilike.${pattern},id_number.ilike.${pattern}`);
-      }
-
-      const { data, error } = await query.order('created_at', { ascending: false });
-      if (error) {
-        console.warn('⚠️ [CustomersService.findAll] Supabase query warning:', error.message);
-        return [];
-      }
-      return data || [];
-    } catch {
-      return [];
+    const client = this.supabaseService.getClient();
+    if (!client) {
+      throw new InternalServerErrorException('Kết nối CSDL Supabase chưa sẵn sàng');
     }
+
+    let query = client.from('customers').select('*');
+
+    if (search) {
+      const pattern = pgrstQuote(`%${search}%`);
+      query = query.or(`full_name.ilike.${pattern},phone.ilike.${pattern},id_number.ilike.${pattern}`);
+    }
+
+    const { data, error } = await query.order('created_at', { ascending: false });
+    if (error) {
+      throw new InternalServerErrorException(
+        `Không thể lấy danh sách khách hàng: ${error.message}`,
+      );
+    }
+    return data || [];
   }
 
   private assertCustomerAccess(customerId: string, callerUser?: any): void {
@@ -101,20 +112,29 @@ export class CustomersService {
       throw new BadRequestException('Kết nối CSDL Supabase chưa sẵn sàng');
     }
 
+    const insertPayload: Record<string, any> = {
+      full_name: dto.full_name,
+      phone: dto.phone,
+      email: dto.email ?? null,
+      address: dto.address ?? null,
+      id_type: dto.id_type || 'CCCD',
+      id_number: dto.id_number ?? null,
+      id_front_image_url: dto.id_front_image_url ?? null,
+      id_back_image_url: dto.id_back_image_url ?? null,
+      license_number: dto.license_number ?? null,
+      license_image_url: dto.license_image_url ?? null,
+      date_of_birth: dto.date_of_birth ?? null,
+      nationality: dto.nationality ?? 'VN',
+      license_issue_date: dto.license_issue_date ?? null,
+      license_expiry_date: dto.license_expiry_date ?? null,
+      is_restricted: false,
+    };
+    if (dto.user_id) insertPayload.user_id = dto.user_id;
+    if (dto.license_class) insertPayload.license_class = dto.license_class;
+
     const { data, error } = await client
       .from('customers')
-      .insert([
-        {
-          full_name: dto.full_name,
-          phone: dto.phone,
-          email: dto.email,
-          address: dto.address,
-          id_type: dto.id_type || 'CCCD',
-          id_number: dto.id_number,
-          license_number: dto.license_number,
-          is_restricted: false,
-        },
-      ])
+      .insert([insertPayload])
       .select()
       .single();
 
@@ -125,6 +145,97 @@ export class CustomersService {
     return data;
   }
 
+  private normalizeOwnedKycPath(
+    rawPath: string | null | undefined,
+    customer: { customer_id?: string | null; user_id?: string | null },
+  ): string | null {
+    if (!rawPath || !rawPath.trim()) return null;
+    const cleaned = rawPath.trim().replace(/^\/+/, '');
+    if (!cleaned || cleaned.includes('..') || cleaned.includes('\\')) {
+      return null;
+    }
+    if (/^(https?:\/\/|data:)/i.test(cleaned)) {
+      return null;
+    }
+    const allowedPrefixes = [customer.user_id, customer.customer_id]
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      .map((v) => `${v.trim()}/`);
+
+    // Tên tệp chỉ gồm chữ, số, '.', '_', '-': storage-js ghép thẳng path vào URL nên ký tự mã hóa
+    // như %2e%2e sẽ được chuẩn hóa thành '..' và trỏ sang thư mục của khách khác.
+    const matched = allowedPrefixes.some(
+      (prefix) =>
+        cleaned.startsWith(prefix) && /^[A-Za-z0-9._-]+$/.test(cleaned.slice(prefix.length)),
+    );
+    return matched ? cleaned : null;
+  }
+
+  /**
+   * [BE3-11] Cấp signed view URL có thời hạn để nhân viên (hoặc chính khách hàng đó) xem ảnh KYC.
+   * Khách hàng khác sẽ bị chặn 403 bởi assertCustomerAccess.
+   * Chỉ ký các đường dẫn thuộc thư mục của chính khách hàng đó (user_id/ hoặc customer_id/).
+   */
+  async getKycDocumentUrls(
+    customerId: string,
+    callerUser?: any,
+    expiresInSeconds = 300,
+  ): Promise<{
+    customer_id: string;
+    expires_in: number;
+    id_front_url: string | null;
+    id_back_url: string | null;
+    license_url: string | null;
+  }> {
+    const customer = await this.findOne(customerId, callerUser);
+    if (!this.storageService) {
+      throw new InternalServerErrorException('Dịch vụ lưu trữ Supabase Storage chưa được khởi tạo');
+    }
+
+    const ttl = Math.max(60, Math.min(3600, Math.floor(expiresInSeconds || 300)));
+    const safeFront = this.normalizeOwnedKycPath(customer.id_front_image_url, customer);
+    const safeBack = this.normalizeOwnedKycPath(customer.id_back_image_url, customer);
+    const safeLicense = this.normalizeOwnedKycPath(customer.license_image_url, customer);
+
+    const [idFrontUrl, idBackUrl, licenseUrl] = await Promise.all([
+      safeFront ? this.storageService.createSignedViewUrl('kyc-documents', safeFront, ttl) : null,
+      safeBack ? this.storageService.createSignedViewUrl('kyc-documents', safeBack, ttl) : null,
+      safeLicense ? this.storageService.createSignedViewUrl('kyc-documents', safeLicense, ttl) : null,
+    ]);
+
+    return {
+      customer_id: customer.customer_id,
+      expires_in: ttl,
+      id_front_url: idFrontUrl,
+      id_back_url: idBackUrl,
+      license_url: licenseUrl,
+    };
+  }
+
+  /**
+   * [BE3-11] Cấp signed upload URL cho ảnh giấy tờ KYC trong bucket private `kyc-documents`.
+   */
+  async createKycUploadUrl(
+    customerId: string,
+    documentSide: 'id_front' | 'id_back' | 'license',
+    fileExt = 'jpg',
+    callerUser?: any,
+  ): Promise<SignedUploadUrlResult> {
+    if (!['id_front', 'id_back', 'license'].includes(documentSide)) {
+      throw new BadRequestException(
+        'document_side phải là một trong các giá trị: id_front, id_back, license',
+      );
+    }
+    const customer = await this.findOne(customerId, callerUser);
+    if (!this.storageService) {
+      throw new InternalServerErrorException('Dịch vụ lưu trữ Supabase Storage chưa được khởi tạo');
+    }
+
+    const safeExt = (fileExt || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
+    const ownerFolder = customer.user_id || customer.customer_id;
+    const objectPath = `${ownerFolder}/${documentSide}-${Date.now()}.${safeExt}`;
+    return this.storageService.createSignedUploadUrl('kyc-documents', objectPath);
+  }
+
   async update(customerId: string, dto: UpdateCustomerDto, callerUser?: any): Promise<any> {
     this.assertCustomerAccess(customerId, callerUser);
     const client = this.supabaseService.getClient();
@@ -133,11 +244,31 @@ export class CustomersService {
     }
 
     const updatePayload: Record<string, any> = { ...dto };
+    const hasKycImageUpdate = KYC_IMAGE_FIELDS.some(
+      (f) => f in dto && (dto as any)[f] !== undefined && (dto as any)[f] !== null && String((dto as any)[f]).trim() !== '',
+    );
+    const isCustomerCaller = Boolean(callerUser && callerUser.role === 'CUSTOMER');
+    const existing = hasKycImageUpdate || isCustomerCaller ? await this.findOne(customerId) : null;
+
+    // [BE3-11] Chỉ nhận đường dẫn ảnh KYC nằm trong thư mục của chính khách hàng đó (user_id/ hoặc customer_id/)
+    if (hasKycImageUpdate && existing) {
+      for (const field of KYC_IMAGE_FIELDS) {
+        const rawVal = (dto as any)[field];
+        if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') continue;
+        const normalized = this.normalizeOwnedKycPath(String(rawVal), existing);
+        if (!normalized) {
+          throw new BadRequestException(
+            'Đường dẫn ảnh giấy tờ KYC phải thuộc thư mục của chính khách hàng',
+          );
+        }
+        updatePayload[field] = normalized;
+      }
+    }
+
     // Authorization check: If caller is CUSTOMER, strip is_restricted to prevent self-unblocking
-    if (callerUser && callerUser.role === 'CUSTOMER') {
+    if (isCustomerCaller && existing) {
       delete updatePayload.is_restricted;
       // Khách tự khai: đủ giấy tờ -> PRE_VERIFIED, thiếu -> PENDING. Giữ ORIGINAL_VERIFIED nếu không đổi giấy tờ.
-      const existing = await this.findOne(customerId);
       const docChanged = KYC_DOC_FIELDS.some(
         (f) => f in dto && (dto as any)[f] !== undefined && (dto as any)[f] !== existing[f],
       );
