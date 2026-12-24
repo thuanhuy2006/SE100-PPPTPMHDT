@@ -72,7 +72,7 @@ Toàn bộ 12 bảng dữ liệu đều đã được kích hoạt tính năng *
    * `014_booking_locked_create.sql` (*đã chạy trên Supabase chung ngày 23/12/2026*) (THUẬN — BE1-09): hàm `fn_create_booking_locked`, tạo đơn có khóa theo (chi nhánh, dòng xe). Chạy sau `013`.
    * `015_nullable_kyc_and_storage_buckets.sql` (SANG — BE3-10, BE3-11): cho phép `customers.id_number` để trống, xóa số CCCD/GPLX giả, tạo 3 bucket private `inspection-photos`, `incident-photos`, `evidence-photos`.
    * `016_operations_payments_scheduler_hardening.sql` (*đã chạy trên Supabase chung ngày 23/12/2026*) (TRẠNG — `BE2-11`, `BE2-13`, `BE2-15`, `BE2-18`): tạo bucket riêng tư `inspection-photos`, tách cột phí (`late_fee`, `damage_fee`, `accessory_fee`, `cleaning_fee`), thêm 4 cột chữ ký giao/nhận trên `rental_agreements`, thêm `expires_at` + unique index hoàn tiền trên `payment_transactions`, và cập nhật lý do `DEPOSIT_EXPIRED` cho đơn hết hạn cọc.
-   * `017_security_advisor_hardening.sql` (SANG — BE3-19): cố định `search_path = public` cho các hàm Postgres và đảm bảo bật RLS toàn bộ bảng.
+   * `017_security_advisor_hardening.sql` (SANG — BE3-19): cố định `search_path = public` cho các hàm trigger, thu hồi quyền `EXECUTE` trên `public.rls_auto_enable()` khỏi `PUBLIC, anon, authenticated` và đảm bảo bật RLS toàn bộ bảng.
 
 ---
 
@@ -100,3 +100,4 @@ Sau khi chạy migration trên project Supabase mới, tạo tài khoản quản
    ```
 3. **Bật bảo vệ mật khẩu đã lộ (Security Advisor)**:
    * Vào **Supabase Dashboard** → **Authentication** → **Attack Protection** (hoặc **Settings**) và bật **Prevent the use of leaked passwords**.
+   * *Lưu ý*: Tính năng này yêu cầu **gói Supabase Pro** trở lên, chưa áp dụng được với **gói Free**.

@@ -311,4 +311,50 @@ export class PromotionsService {
       'Mã khuyến mãi vừa hết lượt hoặc đang có giao dịch đồng thời, vui lòng thử lại',
     );
   }
+
+  /**
+   * [BE3-16] Hoàn lại 1 lượt sử dụng khuyến mãi khi giao dịch ghi đơn/xác nhận cọc thất bại
+   * sau khi đã giữ lượt trước đó.
+   */
+  async decrementUsage(promotionId: string): Promise<void> {
+    const client = this.supabaseService.getClient();
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { data: promo, error: fetchErr } = await client
+        .from('promotions')
+        .select('used_count, usage_limit, status, end_date')
+        .eq('promotion_id', promotionId)
+        .single();
+
+      if (fetchErr || !promo) return;
+
+      const currentUsed = Number(promo.used_count || 0);
+      if (currentUsed <= 0) return;
+
+      const newUsedCount = currentUsed - 1;
+      const todayStr = new Date().toISOString().slice(0, 10);
+      const endDateStr = promo.end_date ? String(promo.end_date).slice(0, 10) : null;
+      const canReactivate =
+        promo.status === 'EXPIRED' &&
+        (!endDateStr || todayStr <= endDateStr) &&
+        (promo.usage_limit === null ||
+          promo.usage_limit === undefined ||
+          newUsedCount < Number(promo.usage_limit));
+
+      const { data: updated, error: updateErr } = await client
+        .from('promotions')
+        .update({
+          used_count: newUsedCount,
+          status: canReactivate ? 'ACTIVE' : promo.status,
+        })
+        .eq('promotion_id', promotionId)
+        .eq('used_count', currentUsed)
+        .select('promotion_id')
+        .maybeSingle();
+
+      if (updateErr || updated) {
+        return;
+      }
+    }
+  }
 }

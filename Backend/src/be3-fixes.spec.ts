@@ -18,6 +18,7 @@ import { VehiclesService } from './modules/vehicles/vehicles.service';
 import { VehicleModelsService } from './modules/vehicle-models/vehicle-models.service';
 import { PromotionsService } from './modules/promotions/promotions.service';
 import { ReportsService } from './modules/reports/reports.service';
+import { PaymentsService } from './modules/payments/payments.service';
 
 describe('BE3-09 -> BE3-19 Regression Tests (SANG)', () => {
   describe('BE3-12: SupabaseService fail-fast on missing env', () => {
@@ -556,7 +557,7 @@ describe('BE3-09 -> BE3-19 Regression Tests (SANG)', () => {
 
       const reports = new ReportsService({ getClient: () => client } as any);
       const res = await reports.getRevenueByBranch('2026-12-01', '2026-12-18');
-      expect(capturedLte).toBe('2026-12-18T23:59:59.999Z');
+      expect(capturedLte).toBe('2026-12-18T23:59:59.999+07:00');
       expect(capturedStatuses).toContain('INCIDENT_PROCESSING');
       expect(res[0].total_revenue).toBe(450000);
     });
@@ -648,6 +649,222 @@ describe('BE3-09 -> BE3-19 Regression Tests (SANG)', () => {
       expect(statusFilterApplied).toBe(false);
       expect(inFilterIds).toEqual(['m-1']);
       expect(list).toHaveLength(1);
+    });
+  });
+
+  describe('PR #42 review fixes', () => {
+    it('BE3-11: rejects foreign/traversal KYC image paths on update and refuses to sign them', async () => {
+      const customerRow = {
+        customer_id: 'cust-1',
+        user_id: 'uid-1',
+        id_front_image_url: 'uid-OTHER/stolen-front.jpg',
+        id_back_image_url: 'uid-1/valid-back.jpg',
+        license_image_url: 'cust-1/valid-license.jpg',
+      };
+      const updateSpy = jest.fn().mockReturnValue({
+        eq: () => ({
+          select: () => ({
+            single: jest.fn().mockResolvedValue({ data: customerRow, error: null }),
+          }),
+        }),
+      });
+      const supabase: any = {
+        getClient: () => ({
+          from: () => ({
+            select: () => ({
+              eq: () => ({
+                single: jest.fn().mockResolvedValue({ data: customerRow, error: null }),
+              }),
+            }),
+            update: updateSpy,
+          }),
+        }),
+      };
+      const createSignedViewUrl = jest
+        .fn()
+        .mockImplementation(async (_b: string, p: string) => `signed://${p}`);
+      const svc = new CustomersService(supabase, { createSignedViewUrl } as any);
+
+      // Update with another user's path or traversal must be rejected
+      await expect(
+        svc.update(
+          'cust-1',
+          { id_front_image_url: 'uid-OTHER/front.jpg' } as any,
+          { role: 'CUSTOMER', profile: { id: 'cust-1' } },
+        ),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        svc.update(
+          'cust-1',
+          { license_image_url: 'uid-1/../uid-OTHER/license.jpg' } as any,
+          { role: 'CUSTOMER', profile: { id: 'cust-1' } },
+        ),
+      ).rejects.toThrow(BadRequestException);
+      expect(updateSpy).not.toHaveBeenCalled();
+
+      // Update with own user_id/ or customer_id/ folder succeeds
+      await svc.update(
+        'cust-1',
+        { id_front_image_url: 'uid-1/front.jpg', id_back_image_url: 'cust-1/back.jpg' } as any,
+        { role: 'CUSTOMER', profile: { id: 'cust-1' } },
+      );
+      expect(updateSpy).toHaveBeenCalled();
+
+      // getKycDocumentUrls refuses to sign the foreign path (returns null) and only signs own paths
+      const urls = await svc.getKycDocumentUrls('cust-1', {
+        role: 'CUSTOMER',
+        profile: { id: 'cust-1' },
+      });
+      expect(urls.id_front_url).toBeNull();
+      expect(urls.id_back_url).toBe('signed://uid-1/valid-back.jpg');
+      expect(urls.license_url).toBe('signed://cust-1/valid-license.jpg');
+      expect(createSignedViewUrl).toHaveBeenCalledTimes(2);
+    });
+
+    it('BE3-17: getRevenueByDay filters using GMT+7 day boundaries', async () => {
+      const bounds: { gte?: string; lte?: string } = {};
+      const client = {
+        from: () => {
+          const chain: any = Promise.resolve({ data: [], error: null });
+          chain.select = () => chain;
+          chain.in = () => chain;
+          chain.eq = () => chain;
+          chain.gte = (_col: string, val: string) => {
+            bounds.gte = val;
+            return chain;
+          };
+          chain.lte = (_col: string, val: string) => {
+            bounds.lte = val;
+            return chain;
+          };
+          chain.order = () => chain;
+          return chain;
+        },
+      };
+
+      const reports = new ReportsService({ getClient: () => client } as any);
+      await reports.getRevenueByDay({ startDate: '2026-12-18', endDate: '2026-12-18' });
+      expect(bounds.gte).toBe('2026-12-18T00:00:00+07:00');
+      expect(bounds.lte).toBe('2026-12-18T23:59:59.999+07:00');
+    });
+
+    it('BE3-16: PaymentsService direct DEPOSIT reserves promo via incrementUsage and blocks 5/5 before writing', async () => {
+      const rpcSpy = jest.fn();
+      const client = {
+        rpc: rpcSpy,
+        from: (table: string) => {
+          if (table === 'rental_agreements') {
+            return {
+              select: () => ({
+                eq: () => ({
+                  single: jest.fn().mockResolvedValue({
+                    data: {
+                      agreement_id: 'ag-1',
+                      status: 'PENDING_DEPOSIT',
+                      deposit_amount: 150000,
+                      remaining_amount: 500000,
+                      pickup_branch_id: 'b-1',
+                      promotion_id: 'promo-exhausted',
+                    },
+                    error: null,
+                  }),
+                }),
+              }),
+            };
+          }
+          return {
+            select: () => ({
+              eq: () => ({
+                single: jest.fn().mockResolvedValue({
+                  data: { used_count: 5, usage_limit: 5, status: 'EXPIRED' },
+                  error: null,
+                }),
+              }),
+            }),
+          };
+        },
+      };
+
+      const promotionsService = new PromotionsService({ getClient: () => client } as any);
+      const paymentsService = new PaymentsService(
+        { getClient: () => client } as any,
+        {} as any,
+        {} as any,
+        { get: () => undefined } as any,
+        promotionsService,
+      );
+
+      await expect(
+        paymentsService.createPayment(
+          {
+            agreement_id: 'ag-1',
+            transaction_type: 'DEPOSIT',
+            payment_method: 'CASH',
+            amount: 150000,
+          } as any,
+          { role: 'STAFF', profile: { branch_id: 'b-1' } },
+        ),
+      ).rejects.toThrow(ConflictException);
+      expect(rpcSpy).not.toHaveBeenCalled();
+    });
+
+    it('StaffsService.update syncs email change to Supabase Auth and rolls back on DB failure', async () => {
+      const updateUserById = jest.fn().mockResolvedValue({ data: { user: {} }, error: null });
+      let failDbUpdate = false;
+      const client = {
+        auth: { admin: { updateUserById } },
+        from: () => ({
+          select: () => ({
+            eq: () => ({
+              single: jest.fn().mockResolvedValue({
+                data: {
+                  staff_id: 's-1',
+                  user_id: 'auth-u-1',
+                  email: 'old@motogo.vn',
+                  role: 'STAFF',
+                  branch_id: 'b-1',
+                },
+                error: null,
+              }),
+            }),
+          }),
+          update: () => ({
+            eq: () => ({
+              select: () => ({
+                single: jest.fn().mockImplementation(async () =>
+                  failDbUpdate
+                    ? { data: null, error: { message: 'db error' } }
+                    : { data: { staff_id: 's-1', email: 'new@motogo.vn' }, error: null },
+                ),
+              }),
+            }),
+          }),
+        }),
+      };
+
+      const svc = new StaffsService({ getClient: () => client } as any);
+      const updated = await svc.update('s-1', { email: 'New@Motogo.vn' }, { role: 'ADMIN' });
+      expect(updated.email).toBe('new@motogo.vn');
+      expect(updateUserById).toHaveBeenCalledWith('auth-u-1', {
+        email: 'new@motogo.vn',
+        email_confirm: true,
+      });
+
+      // Rollback auth email if DB update fails
+      updateUserById.mockClear();
+      failDbUpdate = true;
+      await expect(
+        svc.update('s-1', { email: 'fail@motogo.vn' }, { role: 'ADMIN' }),
+      ).rejects.toThrow(BadRequestException);
+      expect(updateUserById).toHaveBeenNthCalledWith(1, 'auth-u-1', {
+        email: 'fail@motogo.vn',
+        email_confirm: true,
+      });
+      expect(updateUserById).toHaveBeenNthCalledWith(2, 'auth-u-1', {
+        email: 'old@motogo.vn',
+        email_confirm: true,
+      });
     });
   });
 });

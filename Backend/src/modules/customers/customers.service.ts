@@ -14,6 +14,12 @@ import { CreateCustomerDto } from './dto/create-customer.dto';
 import { UpdateCustomerDto } from './dto/update-customer.dto';
 import { isKycComplete } from '../rental-agreements/rental-domain.engine';
 
+const KYC_IMAGE_FIELDS = [
+  'id_front_image_url',
+  'id_back_image_url',
+  'license_image_url',
+] as const;
+
 const KYC_DOC_FIELDS = [
   'id_type',
   'id_number',
@@ -139,9 +145,32 @@ export class CustomersService {
     return data;
   }
 
+  private normalizeOwnedKycPath(
+    rawPath: string | null | undefined,
+    customer: { customer_id?: string | null; user_id?: string | null },
+  ): string | null {
+    if (!rawPath || !rawPath.trim()) return null;
+    const cleaned = rawPath.trim().replace(/^\/+/, '');
+    if (!cleaned || cleaned.includes('..') || cleaned.includes('\\')) {
+      return null;
+    }
+    if (/^(https?:\/\/|data:)/i.test(cleaned)) {
+      return null;
+    }
+    const allowedPrefixes = [customer.user_id, customer.customer_id]
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      .map((v) => `${v.trim()}/`);
+
+    const matched = allowedPrefixes.some(
+      (prefix) => cleaned.startsWith(prefix) && cleaned.length > prefix.length,
+    );
+    return matched ? cleaned : null;
+  }
+
   /**
    * [BE3-11] Cấp signed view URL có thời hạn để nhân viên (hoặc chính khách hàng đó) xem ảnh KYC.
    * Khách hàng khác sẽ bị chặn 403 bởi assertCustomerAccess.
+   * Chỉ ký các đường dẫn thuộc thư mục của chính khách hàng đó (user_id/ hoặc customer_id/).
    */
   async getKycDocumentUrls(
     customerId: string,
@@ -160,10 +189,14 @@ export class CustomersService {
     }
 
     const ttl = Math.max(60, Math.min(3600, Math.floor(expiresInSeconds || 300)));
+    const safeFront = this.normalizeOwnedKycPath(customer.id_front_image_url, customer);
+    const safeBack = this.normalizeOwnedKycPath(customer.id_back_image_url, customer);
+    const safeLicense = this.normalizeOwnedKycPath(customer.license_image_url, customer);
+
     const [idFrontUrl, idBackUrl, licenseUrl] = await Promise.all([
-      this.storageService.createSignedViewUrl('kyc-documents', customer.id_front_image_url, ttl),
-      this.storageService.createSignedViewUrl('kyc-documents', customer.id_back_image_url, ttl),
-      this.storageService.createSignedViewUrl('kyc-documents', customer.license_image_url, ttl),
+      safeFront ? this.storageService.createSignedViewUrl('kyc-documents', safeFront, ttl) : null,
+      safeBack ? this.storageService.createSignedViewUrl('kyc-documents', safeBack, ttl) : null,
+      safeLicense ? this.storageService.createSignedViewUrl('kyc-documents', safeLicense, ttl) : null,
     ]);
 
     return {
@@ -208,11 +241,31 @@ export class CustomersService {
     }
 
     const updatePayload: Record<string, any> = { ...dto };
+    const hasKycImageUpdate = KYC_IMAGE_FIELDS.some(
+      (f) => f in dto && (dto as any)[f] !== undefined && (dto as any)[f] !== null && String((dto as any)[f]).trim() !== '',
+    );
+    const isCustomerCaller = Boolean(callerUser && callerUser.role === 'CUSTOMER');
+    const existing = hasKycImageUpdate || isCustomerCaller ? await this.findOne(customerId) : null;
+
+    // [BE3-11] Chỉ nhận đường dẫn ảnh KYC nằm trong thư mục của chính khách hàng đó (user_id/ hoặc customer_id/)
+    if (hasKycImageUpdate && existing) {
+      for (const field of KYC_IMAGE_FIELDS) {
+        const rawVal = (dto as any)[field];
+        if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') continue;
+        const normalized = this.normalizeOwnedKycPath(String(rawVal), existing);
+        if (!normalized) {
+          throw new BadRequestException(
+            'Đường dẫn ảnh giấy tờ KYC phải thuộc thư mục của chính khách hàng',
+          );
+        }
+        updatePayload[field] = normalized;
+      }
+    }
+
     // Authorization check: If caller is CUSTOMER, strip is_restricted to prevent self-unblocking
-    if (callerUser && callerUser.role === 'CUSTOMER') {
+    if (isCustomerCaller && existing) {
       delete updatePayload.is_restricted;
       // Khách tự khai: đủ giấy tờ -> PRE_VERIFIED, thiếu -> PENDING. Giữ ORIGINAL_VERIFIED nếu không đổi giấy tờ.
-      const existing = await this.findOne(customerId);
       const docChanged = KYC_DOC_FIELDS.some(
         (f) => f in dto && (dto as any)[f] !== undefined && (dto as any)[f] !== existing[f],
       );

@@ -130,13 +130,14 @@ export class StaffsService {
       throw new BadRequestException('Kết nối CSDL Supabase chưa sẵn sàng');
     }
 
+    const existing = await this.findOne(staffId, callerUser);
+
     if (callerUser && callerUser.role && ['MANAGER', 'STAFF'].includes(callerUser.role)) {
       // Chỉ ADMIN được đổi vai trò hoặc tài khoản đăng nhập (user_id) của nhân viên,
       // tránh MANAGER tự nâng quyền lên ADMIN hoặc gắn tài khoản khác vào hồ sơ.
       if (dto.role !== undefined || dto.user_id !== undefined) {
         throw new ForbiddenException('Chỉ ADMIN mới được đổi vai trò hoặc tài khoản đăng nhập của nhân viên');
       }
-      const existing = await this.findOne(staffId, callerUser);
       // MANAGER không được sửa hồ sơ ADMIN hoặc MANAGER khác trong cùng chi nhánh
       const ownStaffId = (callerUser as any).profile?.id;
       if (existing.role !== 'STAFF' && existing.staff_id !== ownStaffId) {
@@ -150,6 +151,33 @@ export class StaffsService {
 
     const updatePayload: Record<string, any> = { ...dto, updated_at: new Date().toISOString() };
     delete updatePayload.password;
+
+    let authEmailUpdated = false;
+    const previousEmail = typeof existing.email === 'string' ? existing.email.trim().toLowerCase() : '';
+    if (dto.email !== undefined) {
+      const nextEmail = dto.email.trim().toLowerCase();
+      updatePayload.email = nextEmail;
+      if (
+        existing.user_id &&
+        nextEmail &&
+        nextEmail !== previousEmail &&
+        typeof client.auth?.admin?.updateUserById === 'function'
+      ) {
+        const { error: authUpdateErr } = await client.auth.admin.updateUserById(existing.user_id, {
+          email: nextEmail,
+          email_confirm: true,
+        });
+        if (authUpdateErr) {
+          const msg = authUpdateErr.message || 'Lỗi không xác định';
+          if (/already|registered|exists/i.test(msg)) {
+            throw new ConflictException(`Email '${nextEmail}' đã tồn tại trên hệ thống xác thực`);
+          }
+          throw new BadRequestException(`Không thể cập nhật email đăng nhập nhân viên: ${msg}`);
+        }
+        authEmailUpdated = true;
+      }
+    }
+
     const { data, error } = await client
       .from('staffs')
       .update(updatePayload)
@@ -158,6 +186,11 @@ export class StaffsService {
       .single();
 
     if (error || !data) {
+      if (authEmailUpdated && existing.user_id && previousEmail) {
+        await client.auth.admin
+          .updateUserById(existing.user_id, { email: previousEmail, email_confirm: true })
+          .catch(() => undefined);
+      }
       throw new BadRequestException(`Không thể cập nhật hồ sơ nhân viên: ${error?.message || 'Lỗi không xác định'}`);
     }
 

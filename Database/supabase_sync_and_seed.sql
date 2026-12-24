@@ -1,9 +1,10 @@
 -- ============================================================================
 -- SE100 - SUPABASE SYNC & SEED (ONE-SHOT IDEMPOTENT SCRIPT)
 -- ============================================================================
--- Dùng cho Supabase đã chạy migrations 001 -> 003 và đang trống dữ liệu.
+-- Dùng cho Supabase đã chạy migrations 001 -> 003 (hoặc cần đồng bộ lên mới nhất).
 -- Chạy toàn bộ file này 1 lần trong Supabase Dashboard -> SQL Editor -> RUN.
--- Bao gồm: Migrations 004 -> 011 (hai file 010: GPS revoke và trigger bảo dưỡng) + Seed dữ liệu mẫu (Đà Lạt).
+-- Bao gồm: Migrations 004 -> 017 (đầy đủ 010a/010b, 011a/011b, 012, 013, 014, 015, 016, 017)
+--          + Seed dữ liệu mẫu (Đà Lạt).
 -- Chạy lại trên DB đã có các migration này cũng an toàn (idempotent).
 -- ============================================================================
 
@@ -532,6 +533,231 @@ CREATE INDEX IF NOT EXISTS "idx_email_otps_lookup"
 ALTER TABLE "email_otps" ENABLE ROW LEVEL SECURITY;
 
 -- ============================================================================
+-- MIGRATION 013: TRANSFER ORDERS IN fn_apply_write_plan (BE1-12)
+-- ============================================================================
+CREATE OR REPLACE FUNCTION public.fn_apply_write_plan(p_ops jsonb)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  c_allowed CONSTANT text[] := ARRAY[
+    'rental_agreements',
+    'rental_agreement_items',
+    'vehicles',
+    'receivable_debts',
+    'payment_transactions',
+    'customers',
+    'incident_reports',
+    'maintenance_records',
+    'transfer_orders',
+    'transfer_order_items'
+  ];
+  v_op      jsonb;
+  v_kind    text;
+  v_table   text;
+  v_values  jsonb;
+  v_match   jsonb;
+  v_cols    text;
+  v_where   text;
+  v_key     text;
+  v_val     jsonb;
+  v_conds   text[];
+  v_sql     text;
+  v_rows    integer;
+  v_min     integer;
+  v_row     jsonb;
+  v_results jsonb := '[]'::jsonb;
+BEGIN
+  IF p_ops IS NULL OR jsonb_typeof(p_ops) <> 'array' THEN
+    RAISE EXCEPTION 'WRITE_PLAN_INVALID: p_ops must be a JSON array';
+  END IF;
+
+  FOR v_op IN SELECT value FROM jsonb_array_elements(p_ops) LOOP
+    v_kind := v_op->>'op';
+    v_table := v_op->>'table';
+    v_values := v_op->'values';
+
+    IF v_table IS NULL OR NOT (v_table = ANY (c_allowed)) THEN
+      RAISE EXCEPTION 'WRITE_PLAN_INVALID: table % is not allowed', v_table;
+    END IF;
+    IF v_values IS NULL OR jsonb_typeof(v_values) <> 'object' OR v_values = '{}'::jsonb THEN
+      RAISE EXCEPTION 'WRITE_PLAN_INVALID: values must be a non-empty object';
+    END IF;
+
+    SELECT k INTO v_key
+    FROM jsonb_object_keys(v_values) AS k
+    WHERE NOT EXISTS (
+      SELECT 1 FROM information_schema.columns c
+      WHERE c.table_schema = 'public' AND c.table_name = v_table AND c.column_name = k
+    )
+    LIMIT 1;
+    IF v_key IS NOT NULL THEN
+      RAISE EXCEPTION 'WRITE_PLAN_INVALID: unknown column %.%', v_table, v_key;
+    END IF;
+
+    SELECT string_agg(quote_ident(k), ', ') INTO v_cols FROM jsonb_object_keys(v_values) AS k;
+
+    IF v_kind = 'insert' THEN
+      v_sql := format(
+        'INSERT INTO public.%I AS t (%s) SELECT %s FROM jsonb_populate_record(NULL::public.%I, $1) RETURNING to_jsonb(t.*)',
+        v_table, v_cols, v_cols, v_table
+      );
+      EXECUTE v_sql INTO v_row USING v_values;
+      v_results := v_results || jsonb_build_array(v_row);
+
+    ELSIF v_kind = 'update' THEN
+      v_match := v_op->'match';
+      IF v_match IS NULL OR jsonb_typeof(v_match) <> 'object' OR v_match = '{}'::jsonb THEN
+        RAISE EXCEPTION 'WRITE_PLAN_INVALID: update on % needs a non-empty match', v_table;
+      END IF;
+
+      v_conds := ARRAY[]::text[];
+      FOR v_key, v_val IN SELECT key, value FROM jsonb_each(v_match) LOOP
+        IF NOT EXISTS (
+          SELECT 1 FROM information_schema.columns c
+          WHERE c.table_schema = 'public' AND c.table_name = v_table AND c.column_name = v_key
+        ) THEN
+          RAISE EXCEPTION 'WRITE_PLAN_INVALID: unknown match column %.%', v_table, v_key;
+        END IF;
+
+        IF jsonb_typeof(v_val) = 'null' THEN
+          v_conds := v_conds || format('%I IS NULL', v_key);
+        ELSIF jsonb_typeof(v_val) = 'object' AND v_val ? 'in' THEN
+          v_conds := v_conds || format(
+            '%I::text = ANY (ARRAY(SELECT jsonb_array_elements_text(%L::jsonb)))',
+            v_key, v_val->'in'
+          );
+        ELSIF jsonb_typeof(v_val) = 'object' AND v_val ? 'neq' THEN
+          v_conds := v_conds || format('%I::text IS DISTINCT FROM %L', v_key, v_val->>'neq');
+        ELSE
+          v_conds := v_conds || format('%I::text = %L', v_key, v_val #>> '{}');
+        END IF;
+      END LOOP;
+      v_where := array_to_string(v_conds, ' AND ');
+
+      v_sql := format(
+        'UPDATE public.%I SET (%s) = (SELECT %s FROM jsonb_populate_record(NULL::public.%I, $1)) WHERE %s',
+        v_table, v_cols, v_cols, v_table, v_where
+      );
+      EXECUTE v_sql USING v_values;
+      GET DIAGNOSTICS v_rows = ROW_COUNT;
+
+      v_min := COALESCE((v_op->>'min_rows')::integer, 0);
+      IF v_rows < v_min THEN
+        RAISE EXCEPTION 'WRITE_PLAN_GUARD: % on % matched % row(s), expected at least %',
+          COALESCE(v_op->>'label', 'update'), v_table, v_rows, v_min;
+      END IF;
+      v_results := v_results || jsonb_build_array(jsonb_build_object('rows', v_rows));
+
+    ELSE
+      RAISE EXCEPTION 'WRITE_PLAN_INVALID: unsupported op %', v_kind;
+    END IF;
+  END LOOP;
+
+  RETURN v_results;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.fn_apply_write_plan(jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.fn_apply_write_plan(jsonb) FROM anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.fn_apply_write_plan(jsonb) TO service_role;
+
+-- ============================================================================
+-- MIGRATION 014: LOCKED BOOKING CREATION (fn_create_booking_locked) - BE1-09
+-- ============================================================================
+CREATE OR REPLACE FUNCTION public.fn_create_booking_locked(p_slot_checks jsonb, p_ops jsonb)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  c_allowed CONSTANT text[] := ARRAY['rental_agreements', 'rental_agreement_items', 'vehicles'];
+  v_check     jsonb;
+  v_branch    uuid;
+  v_model     uuid;
+  v_pickup    timestamptz;
+  v_return    timestamptz;
+  v_buffer    interval;
+  v_qty       integer;
+  v_remaining integer;
+  v_known     text[];
+  v_new       integer;
+  v_bad_table text;
+BEGIN
+  IF p_slot_checks IS NULL OR jsonb_typeof(p_slot_checks) <> 'array' OR jsonb_array_length(p_slot_checks) = 0 THEN
+    RAISE EXCEPTION 'BOOKING_INVALID: p_slot_checks must be a non-empty JSON array';
+  END IF;
+  IF p_ops IS NULL OR jsonb_typeof(p_ops) <> 'array' THEN
+    RAISE EXCEPTION 'BOOKING_INVALID: p_ops must be a JSON array';
+  END IF;
+
+  SELECT op->>'table' INTO v_bad_table
+  FROM jsonb_array_elements(p_ops) AS op
+  WHERE NOT ((op->>'table') = ANY (c_allowed))
+  LIMIT 1;
+  IF FOUND THEN
+    RAISE EXCEPTION 'BOOKING_INVALID: table % is not allowed in a booking', v_bad_table;
+  END IF;
+
+  FOR v_check IN
+    SELECT value FROM jsonb_array_elements(p_slot_checks)
+    ORDER BY value->>'branch_id', value->>'model_id'
+  LOOP
+    PERFORM pg_advisory_xact_lock(
+      hashtextextended('booking:' || (v_check->>'branch_id') || ':' || (v_check->>'model_id'), 0)
+    );
+  END LOOP;
+
+  FOR v_check IN SELECT value FROM jsonb_array_elements(p_slot_checks) LOOP
+    v_branch    := (v_check->>'branch_id')::uuid;
+    v_model     := (v_check->>'model_id')::uuid;
+    v_pickup    := (v_check->>'pickup_at')::timestamptz;
+    v_return    := (v_check->>'return_at')::timestamptz;
+    v_buffer    := make_interval(days => GREATEST(COALESCE((v_check->>'buffer_days')::integer, 1), 0));
+    v_qty       := COALESCE((v_check->>'quantity')::integer, 0);
+    v_remaining := COALESCE((v_check->>'remaining_slots')::integer, 0);
+    v_known     := ARRAY(SELECT jsonb_array_elements_text(COALESCE(v_check->'known_agreement_ids', '[]'::jsonb)));
+
+    IF v_branch IS NULL OR v_model IS NULL OR v_pickup IS NULL OR v_return IS NULL OR v_qty <= 0 THEN
+      RAISE EXCEPTION 'BOOKING_INVALID: slot check needs branch_id, model_id, pickup_at, return_at, quantity';
+    END IF;
+
+    SELECT count(*) INTO v_new
+    FROM public.rental_agreement_items i
+    JOIN public.rental_agreements a ON a.agreement_id = i.agreement_id
+    WHERE i.model_id = v_model
+      AND a.pickup_branch_id = v_branch
+      AND i.status <> 'CANCELLED'
+      AND a.status IN ('PENDING_DEPOSIT', 'CONFIRMED', 'CHECKED_OUT', 'INCIDENT_PROCESSING')
+      AND NOT (
+        a.status = 'PENDING_DEPOSIT'
+        AND a.booking_expires_at IS NOT NULL
+        AND a.booking_expires_at <= now()
+      )
+      AND NOT (a.agreement_id::text = ANY (v_known))
+      AND (
+        (a.expected_pickup_at - v_buffer < v_return AND a.expected_return_at + v_buffer > v_pickup)
+        OR (a.return_branch_id <> v_branch AND a.expected_pickup_at <= v_pickup)
+      );
+
+    IF v_new + v_qty > v_remaining THEN
+      RAISE EXCEPTION 'BOOKING_SLOT_TAKEN: model % at branch % has % slot(s) left, % taken meanwhile, % requested',
+        v_model, v_branch, v_remaining, v_new, v_qty;
+    END IF;
+  END LOOP;
+
+  RETURN public.fn_apply_write_plan(p_ops);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.fn_create_booking_locked(jsonb, jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.fn_create_booking_locked(jsonb, jsonb) FROM anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.fn_create_booking_locked(jsonb, jsonb) TO service_role;
+
+-- ============================================================================
 -- MIGRATION 015: CHO PHÉP TRỐNG CCCD/GPLX & BỔ SUNG 3 KHO ẢNH STORAGE PRIVATE
 -- ============================================================================
 ALTER TABLE "customers"
@@ -548,6 +774,38 @@ VALUES
 ON CONFLICT (id) DO NOTHING;
 
 -- ============================================================================
+-- MIGRATION 016: OPERATIONS, PAYMENTS & SCHEDULER HARDENING
+-- ============================================================================
+ALTER TABLE "rental_agreement_items"
+  ADD COLUMN IF NOT EXISTS "late_fee" numeric(12,2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "damage_fee" numeric(12,2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "accessory_fee" numeric(12,2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "cleaning_fee" numeric(12,2) NOT NULL DEFAULT 0;
+
+ALTER TABLE "rental_agreements"
+  ADD COLUMN IF NOT EXISTS "checkout_customer_signature" text,
+  ADD COLUMN IF NOT EXISTS "checkout_staff_signature" text,
+  ADD COLUMN IF NOT EXISTS "checkin_customer_signature" text,
+  ADD COLUMN IF NOT EXISTS "checkin_staff_signature" text;
+
+ALTER TABLE "payment_transactions"
+  ADD COLUMN IF NOT EXISTS "expires_at" timestamptz;
+
+CREATE UNIQUE INDEX IF NOT EXISTS "uq_payment_refund_once"
+  ON "payment_transactions"("related_transaction_id")
+  WHERE "transaction_type" = 'REFUND' AND "related_transaction_id" IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS "idx_payments_pending_vnpay"
+  ON "payment_transactions"("payment_method", "status", "expires_at")
+  WHERE "payment_method" = 'VNPAY' AND "status" = 'PENDING';
+
+UPDATE "rental_agreements"
+SET "cancel_reason" = 'DEPOSIT_EXPIRED'
+WHERE "status" = 'CANCELLED'
+  AND ("cancel_reason" IS NULL OR "cancel_reason" = 'CUSTOMER_CANCELLED')
+  AND "note" ILIKE '%15-minute deposit window expired%';
+
+-- ============================================================================
 -- MIGRATION 017: XỬ LÝ CẢNH BÁO SUPABASE SECURITY ADVISOR
 -- ============================================================================
 DO $$
@@ -557,8 +815,7 @@ DECLARE
     'public.update_updated_at_column()',
     'public.fn_auto_update_vehicle_location_on_return()',
     'public.fn_auto_update_vehicle_on_transfer_completed()',
-    'public.fn_sync_vehicle_on_maintenance_change()',
-    'public.fn_apply_write_plan(jsonb)'
+    'public.fn_sync_vehicle_on_maintenance_change()'
   ];
 BEGIN
   FOREACH fn_sig IN ARRAY fn_list LOOP
@@ -567,3 +824,42 @@ BEGIN
     END IF;
   END LOOP;
 END $$;
+
+DO $$
+BEGIN
+  IF to_regprocedure('public.rls_auto_enable()') IS NOT NULL THEN
+    REVOKE EXECUTE ON FUNCTION public.rls_auto_enable() FROM PUBLIC, anon, authenticated;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  tbl text;
+  tbl_list text[] := ARRAY[
+    'branches',
+    'customers',
+    'staffs',
+    'vehicle_models',
+    'vehicles',
+    'promotions',
+    'rental_agreements',
+    'rental_agreement_items',
+    'receivable_debts',
+    'payment_transactions',
+    'transfer_orders',
+    'transfer_order_items',
+    'surcharge_policies',
+    'incident_reports',
+    'vehicle_gps',
+    'maintenance_records',
+    'email_otps'
+  ];
+BEGIN
+  FOREACH tbl IN ARRAY tbl_list LOOP
+    IF to_regclass(format('public.%I', tbl)) IS NOT NULL THEN
+      EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', tbl);
+    END IF;
+  END LOOP;
+END $$;
+
+NOTIFY pgrst, 'reload schema';

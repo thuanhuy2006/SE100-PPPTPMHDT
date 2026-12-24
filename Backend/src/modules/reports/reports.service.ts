@@ -37,16 +37,22 @@ function toVietnamDateKey(iso: string): string {
   return new Date(ts + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
+function normalizeStartBound(startDate?: string): string | undefined {
+  if (!startDate) return undefined;
+  return startDate.includes('T') ? startDate : `${startDate}T00:00:00+07:00`;
+}
+
 function normalizeEndBound(endDate?: string): string | undefined {
   if (!endDate) return undefined;
-  return endDate.includes('T') ? endDate : `${endDate}T23:59:59.999Z`;
+  return endDate.includes('T') ? endDate : `${endDate}T23:59:59.999+07:00`;
 }
 
 function isWithinRange(iso?: string | null, startDate?: string, endDate?: string): boolean {
   if (!iso) return !startDate && !endDate;
   const ts = new Date(iso).getTime();
   if (Number.isNaN(ts)) return false;
-  if (startDate && ts < new Date(startDate).getTime()) return false;
+  const startBound = normalizeStartBound(startDate);
+  if (startBound && ts < new Date(startBound).getTime()) return false;
   const endBound = normalizeEndBound(endDate);
   if (endBound && ts > new Date(endBound).getTime()) return false;
   return true;
@@ -124,6 +130,7 @@ export class ReportsService {
     user?: BranchScopedUser,
   ): Promise<RevenueByBranchResponse[]> {
     const scopedBranchId = getRestrictedBranchId(user);
+    const startBound = normalizeStartBound(startDate);
     const endBound = normalizeEndBound(endDate);
     const client = this.supabaseService.getClient();
     if (!client) {
@@ -151,7 +158,7 @@ export class ReportsService {
       .in('status', REVENUE_AGREEMENT_STATUSES);
 
     if (scopedBranchId) query = query.eq('pickup_branch_id', scopedBranchId);
-    if (startDate) query = query.gte('created_at', startDate);
+    if (startBound) query = query.gte('created_at', startBound);
     if (endBound) query = query.lte('created_at', endBound);
 
     const { data: agreements, error: agError } = await query;
@@ -191,6 +198,7 @@ export class ReportsService {
     }>
   > {
     const effectiveBranchId = resolveScopedBranchId(user, filters.branchId);
+    const startBound = normalizeStartBound(filters.startDate);
     const endBound = normalizeEndBound(filters.endDate);
     const client = this.supabaseService.getClient();
     if (!client) {
@@ -203,7 +211,7 @@ export class ReportsService {
       .in('status', REVENUE_AGREEMENT_STATUSES);
 
     if (effectiveBranchId) query = query.eq('pickup_branch_id', effectiveBranchId);
-    if (filters.startDate) query = query.gte('created_at', filters.startDate);
+    if (startBound) query = query.gte('created_at', startBound);
     if (endBound) query = query.lte('created_at', endBound);
 
     const { data: agreements, error } = await query.order('created_at', { ascending: true });
@@ -267,6 +275,7 @@ export class ReportsService {
     const effectiveBranchId = resolveScopedBranchId(user, filters.branchId);
     const startDate = filters.startDate || undefined;
     const endDate = filters.endDate || undefined;
+    const startBound = normalizeStartBound(startDate);
     const endBound = normalizeEndBound(endDate);
 
     const client = this.supabaseService.getClient();
@@ -289,7 +298,7 @@ export class ReportsService {
       )
       .in('status', ['CONFIRMED', 'CHECKED_OUT', 'INCIDENT_PROCESSING', 'COMPLETED']);
     if (effectiveBranchId) agReq = agReq.eq('pickup_branch_id', effectiveBranchId);
-    if (startDate) agReq = agReq.gte('created_at', startDate);
+    if (startBound) agReq = agReq.gte('created_at', startBound);
     if (endBound) agReq = agReq.lte('created_at', endBound);
 
     let transferReq = client
@@ -297,7 +306,7 @@ export class ReportsService {
       .select(
         'transfer_order_id, from_branch_id, to_branch_id, status, created_at, completed_at, items:transfer_order_items(vehicle_id, status)',
       );
-    if (startDate) transferReq = transferReq.gte('created_at', startDate);
+    if (startBound) transferReq = transferReq.gte('created_at', startBound);
     if (endBound) transferReq = transferReq.lte('created_at', endBound);
 
     let maintenanceReq = client
@@ -448,6 +457,7 @@ export class ReportsService {
     const effectiveBranchId = resolveScopedBranchId(user, filters.branchId);
     const startDate = filters.startDate || undefined;
     const endDate = filters.endDate || undefined;
+    const startBound = normalizeStartBound(startDate);
     const endBound = normalizeEndBound(endDate);
 
     const emptyByMethod = (): CashflowByMethodItem[] =>
@@ -472,7 +482,7 @@ export class ReportsService {
       )
       .in('status', ['CONFIRMED', 'CHECKED_OUT', 'INCIDENT_PROCESSING', 'COMPLETED']);
     if (effectiveBranchId) agReq = agReq.eq('pickup_branch_id', effectiveBranchId);
-    if (startDate) agReq = agReq.gte('created_at', startDate);
+    if (startBound) agReq = agReq.gte('created_at', startBound);
     if (endBound) agReq = agReq.lte('created_at', endBound);
 
     let confirmedReq = client
@@ -486,7 +496,7 @@ export class ReportsService {
       .select(
         'debt_id, debt_type, amount, status, created_at, agreement:rental_agreements(pickup_branch_id, return_branch_id)',
       );
-    if (startDate) debtReq = debtReq.gte('created_at', startDate);
+    if (startBound) debtReq = debtReq.gte('created_at', startBound);
     if (endBound) debtReq = debtReq.lte('created_at', endBound);
 
     let txReq = client
@@ -496,7 +506,7 @@ export class ReportsService {
       )
       .eq('status', 'SUCCESS');
     if (effectiveBranchId) txReq = txReq.eq('branch_id', effectiveBranchId);
-    if (startDate) txReq = txReq.gte('created_at', startDate);
+    if (startBound) txReq = txReq.gte('created_at', startBound);
     if (endBound) txReq = txReq.lte('created_at', endBound);
 
     const [agRes, confirmedRes, debtsRes, txRes] = await Promise.all([
