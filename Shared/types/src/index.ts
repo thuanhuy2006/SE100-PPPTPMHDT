@@ -701,6 +701,11 @@ export interface ReversePaymentDto {
   reason: string;
 }
 
+export interface ConfirmRefundDto {
+  provider_transaction_id: string;
+  note?: string;
+}
+
 export interface CreatePaymentDto {
   agreement_id?: string;
   debt_id?: string;

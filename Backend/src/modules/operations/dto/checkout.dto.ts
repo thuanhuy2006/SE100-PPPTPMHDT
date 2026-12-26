@@ -37,14 +37,19 @@ export class CheckoutItemDto {
   @IsString()
   checkout_condition?: string;
 
-  @ApiPropertyOptional({
-    description: 'Danh sách đường dẫn Storage (bucket inspection-photos) ảnh chụp hiện trạng xe lúc bàn giao',
-    example: ['agr-id/item-id/checkout/front-1700000000.jpg'],
+  @ApiProperty({
+    description: 'Danh sách tối thiểu 4 đường dẫn Storage (bucket inspection-photos) ảnh hiện trạng xe lúc bàn giao',
+    example: [
+      'agr-id/item-id/checkout/front-1700000000.jpg',
+      'agr-id/item-id/checkout/back-1700000000.jpg',
+      'agr-id/item-id/checkout/left-1700000000.jpg',
+      'agr-id/item-id/checkout/right-1700000000.jpg',
+    ],
   })
-  @IsOptional()
   @IsArray()
+  @ArrayMinSize(4, { message: 'Bắt buộc cung cấp tối thiểu 4 ảnh hiện trạng xe lúc bàn giao' })
   @IsString({ each: true })
-  checkout_photos?: string[];
+  checkout_photos: string[];
 
   @ApiPropertyOptional({
     description: 'Danh sách phụ kiện thực tế bàn giao cho khách',

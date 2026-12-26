@@ -1569,6 +1569,7 @@ paths:
     get:
       tags: [Payments]
       summary: List payment transactions (ADMIN, MANAGER, STAFF)
+      description: Date-only `startDate` and `endDate` filters (`YYYY-MM-DD`) are evaluated in Vietnam time (`+07:00`).
       operationId: listPayments
       security:
         - bearerAuth: []
@@ -1637,6 +1638,39 @@ paths:
           description: STAFF is not allowed
         '409':
           description: Transaction already reversed
+
+  /payments/{id}/confirm-refund:
+    post:
+      tags: [Payments]
+      summary: Confirm a PENDING manual refund as SUCCESS with bank transfer reference (ADMIN, MANAGER)
+      description: |
+        Transitions a PENDING REFUND transaction to SUCCESS after staff completes the manual bank transfer.
+        Branch-scoped for MANAGER. Confirming an already-confirmed refund returns 409 Conflict.
+      operationId: confirmRefund
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfirmRefundDto'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentTransaction'
+        '400':
+          description: Missing bank transaction ID or transaction is not a PENDING REFUND
+        '403':
+          description: STAFF not allowed or MANAGER attempting another branch's refund
+        '404':
+          description: Transaction not found
+        '409':
+          description: Refund already confirmed
 
   /payments/vnpay-callback:
     get:
@@ -1804,7 +1838,7 @@ paths:
                 $ref: '#/components/schemas/ReceivableDebt'
     put:
       tags: [Debts]
-      summary: Settle debt and auto-release customer restriction flag
+      summary: Update debt details or cancel debt (ADMIN, MANAGER branch-scoped; PAID status is rejected here — settle via POST /payments)
       operationId: updateDebt
       security:
         - bearerAuth: []
@@ -3545,13 +3579,14 @@ components:
           type: string
         checkout_photos:
           type: array
+          minItems: 4
           items:
             type: string
         accessories:
           type: array
           items:
             type: object
-      required: [item_id, checkout_odometer]
+      required: [item_id, checkout_odometer, checkout_photos]
 
     CheckoutAgreementDto:
       type: object
@@ -3743,6 +3778,19 @@ components:
           type: string
           example: Nhân viên nhập sai số tiền
       required: [reason]
+
+    ConfirmRefundDto:
+      type: object
+      properties:
+        provider_transaction_id:
+          type: string
+          maxLength: 150
+          example: FT26360123456789
+        note:
+          type: string
+          maxLength: 500
+          example: Đã chuyển khoản hoàn tiền qua Vietcombank
+      required: [provider_transaction_id]
 
     TrafficFineScanResult:
       type: object
