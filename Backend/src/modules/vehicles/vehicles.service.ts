@@ -3,6 +3,7 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   InternalServerErrorException,
 } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
@@ -14,6 +15,19 @@ import {
   BranchScopedUser,
   resolveScopedBranchId,
 } from '../../core/auth/branch-scope.helper';
+
+/**
+ * [BE3-24] Các bước chuyển trạng thái được phép làm tay qua form sửa xe.
+ * RESERVED / RENTED / IN_TRANSIT chỉ đổi qua đặt xe, giao nhận và điều chuyển.
+ */
+const MANUAL_STATUS_TRANSITIONS: Record<string, string[]> = {
+  AVAILABLE: ['CLEANING', 'MAINTENANCE', 'DECOMMISSIONED'],
+  CLEANING: ['AVAILABLE', 'MAINTENANCE', 'DECOMMISSIONED'],
+  MAINTENANCE: ['AVAILABLE', 'CLEANING', 'DECOMMISSIONED'],
+  DECOMMISSIONED: ['AVAILABLE', 'CLEANING', 'MAINTENANCE'],
+  LOST: ['CLEANING', 'MAINTENANCE', 'DECOMMISSIONED'],
+};
+const MANAGER_ONLY_STATUSES = ['DECOMMISSIONED', 'LOST'];
 
 @Injectable()
 export class VehiclesService {
@@ -84,7 +98,15 @@ export class VehiclesService {
       odometer: dto.odometer || 0,
       status: dto.status || 'AVAILABLE',
       insurance_expiry_date: dto.insurance_expiry_date || null,
+      // Bỏ trống thì để DB dùng giá trị mặc định (2.000 km / 0)
+      ...(dto.maintenance_interval_km !== undefined && {
+        maintenance_interval_km: dto.maintenance_interval_km,
+      }),
+      ...(dto.last_maintenance_odo !== undefined && {
+        last_maintenance_odo: dto.last_maintenance_odo,
+      }),
     };
+    this.assertMaintenanceOdo(payload.last_maintenance_odo, payload.odometer);
 
     const { data, error } = await client
       .from('vehicles')
@@ -99,6 +121,49 @@ export class VehiclesService {
     return data;
   }
 
+  private assertMaintenanceOdo(lastMaintenanceOdo: number | undefined, odometer: number): void {
+    if (lastMaintenanceOdo !== undefined && lastMaintenanceOdo > odometer) {
+      throw new BadRequestException(
+        `ODO bảo dưỡng gần nhất (${lastMaintenanceOdo}) không được lớn hơn ODO của xe (${odometer})`,
+      );
+    }
+  }
+
+  private async assertManualStatusChange(
+    vehicle: any,
+    nextStatus: string,
+    callerUser?: BranchScopedUser,
+  ): Promise<void> {
+    if (!MANUAL_STATUS_TRANSITIONS[vehicle.status]?.includes(nextStatus)) {
+      throw new ConflictException(
+        `Không thể chuyển xe từ '${vehicle.status}' sang '${nextStatus}' bằng form sửa xe`,
+      );
+    }
+    if (
+      callerUser?.role === 'STAFF' &&
+      [vehicle.status, nextStatus].some((s) => MANAGER_ONLY_STATUSES.includes(s))
+    ) {
+      throw new ForbiddenException('Chỉ ADMIN hoặc MANAGER được thanh lý hoặc khôi phục xe');
+    }
+    if (vehicle.status === 'MAINTENANCE') {
+      const { data, error } = await this.supabaseService
+        .getClient()
+        .from('maintenance_records')
+        .select('record_id')
+        .eq('vehicle_id', vehicle.vehicle_id)
+        .eq('status', 'IN_PROGRESS')
+        .limit(1);
+      if (error) {
+        throw new BadRequestException(`Không thể kiểm tra phiếu bảo dưỡng: ${error.message}`);
+      }
+      if (data?.length) {
+        throw new ConflictException(
+          'Xe đang có phiếu bảo dưỡng chưa đóng; hãy nghiệm thu hoặc hủy phiếu thay vì đổi trạng thái',
+        );
+      }
+    }
+  }
+
   async update(
     vehicleId: string,
     dto: UpdateVehicleDto,
@@ -109,30 +174,43 @@ export class VehiclesService {
       throw new BadRequestException('Kết nối CSDL Supabase chưa sẵn sàng');
     }
 
-    if (callerUser && callerUser.role && ['MANAGER', 'STAFF'].includes(callerUser.role)) {
-      const existing = await this.findOne(vehicleId, callerUser);
-      assertBranchAccess(callerUser, [existing.current_branch_id]);
-      if (dto.current_branch_id) {
-        assertBranchAccess(
-          callerUser,
-          [dto.current_branch_id],
-          'Bạn không có quyền chuyển xe sang chi nhánh khác trực tiếp; vui lòng tạo lệnh điều chuyển',
-        );
-      }
+    const existing = await this.findOne(vehicleId, callerUser);
+    if (dto.current_branch_id) {
+      assertBranchAccess(
+        callerUser,
+        [dto.current_branch_id],
+        'Bạn không có quyền chuyển xe sang chi nhánh khác trực tiếp; vui lòng tạo lệnh điều chuyển',
+      );
     }
+
+    const currentOdo = Number(existing.odometer ?? 0);
+    if (dto.odometer !== undefined && dto.odometer < currentOdo) {
+      throw new BadRequestException(
+        `Không được giảm ODO của xe (hiện tại: ${currentOdo} km, gửi lên: ${dto.odometer} km)`,
+      );
+    }
+    this.assertMaintenanceOdo(dto.last_maintenance_odo, dto.odometer ?? currentOdo);
+
+    const statusChanged = dto.status !== undefined && dto.status !== existing.status;
+    if (statusChanged) await this.assertManualStatusChange(existing, dto.status!, callerUser);
 
     const updatePayload: Record<string, any> = {};
     if (dto.model_id !== undefined) updatePayload.model_id = dto.model_id;
     if (dto.current_branch_id !== undefined) updatePayload.current_branch_id = dto.current_branch_id;
     if (dto.license_plate !== undefined) updatePayload.license_plate = dto.license_plate;
     if (dto.odometer !== undefined) updatePayload.odometer = dto.odometer;
-    if (dto.status !== undefined) updatePayload.status = dto.status;
+    if (statusChanged) updatePayload.status = dto.status;
     if (dto.insurance_expiry_date !== undefined) updatePayload.insurance_expiry_date = dto.insurance_expiry_date;
+    if (dto.maintenance_interval_km !== undefined) updatePayload.maintenance_interval_km = dto.maintenance_interval_km;
+    if (dto.last_maintenance_odo !== undefined) updatePayload.last_maintenance_odo = dto.last_maintenance_odo;
 
-    const { data, error } = await client
-      .from('vehicles')
-      .update(updatePayload)
-      .eq('vehicle_id', vehicleId)
+    if (Object.keys(updatePayload).length === 0) return existing;
+
+    let updateQuery = client.from('vehicles').update(updatePayload).eq('vehicle_id', vehicleId);
+    // Xe vừa bị giao / giữ chỗ bởi yêu cầu khác thì không ghi đè trạng thái mới
+    if (statusChanged) updateQuery = updateQuery.eq('status', existing.status);
+
+    const { data, error } = await updateQuery
       .select('*, model:vehicle_models(*), branch:branches(*)')
       .single();
 

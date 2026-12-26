@@ -305,9 +305,11 @@ export class MaintenanceRecordsService {
       throw new BadRequestException(cancelErr?.message || 'Không thể hủy phiếu bảo dưỡng');
     }
 
+    // Migration 018 ghi trạng thái trước khi vào gara và trigger tự trả xe về trạng thái đó.
+    // Lệnh dưới chỉ có tác dụng khi trigger chưa chạy (xe vẫn còn MAINTENANCE).
     const { error: vehRestoreErr } = await client
       .from('vehicles')
-      .update({ status: 'AVAILABLE' })
+      .update({ status: existing.previous_vehicle_status ?? 'AVAILABLE' })
       .eq('vehicle_id', existing.vehicle_id)
       .eq('status', 'MAINTENANCE');
 

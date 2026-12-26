@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsNotEmpty, IsString, IsOptional, IsEmail, IsIn, IsBoolean, IsUUID, IsDateString } from 'class-validator';
+import { IsNotEmpty, IsString, IsOptional, IsEmail, IsIn, IsUUID, IsDateString } from 'class-validator';
 
 export class CreateCustomerDto {
   @ApiPropertyOptional({ description: 'ID tài khoản Supabase auth.users (nếu đã liên kết)' })
@@ -81,4 +81,13 @@ export class CreateCustomerDto {
   @IsOptional()
   @IsDateString()
   license_expiry_date?: string;
+
+  @ApiPropertyOptional({
+    enum: ['PENDING', 'PRE_VERIFIED', 'ORIGINAL_VERIFIED'],
+    description:
+      'Chỉ nhân viên được đổi. ORIGINAL_VERIFIED chỉ đặt được qua PUT /customers/:id/verify-original',
+  })
+  @IsOptional()
+  @IsIn(['PENDING', 'PRE_VERIFIED', 'ORIGINAL_VERIFIED'])
+  kyc_status?: 'PENDING' | 'PRE_VERIFIED' | 'ORIGINAL_VERIFIED';
 }

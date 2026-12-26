@@ -21,6 +21,7 @@ import { CreateCustomerDto } from './dto/create-customer.dto';
 import { UpdateCustomerDto } from './dto/update-customer.dto';
 import { OcrExtractDto } from './dto/ocr-extract.dto';
 import { KycUploadUrlDto } from './dto/kyc-upload-url.dto';
+import { QueryEligibilityDto } from './dto/query-eligibility.dto';
 import { JwtAuthGuard } from '../../core/auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../../core/auth/guards/roles.guard';
 import { Roles } from '../../core/auth/decorators/roles.decorator';
@@ -78,8 +79,12 @@ export class CustomersController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Kiểm tra tín nhiệm và điều kiện thuê xe của khách (Khách hàng tự xem hoặc Nhân viên)' })
-  async checkEligibility(@Param('id') id: string, @CurrentUser() user: any) {
-    return this.customersService.checkEligibility(id, user);
+  async checkEligibility(
+    @Param('id') id: string,
+    @Query() query: QueryEligibilityDto,
+    @CurrentUser() user: any,
+  ) {
+    return this.customersService.checkEligibility(id, user, query);
   }
 
   @Get(':id/kyc-documents')

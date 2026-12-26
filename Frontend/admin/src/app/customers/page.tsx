@@ -100,7 +100,7 @@ export default function CustomersAdminPage() {
     setIdNumber('');
     setLicenseClass('A1');
     setLicenseNumber('');
-    setKycStatus('ORIGINAL_VERIFIED');
+    setKycStatus('PRE_VERIFIED');
     setModalOpen(true);
   };
 
@@ -548,7 +548,10 @@ export default function CustomersAdminPage() {
               >
                 <option value="PENDING">Chờ xác minh</option>
                 <option value="PRE_VERIFIED">Đã duyệt online</option>
-                <option value="ORIGINAL_VERIFIED">Đã đối chiếu bản gốc</option>
+                {/* BE3-21: chỉ đặt được qua nút "Xác nhận đối chiếu bản gốc" */}
+                {editing?.kyc_status === 'ORIGINAL_VERIFIED' ? (
+                  <option value="ORIGINAL_VERIFIED">Đã đối chiếu bản gốc</option>
+                ) : null}
               </select>
             </div>
           </div>

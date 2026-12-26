@@ -1213,6 +1213,8 @@ export interface MaintenanceRecord {
   odo_at_maintenance: number;
   next_maintenance_odo?: number | null;
   status: MaintenanceStatus;
+  /** Trạng thái xe trước khi vào gara (migration 018); hủy phiếu thì trả xe về trạng thái này. */
+  previous_vehicle_status?: VehicleStatus | null;
   created_by?: string | null;
   started_at: string;
   completed_at?: string | null;

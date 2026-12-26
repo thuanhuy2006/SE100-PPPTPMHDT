@@ -242,6 +242,19 @@ export function validateCustomerLegalAndLicenseEligibility(params: {
     };
   }
 
+  // [BE3-25] Thiếu dữ liệu thì không kiểm tra được tuổi / GPLX, nên từ chối thay vì bỏ qua
+  const missing = [
+    !customer.date_of_birth && 'ngày sinh',
+    !customer.license_class && 'hạng GPLX',
+    !customer.license_expiry_date && 'ngày hết hạn GPLX',
+  ].filter(Boolean);
+  if (missing.length > 0) {
+    return {
+      eligible: false,
+      reason: `Hồ sơ khách hàng còn thiếu ${missing.join(', ')}; vui lòng bổ sung trước khi đặt xe`,
+    };
+  }
+
   // Age >= 18 at pickup date
   if (customer.date_of_birth) {
     const dob = new Date(customer.date_of_birth);
@@ -269,7 +282,7 @@ export function validateCustomerLegalAndLicenseEligibility(params: {
   }
 
   // 2025 Driver License Class vs Displacement check
-  const licenseClass = (customer.license_class || 'A1').toUpperCase();
+  const licenseClass = String(customer.license_class).toUpperCase();
   const issueDateStr = customer.license_issue_date
     ? String(customer.license_issue_date).slice(0, 10)
     : null;
