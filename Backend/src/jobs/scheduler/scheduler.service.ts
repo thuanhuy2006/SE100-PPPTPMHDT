@@ -4,6 +4,7 @@ import {
   OnModuleInit,
   OnModuleDestroy,
   NotImplementedException,
+  InternalServerErrorException,
   Optional,
 } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
@@ -263,20 +264,27 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * [BE2-13 #5] Đóng các giao dịch VNPAY PENDING của đơn đã hủy CHỈ SAU KHI link VNPAY hết hạn
-   * (có cộng thêm khoảng đệm 2 phút cho IPN đến trễ).
+   * [BE2-13 #5] + [BE2-24] Đóng mọi giao dịch VNPAY PENDING sau khi link VNPAY đã hết hạn
+   * (kể cả giao dịch bỏ dở của đơn còn hiệu lực hoặc đơn đã hủy), cộng thêm khoảng đệm 2 phút cho IPN đến trễ.
    */
   async expireStalePendingVnPayTransactions(now = new Date()): Promise<number> {
     const client = this.supabaseService.getClient();
     const { data: pendingTxs, error } = await client
       .from('payment_transactions')
       .select(
-        'transaction_id, agreement_id, expires_at, created_at, agreement:rental_agreements(status, booking_expires_at)',
+        'transaction_id, agreement_id, transaction_type, expires_at, created_at, agreement:rental_agreements(status, booking_expires_at)',
       )
       .eq('payment_method', 'VNPAY')
       .eq('status', 'PENDING');
 
-    if (error || !Array.isArray(pendingTxs) || pendingTxs.length === 0) {
+    if (error) {
+      this.logger.error(`Error querying pending VNPAY transactions: ${error.message}`);
+      throw new InternalServerErrorException(
+        `Không thể truy vấn giao dịch VNPAY đang chờ: ${error.message}`,
+      );
+    }
+
+    if (!Array.isArray(pendingTxs) || pendingTxs.length === 0) {
       return 0;
     }
 
@@ -285,10 +293,9 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
     let closedCount = 0;
 
     for (const tx of pendingTxs as any[]) {
-      const agreementCancelled = !tx.agreement_id || tx.agreement?.status === 'CANCELLED';
-      if (!agreementCancelled) continue;
-
-      const expireSource = tx.expires_at || tx.agreement?.booking_expires_at;
+      const expireSource =
+        tx.expires_at ||
+        (tx.transaction_type === 'DEPOSIT' ? tx.agreement?.booking_expires_at : null);
       const linkExpireMs = expireSource
         ? new Date(expireSource).getTime()
         : new Date(tx.created_at).getTime() + DEFAULT_VNPAY_TTL_MS;
@@ -323,8 +330,8 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
    * Assigned to: TRẠNG
    *
    * Objective:
-   * Scan `vehicles` table for vehicles where `insurance_expiry_date` is within next 15 days.
-   * Send notification or flag vehicle for station manager.
+   * [BE2-24] Quét toàn bộ xe đang khai thác có `insurance_expiry_date <= hôm nay + 15 ngày`
+   * (bao gồm cả xe ĐÃ hết hạn bảo hiểm). Báo lỗi rõ khi truy vấn DB thất bại.
    */
   async checkInsuranceExpiryWarnings(branchId?: string): Promise<any[]> {
     const today = new Date();
@@ -337,9 +344,9 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
       .getClient()
       .from('vehicles')
       .select('vehicle_id, license_plate, insurance_expiry_date, current_branch_id, status')
+      .neq('status', 'DECOMMISSIONED')
       .not('insurance_expiry_date', 'is', null)
-      .lte('insurance_expiry_date', thresholdStr)
-      .gte('insurance_expiry_date', todayStr);
+      .lte('insurance_expiry_date', thresholdStr);
 
     if (branchId) {
       query = query.eq('current_branch_id', branchId);
@@ -349,13 +356,18 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
 
     if (error) {
       this.logger.error(`Error querying expiring vehicle insurances: ${error.message}`);
-      return [];
+      throw new InternalServerErrorException(
+        `Không thể truy vấn cảnh báo bảo hiểm xe: ${error.message}`,
+      );
     }
 
     if (vehicles && vehicles.length > 0) {
       for (const v of vehicles) {
+        const isExpired = String(v.insurance_expiry_date).slice(0, 10) < todayStr;
         this.logger.warn(
-          `[Insurance Warning] Vehicle ${v.license_plate} (ID: ${v.vehicle_id}) insurance expires on ${v.insurance_expiry_date}`,
+          `[Insurance Warning] Vehicle ${v.license_plate} (ID: ${v.vehicle_id}) insurance ${
+            isExpired ? 'EXPIRED' : 'expires'
+          } on ${v.insurance_expiry_date}`,
         );
       }
     }
@@ -369,8 +381,8 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
    *
    * Objective:
    * Scan `vehicles` table for vehicles exceeding routine oil change / servicing intervals.
-   * [BE2-08] Chuẩn hóa: cảnh báo khi odometer >= last_maintenance_odo + maintenance_interval_km
-   * (mặc định 2.000 km) thay vì chia lấy dư % 3000.
+   * [BE2-08] + [BE2-24] Chuẩn hóa: cảnh báo khi odometer >= last_maintenance_odo + maintenance_interval_km
+   * (mặc định 2.000 km) và ném lỗi rõ khi truy vấn DB thất bại.
    */
   async checkOdometerMaintenanceWarnings(defaultIntervalKm = 2000, branchId?: string): Promise<any[]> {
     let query = this.supabaseService
@@ -390,7 +402,9 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
 
     if (error) {
       this.logger.error(`Error querying vehicle odometer: ${error.message}`);
-      return [];
+      throw new InternalServerErrorException(
+        `Không thể truy vấn cảnh báo bảo dưỡng ODO: ${error.message}`,
+      );
     }
 
     const flagged = (vehicles || []).filter((v) => {
@@ -409,8 +423,9 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * [BE2-08] + [BE2-13] + [BE2-18] Alerts Summary for Admin & Station Manager Dashboard
+   * [BE2-08] + [BE2-13] + [BE2-18] + [BE2-24] Alerts Summary for Admin & Station Manager Dashboard
    * ADMIN xem toàn hệ thống (hoặc lọc theo branchId); MANAGER chỉ thấy cảnh báo thuộc chi nhánh mình.
+   * Lỗi truy vấn ở bất kỳ bảng nào sẽ báo lỗi rõ thay vì lặng lẽ trả danh sách rỗng.
    */
   async getAlertsSummary(
     callerUser?: BranchScopedUser,
@@ -449,6 +464,22 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
         .lt('due_date', todayStr),
       pendingRefundQuery,
     ]);
+
+    if (agreementsRes?.error) {
+      throw new InternalServerErrorException(
+        `Không thể truy vấn cảnh báo hợp đồng quá hạn: ${agreementsRes.error.message}`,
+      );
+    }
+    if (debtsRes?.error) {
+      throw new InternalServerErrorException(
+        `Không thể truy vấn cảnh báo công nợ quá hạn: ${debtsRes.error.message}`,
+      );
+    }
+    if (refundsRes?.error) {
+      throw new InternalServerErrorException(
+        `Không thể truy vấn cảnh báo khoản chờ hoàn tiền: ${refundsRes.error.message}`,
+      );
+    }
 
     const overdueAgreements = (agreementsRes.data || []).filter((ag: any) =>
       effectiveBranchId
