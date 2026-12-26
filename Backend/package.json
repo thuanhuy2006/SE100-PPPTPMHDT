@@ -10,6 +10,7 @@
     "start:dev": "nest start --watch",
     "start:debug": "nest start --debug --watch",
     "start:prod": "node dist/main",
+    "seed:accounts": "node scripts/seed-demo-accounts.js",
     "test": "jest",
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
