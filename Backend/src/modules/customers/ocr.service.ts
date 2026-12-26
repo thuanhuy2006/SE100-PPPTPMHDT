@@ -143,29 +143,29 @@ export function parseRawOcrText(documentType: OcrDocumentType, rawText: string):
   };
 
   const full_name = matchFirst([
-    /(?:Họ\s*và\s*tên|Full\s*name|Surname\s*\/\s*Given\s*names?)\s*[:\-]?\s*([^\n]+)/i,
+    /(?:Họ\s*và\s*tên|Full\s*name|Surname\s*\/\s*Given\s*names?)\s*[:-]?\s*([^\n]+)/i,
   ]);
   const date_of_birth = matchFirst([
-    /(?:Ngày\s*sinh|Date\s*of\s*birth|DOB)\s*[:\-]?\s*([0-9./-]{8,10}|\d{1,2}\s+[A-Za-z]{3}\s+\d{4})/i,
+    /(?:Ngày\s*sinh|Date\s*of\s*birth|DOB)\s*[:-]?\s*([0-9./-]{8,10}|\d{1,2}\s+[A-Za-z]{3}\s+\d{4})/i,
   ]);
   const nationality = matchFirst([
-    /(?:Quốc\s*tịch|Nationality)\s*[:\-]?\s*([^\n]+)/i,
+    /(?:Quốc\s*tịch|Nationality)\s*[:-]?\s*([^\n]+)/i,
   ]);
   const address = matchFirst([
-    /(?:Nơi\s*thường\s*trú|Place\s*of\s*residence|Address)\s*[:\-]?\s*([^\n]+)/i,
+    /(?:Nơi\s*thường\s*trú|Place\s*of\s*residence|Address)\s*[:-]?\s*([^\n]+)/i,
   ]);
   const issue_date = matchFirst([
-    /(?:Ngày\s*cấp|Date\s*of\s*issue|Issued)\s*[:\-]?\s*([0-9./-]{8,10}|\d{1,2}\s+[A-Za-z]{3}\s+\d{4})/i,
+    /(?:Ngày\s*cấp|Date\s*of\s*issue|Issued)\s*[:-]?\s*([0-9./-]{8,10}|\d{1,2}\s+[A-Za-z]{3}\s+\d{4})/i,
   ]);
   const expiry_date = matchFirst([
-    /(?:Có\s*giá\s*trị\s*đến|Ngày\s*hết\s*hạn|Date\s*of\s*expiry|Expiry)\s*[:\-]?\s*([0-9./-]{8,10}|\d{1,2}\s+[A-Za-z]{3}\s+\d{4})/i,
+    /(?:Có\s*giá\s*trị\s*đến|Ngày\s*hết\s*hạn|Date\s*of\s*expiry|Expiry)\s*[:-]?\s*([0-9./-]{8,10}|\d{1,2}\s+[A-Za-z]{3}\s+\d{4})/i,
   ]);
 
   if (documentType === 'DRIVER_LICENSE') {
     const license_number =
-      matchFirst([/(?:Số\s*GPLX|Số\s*\/\s*No\.?|No\.?|License\s*No\.?)\s*[:\-]?\s*([A-Z0-9]{8,15})/i]) ||
+      matchFirst([/(?:Số\s*GPLX|Số\s*\/\s*No\.?|No\.?|License\s*No\.?)\s*[:-]?\s*([A-Z0-9]{8,15})/i]) ||
       matchFirst([/\b(\d{12})\b/]);
-    const license_class = matchFirst([/(?:Hạng|Class)\s*[:\-]?\s*([A-Za-z0-9\s]+?)(?:\n|$|,)/i]);
+    const license_class = matchFirst([/(?:Hạng|Class)\s*[:-]?\s*([A-Za-z0-9\s]+?)(?:\n|$|,)/i]);
     return {
       full_name,
       date_of_birth,
@@ -180,7 +180,7 @@ export function parseRawOcrText(documentType: OcrDocumentType, rawText: string):
 
   if (documentType === 'PASSPORT') {
     const id_number =
-      matchFirst([/(?:Số\s*hộ\s*chiếu|Passport\s*No\.?)\s*[:\-]?\s*([A-Z0-9]{7,12})/i]) ||
+      matchFirst([/(?:Số\s*hộ\s*chiếu|Passport\s*No\.?)\s*[:-]?\s*([A-Z0-9]{7,12})/i]) ||
       matchFirst([/\b([A-Z]\d{7,8})\b/]);
     return {
       full_name,
@@ -194,7 +194,7 @@ export function parseRawOcrText(documentType: OcrDocumentType, rawText: string):
 
   // CCCD
   const id_number =
-    matchFirst([/(?:Số\s*CCCD|Số\s*\/\s*No\.?|ID\s*No\.?)\s*[:\-]?\s*(\d{9,12})/i]) ||
+    matchFirst([/(?:Số\s*CCCD|Số\s*\/\s*No\.?|ID\s*No\.?)\s*[:-]?\s*(\d{9,12})/i]) ||
     matchFirst([/\b(\d{12})\b/]);
   return {
     full_name,

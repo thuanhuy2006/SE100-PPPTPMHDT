@@ -101,7 +101,9 @@ export class CustomersService {
 
         if (!error && data) return data;
       }
-    } catch {}
+    } catch {
+      // Lỗi truy vấn coi như chưa có hồ sơ khách
+    }
 
     return null;
   }
