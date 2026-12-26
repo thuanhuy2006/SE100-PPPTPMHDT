@@ -1,11 +1,16 @@
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module';
 import { resolveCorsOrigins } from './core/http/cors-origins';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+
+  // Chạy sau reverse proxy thì khai báo số lớp proxy để giới hạn lượt gọi tính đúng IP của khách
+  const proxyHops = Number(process.env.TRUST_PROXY_HOPS) || 0;
+  if (proxyHops > 0) app.set('trust proxy', proxyHops);
 
   app.setGlobalPrefix('api/v1');
 

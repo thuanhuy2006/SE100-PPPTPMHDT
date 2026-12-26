@@ -2,14 +2,27 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  INestApplication,
   ValidationPipe,
 } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { AuthModule } from './core/auth/auth.module';
+import { AuthService } from './core/auth/auth.service';
+import { MailService } from './core/mail/mail.service';
+import { OtpService } from './core/auth/otp.service';
+import { SupabaseService } from './core/supabase/supabase.service';
+import { SupabaseModule } from './core/supabase/supabase.module';
+import { PromotionsService } from './modules/promotions/promotions.service';
+import { ReportsService } from './modules/reports/reports.service';
 import { CustomersService } from './modules/customers/customers.service';
 import { UpdateCustomerDto } from './modules/customers/dto/update-customer.dto';
 import { VehiclesService } from './modules/vehicles/vehicles.service';
 import { UpdateVehicleDto } from './modules/vehicles/dto/update-vehicle.dto';
 import { MaintenanceRecordsService } from './modules/maintenance-records/maintenance-records.service';
-import { validateCustomerLegalAndLicenseEligibility } from './modules/rental-agreements/rental-domain.engine';
+import {
+  evaluateSinglePromotion,
+  validateCustomerLegalAndLicenseEligibility,
+} from './modules/rental-agreements/rental-domain.engine';
 
 type Row = Record<string, any>;
 
@@ -182,5 +195,129 @@ describe('BE3-25: eligibility endpoint and booking share one rule', () => {
     expect(fromApi).toEqual(fromBooking);
     expect(fromApi.eligible).toBe(reason === null);
     if (reason) expect(fromApi.reason).toContain(reason);
+  });
+});
+
+describe('BE3-23: auth endpoints are rate limited per IP', () => {
+  let app: INestApplication;
+  let baseUrl: string;
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({ imports: [SupabaseModule, AuthModule] })
+      .overrideProvider(SupabaseService)
+      .useValue(fakeSupabase({}))
+      .overrideProvider(MailService)
+      .useValue({})
+      .overrideProvider(OtpService)
+      .useValue({})
+      .overrideProvider(AuthService)
+      .useValue({ login: async () => ({ ok: true }), sendRegisterOtp: async () => ({ ok: true }) })
+      .compile();
+    app = moduleRef.createNestApplication();
+    await app.listen(0, '127.0.0.1');
+    baseUrl = await app.getUrl();
+  });
+  afterAll(() => app.close());
+
+  it.each([
+    ['login', 10],
+    ['otp/send', 5],
+  ])('POST /auth/%s returns 429 after %i calls in a minute', async (route, limit) => {
+    const statuses: number[] = [];
+    for (let i = 0; i <= limit; i++) {
+      statuses.push((await fetch(`${baseUrl}/auth/${route}`, { method: 'POST' })).status);
+    }
+    expect(statuses.slice(0, limit)).toEqual(Array(limit).fill(200));
+    expect(statuses[limit]).toBe(429);
+  });
+});
+
+describe('BE3-26: one promotion rule in Vietnam time', () => {
+  const promo = {
+    promotion_id: 'p-1',
+    code: 'TET',
+    status: 'ACTIVE',
+    discount_type: 'PERCENTAGE',
+    discount_value: 10,
+    start_date: '2027-01-02',
+    end_date: '2027-01-02',
+    applicable_model_ids: ['m-1', 'm-2'],
+  };
+  const typed = (model_ids?: string[]) =>
+    new PromotionsService(fakeSupabase({ promotions: [promo] })).validateAndCalculate({
+      code: 'tet',
+      total_rental_amount: 200000,
+      model_ids,
+    });
+  const auto = (modelIds?: string[]) =>
+    evaluateSinglePromotion({ promo, totalRentalAmount: 200000, modelIds });
+
+  afterEach(() => jest.useRealTimers());
+
+  it.each([
+    ['2027-01-01T16:59:00Z', false], // 23:59 ngày 01/01 giờ VN
+    ['2027-01-01T17:01:00Z', true], // 00:01 ngày 02/01 giờ VN
+    ['2027-01-02T16:59:00Z', true],
+    ['2027-01-02T17:01:00Z', false],
+  ])('at %s valid = %s for typed and auto-selected codes', async (now, valid) => {
+    jest.useFakeTimers({ now: new Date(now), doNotFake: ['nextTick', 'setImmediate'] });
+    expect(auto(['m-1']) !== null).toBe(valid);
+    if (valid) expect(await typed(['m-1'])).toEqual(auto(['m-1']));
+    else await expect(typed(['m-1'])).rejects.toThrow('hết hạn');
+  });
+
+  it.each([[['m-1', 'm-3']], [[]], [undefined]])(
+    'a model-restricted code is refused for %j',
+    async (modelIds) => {
+      jest.useFakeTimers({ now: new Date('2027-01-02T05:00:00Z'), doNotFake: ['nextTick', 'setImmediate'] });
+      expect(auto(modelIds)).toBeNull();
+      await expect(typed(modelIds)).rejects.toThrow('dòng xe');
+    },
+  );
+});
+
+describe('BE3-27: revenue by branch matches revenue by day and the finance report', () => {
+  const day1 = '2026-12-20T03:00:00Z';
+  const day2 = '2026-12-20T18:00:00Z'; // 21/12 giờ VN
+  const db = {
+    branches: [
+      { branch_id: 'b-1', branch_name: 'A' },
+      { branch_id: 'b-2', branch_name: 'B' },
+    ],
+    rental_agreements: [
+      { pickup_branch_id: 'b-1', status: 'COMPLETED', total_rental_amount: 1000, discount_amount: 100, created_at: day1 },
+      { pickup_branch_id: 'b-2', status: 'CONFIRMED', total_rental_amount: 500, discount_amount: 0, created_at: day2 },
+      { pickup_branch_id: 'b-2', status: 'CANCELLED', total_rental_amount: 700, discount_amount: 0, created_at: day2 },
+    ],
+    receivable_debts: [],
+    payment_transactions: [
+      { transaction_id: 't1', branch_id: 'b-1', status: 'SUCCESS', transaction_type: 'RENTAL_PAYMENT', amount: 900, created_at: day1 },
+      { transaction_id: 't2', branch_id: 'b-2', status: 'SUCCESS', transaction_type: 'DEPOSIT', amount: 210, created_at: day2 },
+      { transaction_id: 't3', branch_id: 'b-2', status: 'SUCCESS', transaction_type: 'REFUND', amount: 210, created_at: day2 },
+      { transaction_id: 't4', branch_id: 'b-1', status: 'PENDING', transaction_type: 'REFUND', amount: 50, created_at: day2 },
+      { transaction_id: 't5', branch_id: 'b-1', status: 'SUCCESS', transaction_type: 'SURCHARGE', amount: 80, created_at: day1 },
+      { transaction_id: 't6', branch_id: 'b-1', status: 'SUCCESS', transaction_type: 'REVERSAL', related_transaction_id: 't5', amount: 80, created_at: day2 },
+    ],
+  };
+  const range = { startDate: '2026-12-20', endDate: '2026-12-21' };
+
+  it('totals agree and only confirmed refunds are deducted', async () => {
+    const service = new ReportsService(fakeSupabase(db));
+    const byBranch = await service.getRevenueByBranch(range.startDate, range.endDate);
+    const byDay = await service.getRevenueByDay(range);
+    const finance = await service.getFinanceReport(range);
+
+    expect(byBranch).toEqual([
+      expect.objectContaining({ branch_id: 'b-1', total_revenue: 900, gross_revenue: 1000, net_revenue: 900, refund_amount: 0, collected_amount: 900 }),
+      expect.objectContaining({ branch_id: 'b-2', total_revenue: 500, gross_revenue: 500, net_revenue: 500, refund_amount: 210, collected_amount: 0 }),
+    ]);
+    expect(byDay.map((d) => d.date)).toEqual(['2026-12-20', '2026-12-21']);
+
+    const sum = (rows: any[], key: string) => rows.reduce((s, r) => s + r[key], 0);
+    for (const key of ['agreements_count', 'gross_revenue', 'discount_amount', 'net_revenue', 'refund_amount', 'collected_amount']) {
+      expect(sum(byBranch, key)).toBe(sum(byDay, key));
+    }
+    expect(sum(byDay, 'collected_amount')).toBe(finance.cashflow.net_collected);
+    expect(sum(byDay, 'net_revenue')).toBe(finance.revenue.net_rental_revenue);
   });
 });

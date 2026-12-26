@@ -3,7 +3,9 @@ import {
   Injectable,
   InternalServerErrorException,
 } from '@nestjs/common';
+import { SignedUploadUrlResponse } from '@shared/types';
 import { SupabaseService } from './supabase.service';
+import { createSignedUploadUrl, isExternalOrInlineUrl } from './storage.helper';
 
 export type StorageBucket =
   | 'kyc-documents'
@@ -18,18 +20,14 @@ export const ALLOWED_STORAGE_BUCKETS: ReadonlySet<StorageBucket> = new Set<Stora
   'evidence-photos',
 ]);
 
-export interface SignedUploadUrlResult {
-  bucket: StorageBucket;
-  path: string;
-  signedUrl: string;
-  token: string;
-}
+export type SignedUploadUrlResult = SignedUploadUrlResponse & { bucket: StorageBucket };
 
 /**
  * ============================================================================
  * STORAGE SERVICE (BE3-11)
  * ============================================================================
- * Helper dùng chung cho Supabase Storage (bucket private):
+ * Cổng vào Supabase Storage cho các module (inject được, chỉ nhận bucket trong danh sách cho phép).
+ * Phần gọi API và xử lý đường dẫn nằm ở storage.helper.ts để không viết hai lần:
  * - Cấp signed upload URL để client/admin tải ảnh trực tiếp lên Storage.
  * - Cấp signed view URL có thời hạn để nhân viên / chủ hồ sơ xem ảnh.
  * ============================================================================
@@ -60,28 +58,13 @@ export class StorageService {
     objectPath: string,
   ): Promise<SignedUploadUrlResult> {
     this.assertBucket(bucket);
-    const cleanPath = this.normalizeObjectPath(objectPath);
-    const client = this.supabaseService.getClient();
-    if (!client) {
-      throw new InternalServerErrorException('Kết nối Supabase chưa sẵn sàng');
-    }
-
-    const { data, error } = await client.storage
-      .from(bucket)
-      .createSignedUploadUrl(cleanPath, { upsert: true });
-
-    if (error || !data) {
-      throw new BadRequestException(
-        `Không thể tạo link tải lên (${bucket}): ${error?.message || 'Lỗi không xác định'}`,
-      );
-    }
-
-    return {
+    const result = await createSignedUploadUrl(
+      this.supabaseService.getClient(),
       bucket,
-      path: data.path || cleanPath,
-      signedUrl: data.signedUrl,
-      token: data.token,
-    };
+      this.normalizeObjectPath(objectPath),
+      { upsert: true },
+    );
+    return { ...result, bucket };
   }
 
   /**
@@ -98,7 +81,7 @@ export class StorageService {
     }
 
     const trimmed = pathOrUrl.trim();
-    if (/^(https?:\/\/|data:)/i.test(trimmed)) {
+    if (isExternalOrInlineUrl(trimmed)) {
       return trimmed;
     }
 
@@ -121,18 +104,5 @@ export class StorageService {
     }
 
     return data.signedUrl;
-  }
-
-  /**
-   * Cấp signed view URL cho nhiều object path cùng lúc.
-   */
-  async createSignedViewUrls(
-    bucket: StorageBucket,
-    paths: Array<string | null | undefined>,
-    expiresInSeconds = 300,
-  ): Promise<Array<string | null>> {
-    return Promise.all(
-      paths.map((p) => this.createSignedViewUrl(bucket, p, expiresInSeconds)),
-    );
   }
 }
