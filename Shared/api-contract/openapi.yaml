@@ -2063,7 +2063,7 @@ paths:
     post:
       tags: [Transfer Orders]
       summary: Initiate transfer order request
-      description: Source branch selects vehicles to transfer. Destination capacity is preliminarily verified.
+      description: Source branch selects vehicles to transfer. Destination capacity counts vehicles at the branch plus vehicles of APPROVED / IN_TRANSIT orders heading there (BE1-21); over capacity returns 409.
       operationId: createTransferOrder
       security:
         - bearerAuth: []
@@ -2100,6 +2100,7 @@ paths:
     put:
       tags: [Transfer Orders]
       summary: Update a PENDING transfer order (Admin / Manager)
+      description: Written in one transaction; removed vehicles become CANCELLED items, the response lists only active items (BE1-21).
       operationId: updateTransferOrder
       security:
         - bearerAuth: []
@@ -2128,8 +2129,9 @@ paths:
       tags: [Transfer Orders]
       summary: Approve transfer order (Manager / Admin)
       description: |
-        CRITICAL: Hard-blocks approval if destination branch current vehicles + transferring count
-        exceeds target branch max_capacity.
+        CRITICAL: Hard-blocks approval if destination branch current vehicles + vehicles already heading
+        there (other APPROVED / IN_TRANSIT orders) + transferring count exceeds max_capacity. Also re-checks
+        that the source branch keeps enough vehicles for upcoming bookings (409 otherwise) (BE1-21).
       operationId: approveTransferOrder
       security:
         - bearerAuth: []

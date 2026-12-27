@@ -567,4 +567,83 @@ describe('TransferOrdersService', () => {
       assert.equal(vehicle(mock, 'v3').status, 'RESERVED');
     });
   });
+  describe('BE1-21: capacity counts incoming vehicles, approval re-checks the source, edits are one plan', () => {
+    const svc = (mock: ReturnType<typeof createMockTransferSupabase>) =>
+      new TransferOrdersService(mock.supabaseService as any, mock.branchesService as any);
+
+    it('two orders to the same branch cannot together exceed max_capacity', async () => {
+      // bB: sức chứa 5, đang có 4 xe -> còn 1 chỗ
+      const mock = createMockTransferSupabase();
+      mock.db.vehicles.push({ vehicle_id: 'v8', model_id: 'm-vision', current_branch_id: 'bA', license_plate: '49-B1 001.08', odometer: 100, status: 'AVAILABLE', insurance_expiry_date: '2028-01-01', last_maintenance_odo: 0, maintenance_interval_km: 5000 });
+      const service = svc(mock);
+      const first = await service.createTransferOrder({ from_branch_id: 'bA', to_branch_id: 'bB', vehicle_ids: ['v1'] }, 'staff-1');
+      await service.approveTransferOrder(first.transfer_order_id, 'mgr-1');
+
+      // Xe v1 đang tới bB (lệnh đã duyệt): lệnh thứ hai không còn chỗ
+      await assert.rejects(
+        () => service.createTransferOrder({ from_branch_id: 'bA', to_branch_id: 'bB', vehicle_ids: ['v2'] }, 'staff-1'),
+        ConflictException,
+      );
+
+      // Hai lệnh cùng chờ duyệt: duyệt lệnh đầu xong thì lệnh sau bị chặn lúc duyệt
+      const mock2 = createMockTransferSupabase();
+      const service2 = svc(mock2);
+      const a = await service2.createTransferOrder({ from_branch_id: 'bA', to_branch_id: 'bB', vehicle_ids: ['v1'] }, 'staff-1');
+      const b = await service2.createTransferOrder({ from_branch_id: 'bA', to_branch_id: 'bB', vehicle_ids: ['v2'] }, 'staff-1');
+      await service2.approveTransferOrder(a.transfer_order_id, 'mgr-1');
+      await assert.rejects(() => service2.approveTransferOrder(b.transfer_order_id, 'mgr-1'), ConflictException);
+      assert.equal(mock2.db.vehicles.find((v) => v.vehicle_id === 'v2')!.status, 'AVAILABLE');
+    });
+
+    it('approval re-checks that the source branch keeps enough vehicles for bookings made after the order', async () => {
+      const mock = createMockTransferSupabase();
+      const service = svc(mock);
+      const order = await service.createTransferOrder({ from_branch_id: 'bA', to_branch_id: 'bB', vehicle_ids: ['v1'] }, 'staff-1');
+
+      // Sau khi tạo lệnh: có 2 đơn đặt Vision tại bA trong 2 ngày tới, bA chỉ có v1, v2
+      const startIso = new Date(Date.now() + 1 * 86_400_000).toISOString();
+      const endIso = new Date(Date.now() + 2 * 86_400_000).toISOString();
+      for (const id of ['ag-x', 'ag-y']) {
+        mock.db.rental_agreements.push({ agreement_id: id, customer_id: 'c', pickup_branch_id: 'bA', return_branch_id: 'bA', expected_pickup_at: startIso, expected_return_at: endIso, status: 'CONFIRMED' });
+        mock.db.rental_agreement_items.push({ item_id: `it-${id}`, agreement_id: id, model_id: 'm-vision', vehicle_id: null, status: 'RESERVED' });
+      }
+      await assert.rejects(() => service.approveTransferOrder(order.transfer_order_id, 'mgr-1'), ConflictException);
+      assert.equal(mock.db.vehicles.find((v) => v.vehicle_id === 'v1')!.status, 'AVAILABLE');
+    });
+
+    it('editing the vehicle list cancels removed rows instead of deleting, and read errors are not ignored', async () => {
+      const mock = createMockTransferSupabase();
+      const service = svc(mock);
+      const order = await service.createTransferOrder({ from_branch_id: 'bA', to_branch_id: 'bB', vehicle_ids: ['v1'] }, 'staff-1');
+      const updated = await service.updateTransferOrder(order.transfer_order_id, { vehicle_ids: ['v2'] });
+      assert.deepEqual(updated.items.map((it: any) => it.vehicle_id), ['v2']);
+      const rows = mock.db.transfer_order_items.filter((it) => it.transfer_order_id === order.transfer_order_id);
+      assert.deepEqual(rows.map((r) => `${r.vehicle_id}:${r.status}`).sort(), ['v1:CANCELLED', 'v2:PLANNED']);
+
+      // Đổi lại v1: bật lại dòng cũ, không chèn trùng (khóa duy nhất lệnh + xe)
+      await service.updateTransferOrder(order.transfer_order_id, { vehicle_ids: ['v1'] });
+      const rows2 = mock.db.transfer_order_items.filter((it) => it.transfer_order_id === order.transfer_order_id);
+      assert.equal(rows2.length, 2);
+      assert.deepEqual(rows2.map((r) => `${r.vehicle_id}:${r.status}`).sort(), ['v1:PLANNED', 'v2:CANCELLED']);
+
+      // Lỗi đọc danh sách xe khi kiểm tra trạm đi: báo lỗi, không coi như rỗng
+      const failing = {
+        getClient: () => {
+          const base = mock.supabaseService.getClient();
+          return {
+            from: (table: string) => {
+              if (table !== 'rental_agreements') return base.from(table);
+              const q: any = { select: () => q, in: () => q, eq: () => q, then: (r: any) => Promise.resolve({ data: null, error: { message: 'timeout' } }).then(r) };
+              return q;
+            },
+          };
+        },
+      };
+      const broken = new TransferOrdersService(failing as any, mock.branchesService as any);
+      await assert.rejects(
+        () => broken.createTransferOrder({ from_branch_id: 'bA', to_branch_id: 'bB', vehicle_ids: ['v2'] }, 'staff-1'),
+        BadRequestException,
+      );
+    });
+  });
 });
