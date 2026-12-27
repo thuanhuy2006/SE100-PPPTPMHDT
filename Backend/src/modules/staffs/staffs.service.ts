@@ -143,6 +143,15 @@ export class StaffsService {
       if (existing.role !== 'STAFF' && existing.staff_id !== ownStaffId) {
         throw new ForbiddenException('Bạn chỉ được sửa hồ sơ nhân viên (STAFF) trong chi nhánh của mình');
       }
+      // Email là tài khoản đăng nhập nên chỉ ADMIN được đổi email của nhân viên khác (giống role và user_id).
+      const currentEmail = String(existing.email ?? '').trim().toLowerCase();
+      if (
+        dto.email !== undefined &&
+        dto.email.trim().toLowerCase() !== currentEmail &&
+        existing.staff_id !== ownStaffId
+      ) {
+        throw new ForbiddenException('Chỉ ADMIN mới được đổi email đăng nhập của nhân viên khác');
+      }
       assertBranchAccess(callerUser, [existing.branch_id]);
       if (dto.branch_id) {
         assertBranchAccess(callerUser, [dto.branch_id]);

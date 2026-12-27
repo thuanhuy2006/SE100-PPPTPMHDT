@@ -140,6 +140,35 @@ describe('StaffsService (Station Staff & Role Hierarchy)', () => {
       expect(result.staff_id).toBe('s0000000-0000-0000-0000-000000000001');
     });
 
+    it('MANAGER không được đổi email đăng nhập của STAFF, nhưng gửi lại email cũ thì được', async () => {
+      const updateUserById = jest.fn();
+      const staff = {
+        staff_id: 's-staff',
+        user_id: 'auth-staff',
+        role: 'STAFF',
+        branch_id: manager.branch_id,
+        email: 'staff@motogo.vn',
+      };
+      const single = () => Promise.resolve({ data: staff, error: null });
+      const svc = new StaffsService({
+        getClient: () => ({
+          auth: { admin: { updateUserById } },
+          from: () => ({
+            select: () => ({ eq: () => ({ single }) }),
+            update: () => ({ eq: () => ({ select: () => ({ single }) }) }),
+          }),
+        }),
+      } as any);
+
+      await expect(
+        svc.update('s-staff', { email: 'manager@motogo.vn' } as any, manager),
+      ).rejects.toThrow(ForbiddenException);
+      await expect(
+        svc.update('s-staff', { email: 'Staff@Motogo.vn', phone: '0909' } as any, manager),
+      ).resolves.toBeDefined();
+      expect(updateUserById).not.toHaveBeenCalled();
+    });
+
     it('ADMIN vẫn đổi được role', async () => {
       const result = await service.update(
         's0000000-0000-0000-0000-000000000001',
