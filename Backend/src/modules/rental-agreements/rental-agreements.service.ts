@@ -46,6 +46,13 @@ const HOUR_MS = 3_600_000;
  * số ngày đệm riêng cho từng đơn, nên mọi lần tính dùng chung giá trị này.
  */
 const BUFFER_DAYS = 1;
+/** [BE1-18] Sai lệch đồng hồ cho phép với đơn online khi kiểm tra giờ nhận xe không ở quá khứ. */
+const ONLINE_PICKUP_TOLERANCE_MS = 5 * 60_000;
+/** [BE1-18] Đơn tại quầy được ghi giờ nhận trễ tối đa 30 phút (khách đã đứng ở quầy). */
+const WALK_IN_PICKUP_TOLERANCE_MS = 30 * 60_000;
+/** [BE1-18] Khách không đến: quá 20:00 (giờ VN) ngày nhận, hoặc 2 giờ sau giờ hẹn nếu muộn hơn. */
+const NO_SHOW_DAY_END_HOUR_VN = 20;
+const NO_SHOW_MIN_WAIT_MS = 2 * HOUR_MS;
 /** Giờ Việt Nam (Asia/Ho_Chi_Minh) là UTC+7, không có giờ mùa hè. */
 const VN_UTC_OFFSET_HOURS = 7;
 const STAFF_ROLES = ['ADMIN', 'MANAGER', 'STAFF'];
@@ -527,6 +534,7 @@ export class RentalAgreementsService {
     if (isNaN(pickupMs) || isNaN(returnMs) || returnMs <= pickupMs) {
       throw new BadRequestException('Thời gian trả xe phải sau thời gian nhận xe');
     }
+    this.assertPickupNotInPast(pickupMs, dto.rental_channel === 'WALK_IN');
 
     const rentalDays = Math.max(1, Math.ceil((returnMs - pickupMs) / DAY_MS));
     const bufferDays = BUFFER_DAYS;
@@ -861,6 +869,9 @@ export class RentalAgreementsService {
     const returnMs = new Date(newReturnAt).getTime();
     if (isNaN(pickupMs) || isNaN(returnMs) || returnMs <= pickupMs) {
       throw new BadRequestException('Thời gian trả xe phải sau thời gian nhận xe');
+    }
+    if (dto.expected_pickup_at && dto.expected_pickup_at !== agreement.expected_pickup_at) {
+      this.assertPickupNotInPast(pickupMs, false);
     }
 
     const rentalDays = Math.max(1, Math.ceil((returnMs - pickupMs) / DAY_MS));
@@ -1617,8 +1628,16 @@ export class RentalAgreementsService {
     }
 
     this.assertAgreementOwnership(agreement, callerUser);
-    const effectiveCancelReason: CancelReason =
+    const requestedReason: CancelReason =
       callerUser?.role === 'CUSTOMER' ? 'CUSTOMER_CANCELLED' : cancelReasonType;
+    // [BE1-18] Quy tắc nhóm (kế hoạch mục 3, câu 5): khách hủy khi đã qua giờ nhận xe thì tính là
+    // không đến nhận xe (NO_SHOW), mất cọc. Lỗi công ty (COMPANY_FAULT) vẫn hoàn đủ.
+    const pickupPassed =
+      agreement.expected_pickup_at && Date.now() >= new Date(agreement.expected_pickup_at).getTime();
+    const effectiveCancelReason: CancelReason =
+      requestedReason === 'CUSTOMER_CANCELLED' && agreement.status === 'CONFIRMED' && pickupPassed
+        ? 'NO_SHOW'
+        : requestedReason;
 
     // Chỉ huỷ được khi khách CHƯA nhận xe. Hợp đồng CHECKED_OUT / INCIDENT_PROCESSING phải
     // đi qua check-in hoặc xử lý sự cố (TERMINATE_TRIP), tránh xe đang ở ngoài bị đặt về AVAILABLE
@@ -1757,6 +1776,51 @@ export class RentalAgreementsService {
     }
 
     return Math.max(0, Math.round(net));
+  }
+
+  /** [BE1-18] Chặn giờ nhận xe ở quá khứ; đơn tại quầy được trễ tối đa 30 phút. */
+  private assertPickupNotInPast(pickupMs: number, isWalkIn: boolean): void {
+    const tolerance = isWalkIn ? WALK_IN_PICKUP_TOLERANCE_MS : ONLINE_PICKUP_TOLERANCE_MS;
+    if (pickupMs < Date.now() - tolerance) {
+      throw new BadRequestException('Giờ nhận xe không được ở quá khứ');
+    }
+  }
+
+  /**
+   * [BE1-18] Khách không đến nhận xe: đơn CONFIRMED chưa giao xe nào, đã quá 20:00 (giờ Việt Nam)
+   * của ngày nhận xe, hoặc quá 2 giờ sau giờ hẹn nếu muộn hơn, thì hủy với lý do NO_SHOW
+   * (mất cọc, vẫn hoàn phần tiền thuê đã trả thêm, khoản hoàn ghi chờ xác nhận như BE1-17).
+   */
+  async handleNoShows(options?: { nowIso?: string }): Promise<string[]> {
+    const client = this.supabaseService.getClient();
+    const nowMs = options?.nowIso ? new Date(options.nowIso).getTime() : Date.now();
+    const { data, error } = await client
+      .from('rental_agreements')
+      .select('agreement_id, expected_pickup_at, status, items:rental_agreement_items(status, actual_pickup_at)')
+      .eq('status', 'CONFIRMED')
+      .lt('expected_pickup_at', new Date(nowMs).toISOString());
+    this.throwIfReadError(error, 'danh sách đơn chờ nhận xe');
+
+    const cancelled: string[] = [];
+    for (const ag of data || []) {
+      const pickupMs = new Date(ag.expected_pickup_at).getTime();
+      if (isNaN(pickupMs)) continue;
+      const deadlineMs = Math.max(
+        this.computeOverdueDeadlineMs(ag.expected_pickup_at, NO_SHOW_DAY_END_HOUR_VN, 0),
+        pickupMs + NO_SHOW_MIN_WAIT_MS,
+      );
+      if (nowMs <= deadlineMs) continue;
+      if ((ag.items || []).some((it: any) => it.status === 'CHECKED_OUT' || it.actual_pickup_at)) continue;
+      try {
+        await this.cancelBooking(ag.agreement_id, 'Tự động hủy: khách không đến nhận xe', 'NO_SHOW');
+        cancelled.push(ag.agreement_id);
+      } catch (err) {
+        // Đơn vừa được giao / hủy trong lúc quét: bỏ qua, lần sau xét lại
+        if (err instanceof ConflictException || err instanceof BadRequestException) continue;
+        throw err;
+      }
+    }
+    return cancelled;
   }
 
   /**

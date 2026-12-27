@@ -1167,6 +1167,7 @@ paths:
           (no WALK_IN immediate checkout, no physical vehicle_id).
         - MANAGER / STAFF may only create bookings whose pickup_branch_id is their own branch
           (including WALK_IN immediate checkout); ADMIN is unrestricted.
+        expected_pickup_at in the past returns 400 (5 minutes tolerance online, 30 minutes for WALK_IN) (BE1-18).
       operationId: createBooking
       security:
         - bearerAuth: []
@@ -1295,7 +1296,7 @@ paths:
     put:
       tags: [Rental Agreements]
       summary: Cancel rental agreement
-      description: Releases any reserved physical vehicles back to AVAILABLE status and computes deposit refund/forfeiture. A refund is recorded as a PENDING REFUND transaction (already-pending refunds are deducted); it becomes SUCCESS only via POST /payments/{id}/confirm-refund.
+      description: Releases any reserved physical vehicles back to AVAILABLE status and computes deposit refund/forfeiture. A refund is recorded as a PENDING REFUND transaction (already-pending refunds are deducted); it becomes SUCCESS only via POST /payments/{id}/confirm-refund. A customer cancelling a CONFIRMED booking at or after expected_pickup_at is treated as NO_SHOW (deposit kept, BE1-18). CONFIRMED bookings not picked up by 20:00 Vietnam time on the pickup day (at least 2 hours after the pickup time) are auto-cancelled as NO_SHOW by the scheduler.
       operationId: cancelBooking
       security:
         - bearerAuth: []
@@ -1328,6 +1329,7 @@ paths:
         A booking whose deposit is already paid keeps that deposit. Any unpaid part of the new
         price, including an increase, goes into `remaining_amount` and is collected at check-out;
         `additional_deposit_required` is always 0 (BE1-15).
+        A new expected_pickup_at in the past returns 400 (BE1-18).
       operationId: modifyBooking
       security:
         - bearerAuth: []

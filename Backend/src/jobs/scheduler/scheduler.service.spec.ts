@@ -21,6 +21,7 @@ describe('SchedulerService (Cron Job 15m Expiration, Daily VN Schedule & Scoped 
     mockRentalService = {
       cancelBooking: jest.fn().mockResolvedValue({ success: true }),
       evaluateOverdueAndIncidents: jest.fn().mockResolvedValue({ flaggedOverdue: [], incidentAgreements: [] }),
+      handleNoShows: jest.fn().mockResolvedValue([]),
     };
     mockTrafficFineService = {
       scanAndSyncTrafficFines: jest
@@ -254,6 +255,7 @@ describe('SchedulerService (Cron Job 15m Expiration, Daily VN Schedule & Scoped 
 
       await service.runTenMinuteJobs();
       expect(mockRentalService.evaluateOverdueAndIncidents).toHaveBeenCalled();
+      expect(mockRentalService.handleNoShows).toHaveBeenCalled();
       expect(mockVehicleGpsService.evaluateSignalLostVehicles).toHaveBeenCalled();
     });
 

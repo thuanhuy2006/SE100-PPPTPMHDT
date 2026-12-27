@@ -108,6 +108,8 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
     await this.runSafely('evaluate-overdue', () =>
       this.rentalAgreementsService.evaluateOverdueAndIncidents(),
     );
+    // [BE1-18] Hủy đơn khách không đến nhận xe (NO_SHOW)
+    await this.runSafely('no-show-bookings', () => this.rentalAgreementsService.handleNoShows());
     if (this.vehicleGpsService) {
       await this.runSafely('gps-signal-lost', () =>
         this.vehicleGpsService!.evaluateSignalLostVehicles(),

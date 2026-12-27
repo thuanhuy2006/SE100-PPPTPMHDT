@@ -204,6 +204,23 @@ function createMockSupabase(initialState?: Partial<Record<string, any[]>>) {
 }
 
 describe('RentalAgreementsService', () => {
+  // Đồng hồ cố định (chỉ giả Date) để các mốc giờ nhận xe trong dữ liệu mẫu luôn ở tương lai,
+  // CI chạy ngày nào cũng cho cùng kết quả (BE1-18 chặn giờ nhận xe ở quá khứ).
+  const FIXED_NOW = new Date('2026-10-01T00:00:00Z');
+  beforeEach(() => {
+    jest.useFakeTimers({
+      now: FIXED_NOW,
+      doNotFake: [
+        'hrtime', 'nextTick', 'performance', 'queueMicrotask', 'requestAnimationFrame',
+        'cancelAnimationFrame', 'requestIdleCallback', 'cancelIdleCallback', 'setImmediate',
+        'clearImmediate', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout',
+      ],
+    });
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   it('returns alternative models and alternative branches when requested quantity exceeds available slots', async () => {
     const mock = createMockSupabase();
     const service = new RentalAgreementsService(
@@ -1451,6 +1468,90 @@ describe('RentalAgreementsService', () => {
       assert.equal(ag.total_rental_amount, 450000);
       assert.equal(ag.remaining_amount, 150000);
       assert.equal(ag.payment_status, 'DEPOSITED');
+    });
+  });
+  describe('BE1-18: past pickup times, late cancellation and no-shows', () => {
+    const svc = (mock: ReturnType<typeof createMockSupabase>) =>
+      new RentalAgreementsService(mock.supabaseService as any, mock.promotionsService as any, mock.customersService as any);
+    const dto = (extra: any = {}) => ({
+      customer_id: 'cust-1',
+      pickup_branch_id: 'bA',
+      return_branch_id: 'bA',
+      expected_pickup_at: '2026-09-30T08:00:00Z', // trước FIXED_NOW
+      expected_return_at: '2026-10-03T08:00:00Z',
+      items: [{ model_id: 'm-vision' }],
+      ...extra,
+    });
+
+    it('rejects an online booking whose pickup time is already past, allows a walk-in up to 30 minutes late', async () => {
+      const mock = createMockSupabase();
+      const service = svc(mock);
+      await assert.rejects(() => service.createBooking(dto()), BadRequestException);
+      // Tại quầy, ghi giờ nhận 20 phút trước: vẫn nhận
+      const walkIn = await service.createBooking(
+        dto({ rental_channel: 'WALK_IN', expected_pickup_at: '2026-09-30T23:40:00Z' }),
+      );
+      assert.ok(walkIn.agreement_id);
+      // Tại quầy nhưng trễ 2 giờ: chặn
+      await assert.rejects(
+        () => service.createBooking(dto({ rental_channel: 'WALK_IN', expected_pickup_at: '2026-09-30T22:00:00Z' })),
+        BadRequestException,
+      );
+      // Đổi đơn sang giờ nhận ở quá khứ cũng bị chặn
+      const ok = await service.createBooking(dto({ expected_pickup_at: '2026-10-05T08:00:00Z', expected_return_at: '2026-10-06T08:00:00Z' }));
+      await assert.rejects(
+        () => service.modifyBooking(ok.agreement_id, { expected_pickup_at: '2026-09-29T08:00:00Z' }),
+        BadRequestException,
+      );
+    });
+
+    const paidAgreement = (pickupAt: string) =>
+      createMockSupabase({
+        rental_agreements: [
+          {
+            agreement_id: 'ag-ns', customer_id: 'cust-1', pickup_branch_id: 'bA', return_branch_id: 'bA',
+            expected_pickup_at: pickupAt, expected_return_at: '2026-10-05T01:00:00Z',
+            status: 'CONFIRMED', payment_status: 'DEPOSITED', total_rental_amount: 300000,
+            discount_amount: 0, deposit_amount: 100000, remaining_amount: 200000,
+          },
+        ],
+        rental_agreement_items: [
+          { item_id: 'it-ns', agreement_id: 'ag-ns', model_id: 'm-vision', vehicle_id: null, daily_price: 150000, status: 'RESERVED' },
+        ],
+        payment_transactions: [
+          { transaction_id: 't-dep', agreement_id: 'ag-ns', transaction_type: 'DEPOSIT', amount: 100000, status: 'SUCCESS' },
+        ],
+      });
+
+    it('treats a customer cancelling after the pickup time as a no-show: the deposit is kept', async () => {
+      const late = paidAgreement('2026-09-30T20:00:00Z');
+      const res = await svc(late).cancelBooking('ag-ns', 'Bận', 'CUSTOMER_CANCELLED', {
+        role: 'CUSTOMER',
+        profile: { customer_id: 'cust-1' },
+      });
+      assert.equal(res.cancel_reason, 'NO_SHOW');
+      assert.equal(res.refund_amount, 0);
+      assert.equal(res.forfeited_amount, 100000);
+
+      // Hủy trước giờ nhận: vẫn hoàn đủ như cũ
+      const early = paidAgreement('2026-10-02T01:00:00Z');
+      const res2 = await svc(early).cancelBooking('ag-ns', 'Bận', 'CUSTOMER_CANCELLED');
+      assert.equal(res2.cancel_reason, 'CUSTOMER_CANCELLED');
+      assert.equal(res2.refund_amount, 100000);
+    });
+
+    it('auto-cancels a confirmed booking as NO_SHOW once the pickup day has ended without pickup', async () => {
+      // Hẹn nhận 09:00 giờ VN ngày 30/09 (02:00Z); hạn chờ là 20:00 giờ VN (13:00Z)
+      const mock = paidAgreement('2026-09-30T02:00:00Z');
+      const service = svc(mock);
+      assert.deepEqual(await service.handleNoShows({ nowIso: '2026-09-30T12:00:00Z' }), []);
+      assert.equal(mock.db.rental_agreements[0].status, 'CONFIRMED');
+
+      assert.deepEqual(await service.handleNoShows({ nowIso: '2026-09-30T13:30:00Z' }), ['ag-ns']);
+      assert.equal(mock.db.rental_agreements[0].status, 'CANCELLED');
+      assert.equal(mock.db.rental_agreements[0].cancel_reason, 'NO_SHOW');
+      // Cọc bị giữ, không tạo khoản hoàn
+      assert.equal(mock.db.payment_transactions.filter((t: any) => t.transaction_type === 'REFUND').length, 0);
     });
   });
 });
