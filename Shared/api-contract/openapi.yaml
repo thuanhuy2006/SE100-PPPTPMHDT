@@ -54,6 +54,62 @@ paths:
   # ============================================================================
   # AUTH & IDENTITY
   # ============================================================================
+  /auth/login:
+    post:
+      tags: [Auth & Identity]
+      summary: Sign in with email or phone number and password
+      operationId: login
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginDto'
+      responses:
+        '200':
+          description: Signed in
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSessionResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '429':
+          $ref: '#/components/responses/TooManyRequestsError'
+        '503':
+          description: Supabase auth service unavailable
+
+  /auth/register:
+    post:
+      tags: [Auth & Identity]
+      summary: Register a customer account with the email OTP
+      description: Call POST /auth/otp/send first and pass the 6-digit code as `otpCode`.
+      operationId: registerCustomer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterCustomerDto'
+      responses:
+        '201':
+          description: Account created and signed in
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/AuthSessionResponse'
+                  - type: object
+                    properties:
+                      message:
+                        type: string
+        '400':
+          description: OTP invalid or expired
+        '409':
+          description: Phone number or email already exists
+        '429':
+          $ref: '#/components/responses/TooManyRequestsError'
+
   /auth/refresh:
     post:
       tags: [Auth & Identity]
@@ -76,6 +132,8 @@ paths:
           $ref: '#/components/responses/UnauthorizedError'
         '503':
           description: Supabase auth service unavailable
+        '429':
+          $ref: '#/components/responses/TooManyRequestsError'
 
   /auth/me:
     get:
@@ -114,6 +172,8 @@ paths:
           description: Resend requested within 60s
         '409':
           description: Email already registered
+        '429':
+          $ref: '#/components/responses/TooManyRequestsError'
 
   /auth/forgot-password:
     post:
@@ -130,6 +190,8 @@ paths:
       responses:
         '200':
           description: OTP sent if the account exists
+        '429':
+          $ref: '#/components/responses/TooManyRequestsError'
 
   /auth/verify-reset-otp:
     post:
@@ -148,6 +210,8 @@ paths:
           description: OTP is valid
         '400':
           description: OTP invalid, expired or too many attempts
+        '429':
+          $ref: '#/components/responses/TooManyRequestsError'
 
   /auth/reset-password:
     post:
@@ -165,6 +229,8 @@ paths:
           description: Password updated
         '400':
           description: OTP invalid, expired or too many attempts
+        '429':
+          $ref: '#/components/responses/TooManyRequestsError'
 
   # ============================================================================
   # BRANCHES
@@ -772,12 +838,16 @@ paths:
   /customers/{id}/eligibility:
     get:
       tags: [Customers]
-      summary: Verify rental eligibility (Bad debt & Restriction check)
+      summary: Verify rental eligibility (same rule as booking - restriction, debts, KYC, age, license)
+      description: Without trip parameters the profile is checked as of now and the engine displacement rule is skipped.
       operationId: checkCustomerEligibility
       security:
         - bearerAuth: []
       parameters:
         - $ref: '#/components/parameters/PathUUID'
+        - { name: pickupAt, in: query, schema: { type: string, format: date-time } }
+        - { name: returnAt, in: query, schema: { type: string, format: date-time } }
+        - { name: modelIds, in: query, description: Comma-separated model_id list, schema: { type: string } }
       responses:
         '200':
           description: Eligibility assessment result
@@ -1515,6 +1585,43 @@ paths:
                 $ref: '#/components/schemas/SurchargePolicy'
 
   /surcharge-policies/{id}:
+    get:
+      tags: [Surcharge Policies]
+      summary: Get a surcharge policy
+      operationId: getSurchargePolicy
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          description: Surcharge policy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SurchargePolicy'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+    delete:
+      tags: [Surcharge Policies]
+      summary: Disable a surcharge policy (Admin, sets is_active = false)
+      operationId: deleteSurchargePolicy
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      responses:
+        '200':
+          description: Policy disabled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  message: { type: string }
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
     put:
       tags: [Surcharge Policies]
       summary: Update surcharge policy rate and description (Admin)
@@ -2166,6 +2273,12 @@ paths:
       responses:
         '200':
           description: Daily revenue series
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RevenueByDayItem'
 
   /reports/operations:
     get:
@@ -2558,6 +2671,18 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+    BadRequestError:
+      description: Invalid input or business rule violation
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    TooManyRequestsError:
+      description: Too many calls from the same IP within one minute
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
     NotFoundError:
       description: Entity not found
       content:
@@ -2566,6 +2691,35 @@ components:
             $ref: '#/components/schemas/ErrorResponse'
 
   schemas:
+    LoginDto:
+      type: object
+      required: [identifier, password]
+      properties:
+        identifier: { type: string, description: Email or phone number }
+        password: { type: string, minLength: 6 }
+
+    RegisterCustomerDto:
+      type: object
+      required: [fullName, phone, email, password, otpCode]
+      properties:
+        fullName: { type: string }
+        phone: { type: string, pattern: '^\+?\d{9,15}$' }
+        email: { type: string, format: email }
+        password: { type: string, minLength: 6 }
+        otpCode: { type: string, pattern: '^\d{6}$' }
+        idNumber: { type: string }
+        licenseClass: { type: string, enum: [A1, A] }
+        licenseNumber: { type: string }
+        address: { type: string }
+
+    AuthSessionResponse:
+      type: object
+      required: [access_token, refresh_token, user]
+      properties:
+        access_token: { type: string }
+        refresh_token: { type: string }
+        user: { type: object, description: Staff or customer profile }
+
     InspectionSide:
       type: object
       properties:
@@ -2934,6 +3088,13 @@ components:
         insurance_expiry_date:
           type: string
           format: date
+        maintenance_interval_km:
+          type: integer
+          minimum: 1
+          example: 2000
+        last_maintenance_odo:
+          type: integer
+          minimum: 0
         status:
           type: string
           enum: [AVAILABLE, RESERVED, RENTED, MAINTENANCE, IN_TRANSIT, CLEANING, DECOMMISSIONED]
@@ -2948,11 +3109,20 @@ components:
           format: uuid
         odometer:
           type: integer
+          description: Cannot be lower than the current value
         insurance_expiry_date:
           type: string
           format: date
+        maintenance_interval_km:
+          type: integer
+          minimum: 1
+          example: 2000
+        last_maintenance_odo:
+          type: integer
+          minimum: 0
         status:
           type: string
+          description: Manual changes only between AVAILABLE, CLEANING, MAINTENANCE and DECOMMISSIONED; otherwise 409
           enum: [AVAILABLE, RESERVED, RENTED, MAINTENANCE, IN_TRANSIT, CLEANING, DECOMMISSIONED]
 
     # Customers
@@ -2991,6 +3161,9 @@ components:
           type: string
         license_image_url:
           type: string
+        kyc_status:
+          type: string
+          enum: [PENDING, PRE_VERIFIED, ORIGINAL_VERIFIED]
         is_restricted:
           type: boolean
           example: false
@@ -3030,6 +3203,10 @@ components:
           type: string
         license_image_url:
           type: string
+        kyc_status:
+          type: string
+          enum: [PENDING, PRE_VERIFIED, ORIGINAL_VERIFIED]
+          description: Staff only. ORIGINAL_VERIFIED can only be set through PUT /customers/{id}/verify-original
       required: [full_name, phone, id_type, id_number]
 
     UpdateCustomerDto:
@@ -3051,6 +3228,10 @@ components:
           type: string
         license_image_url:
           type: string
+        kyc_status:
+          type: string
+          enum: [PENDING, PRE_VERIFIED, ORIGINAL_VERIFIED]
+          description: Staff only. ORIGINAL_VERIFIED can only be set through PUT /customers/{id}/verify-original
         is_restricted:
           type: boolean
 
@@ -4054,7 +4235,26 @@ components:
         total_revenue:
           type: number
           example: 45000000
-      required: [branch_id, branch_name, total_revenue]
+          description: Same value as net_revenue, kept for compatibility
+        agreements_count: { type: integer }
+        gross_revenue: { type: number, description: Rental amount before discounts }
+        discount_amount: { type: number }
+        net_revenue: { type: number, description: gross_revenue - discount_amount }
+        refund_amount: { type: number, description: Refunds already confirmed (SUCCESS) }
+        collected_amount: { type: number, description: Cash received minus refunds and reversals }
+      required: [branch_id, branch_name, total_revenue, agreements_count, gross_revenue, discount_amount, net_revenue, refund_amount, collected_amount]
+
+    RevenueByDayItem:
+      type: object
+      properties:
+        date: { type: string, format: date }
+        agreements_count: { type: integer }
+        gross_revenue: { type: number, description: Rental amount before discounts }
+        discount_amount: { type: number }
+        net_revenue: { type: number, description: gross_revenue - discount_amount }
+        refund_amount: { type: number, description: Refunds already confirmed (SUCCESS) }
+        collected_amount: { type: number, description: Cash received minus refunds and reversals }
+      required: [date, agreements_count, gross_revenue, discount_amount, net_revenue, refund_amount, collected_amount]
 
     # Surcharge Policies
     SurchargePolicy:
@@ -4516,6 +4716,10 @@ components:
         status:
           type: string
           enum: [IN_PROGRESS, COMPLETED, CANCELLED]
+        previous_vehicle_status:
+          type: string
+          nullable: true
+          description: Vehicle status before the garage visit, restored when the record is cancelled
         created_by:
           type: string
           format: uuid

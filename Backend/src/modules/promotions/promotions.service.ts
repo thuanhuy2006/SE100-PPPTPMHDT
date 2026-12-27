@@ -8,6 +8,11 @@ import { SupabaseService } from '../../core/supabase/supabase.service';
 import { CreatePromotionDto } from './dto/create-promotion.dto';
 import { UpdatePromotionDto } from './dto/update-promotion.dto';
 import { ApplyPromotionDto } from './dto/apply-promotion.dto';
+import { toVietnamDateKey } from '../../core/time/vietnam-date';
+import {
+  evaluateSinglePromotion,
+  getPromotionIneligibleReason,
+} from '../rental-agreements/rental-domain.engine';
 
 /**
  * ============================================================================
@@ -185,71 +190,17 @@ export class PromotionsService {
       throw new NotFoundException(`Mã khuyến mãi "${dto.code}" không tồn tại`);
     }
 
-    if (promo.status !== 'ACTIVE') {
-      throw new BadRequestException(`Mã khuyến mãi "${dto.code}" không còn hiệu lực`);
-    }
-
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const startDateStr = String(promo.start_date).slice(0, 10);
-    const endDateStr = String(promo.end_date).slice(0, 10);
-    if (todayStr < startDateStr || todayStr > endDateStr) {
-      throw new BadRequestException(`Mã khuyến mãi đã hết hạn hoặc chưa tới ngày áp dụng`);
-    }
-
-    if (promo.usage_limit && promo.used_count >= promo.usage_limit) {
-      throw new BadRequestException(`Mã khuyến mãi đã hết lượt sử dụng`);
-    }
-
-    if (dto.total_rental_amount < (promo.min_rental_amount || 0)) {
-      throw new BadRequestException(
-        `Đơn hàng chưa đạt giá trị tối thiểu ${promo.min_rental_amount.toLocaleString('vi-VN')}đ để áp dụng voucher`,
-      );
-    }
-
-    const minRentalDays = Number(promo.min_rental_days || 1);
-    if (minRentalDays > 1) {
-      if (dto.rental_days === undefined || dto.rental_days === null || dto.rental_days < minRentalDays) {
-        throw new BadRequestException(
-          `Mã khuyến mãi yêu cầu thời gian thuê tối thiểu ${minRentalDays} ngày`,
-        );
-      }
-    }
-
-    if (Array.isArray(promo.applicable_branch_ids) && promo.applicable_branch_ids.length > 0) {
-      if (!dto.branch_id || !promo.applicable_branch_ids.includes(dto.branch_id)) {
-        throw new BadRequestException('Mã khuyến mãi không áp dụng cho chi nhánh đã chọn');
-      }
-    }
-
-    if (Array.isArray(promo.applicable_model_ids) && promo.applicable_model_ids.length > 0) {
-      const requestedModels = Array.isArray(dto.model_ids) ? dto.model_ids : [];
-      const hasApplicableModel = requestedModels.some((id) =>
-        promo.applicable_model_ids.includes(id),
-      );
-      if (!hasApplicableModel) {
-        throw new BadRequestException('Mã khuyến mãi không áp dụng cho dòng xe đã chọn');
-      }
-    }
-
-    let discountAmount = 0;
-    if (promo.discount_type === 'PERCENTAGE') {
-      discountAmount = (dto.total_rental_amount * promo.discount_value) / 100;
-      if (promo.max_discount_amount && discountAmount > promo.max_discount_amount) {
-        discountAmount = promo.max_discount_amount;
-      }
-    } else {
-      discountAmount = Math.min(promo.discount_value, dto.total_rental_amount);
-    }
-
-    discountAmount = Math.round(discountAmount);
-    const finalAmount = Math.max(0, dto.total_rental_amount - discountAmount);
-
-    return {
-      promotion_id: promo.promotion_id,
-      code: promo.code,
-      discount_amount: discountAmount,
-      final_amount: finalAmount,
+    const context = {
+      promo,
+      totalRentalAmount: dto.total_rental_amount,
+      rentalDays: dto.rental_days,
+      branchId: dto.branch_id,
+      modelIds: dto.model_ids,
     };
+    const reason = getPromotionIneligibleReason(context);
+    if (reason) throw new BadRequestException(reason);
+
+    return evaluateSinglePromotion(context)!;
   }
 
   /**
@@ -333,7 +284,7 @@ export class PromotionsService {
       if (currentUsed <= 0) return;
 
       const newUsedCount = currentUsed - 1;
-      const todayStr = new Date().toISOString().slice(0, 10);
+      const todayStr = toVietnamDateKey();
       const endDateStr = promo.end_date ? String(promo.end_date).slice(0, 10) : null;
       const canReactivate =
         promo.status === 'EXPIRED' &&

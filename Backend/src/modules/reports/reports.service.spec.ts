@@ -67,7 +67,9 @@ describe('ReportsService (Dashboard Metrics & Revenue - TC-36)', () => {
                   };
                 }
                 return {
-                  select: jest.fn().mockResolvedValue({ data: [], error: null }),
+                  select: jest.fn().mockReturnValue({
+                    eq: jest.fn().mockResolvedValue({ data: [], error: null }),
+                  }),
                 };
               }),
             }),

@@ -1,4 +1,5 @@
 import { VehicleType } from '@shared/types';
+import { toVietnamDateKey } from '../../core/time/vietnam-date';
 
 export interface ScheduleInterval {
   vehicle_id: string;
@@ -183,6 +184,14 @@ export function calculateModelSlotAvailability(params: {
   };
 }
 
+/**
+ * GPLX mô tô trong nước (A1, A, A2) không thời hạn, nên bỏ trống ngày hết hạn là hợp lệ.
+ * Chỉ bằng quốc tế (IDP) bắt buộc khai ngày hết hạn. Đã khai ngày thì vẫn xét như thường.
+ */
+export function isLicenseExpiryMissing(c: any): boolean {
+  return !c.license_expiry_date && String(c.license_class || '').toUpperCase() === 'INTERNATIONAL';
+}
+
 /** Hồ sơ KYC online đủ giấy tờ (số + ảnh CCCD/Hộ chiếu, GPLX, ngày sinh) để tự xác minh sơ bộ. */
 export function isKycComplete(c: any): boolean {
   if (!c) return false;
@@ -194,7 +203,7 @@ export function isKycComplete(c: any): boolean {
     c.date_of_birth &&
     c.license_number &&
     c.license_class &&
-    c.license_expiry_date &&
+    !isLicenseExpiryMissing(c) &&
     c.license_image_url
   );
 }
@@ -242,6 +251,19 @@ export function validateCustomerLegalAndLicenseEligibility(params: {
     };
   }
 
+  // [BE3-25] Thiếu dữ liệu thì không kiểm tra được tuổi / GPLX, nên từ chối thay vì bỏ qua
+  const missing = [
+    !customer.date_of_birth && 'ngày sinh',
+    !customer.license_class && 'hạng GPLX',
+    isLicenseExpiryMissing(customer) && 'ngày hết hạn GPLX',
+  ].filter(Boolean);
+  if (missing.length > 0) {
+    return {
+      eligible: false,
+      reason: `Hồ sơ khách hàng còn thiếu ${missing.join(', ')}; vui lòng bổ sung trước khi đặt xe`,
+    };
+  }
+
   // Age >= 18 at pickup date
   if (customer.date_of_birth) {
     const dob = new Date(customer.date_of_birth);
@@ -269,7 +291,7 @@ export function validateCustomerLegalAndLicenseEligibility(params: {
   }
 
   // 2025 Driver License Class vs Displacement check
-  const licenseClass = (customer.license_class || 'A1').toUpperCase();
+  const licenseClass = String(customer.license_class).toUpperCase();
   const issueDateStr = customer.license_issue_date
     ? String(customer.license_issue_date).slice(0, 10)
     : null;
@@ -305,65 +327,81 @@ export function validateCustomerLegalAndLicenseEligibility(params: {
   return { eligible: true };
 }
 
-/**
- * Computes discount for a single promotion if applicable, or returns null if ineligible.
- */
-export function evaluateSinglePromotion(params: {
+export interface PromotionContext {
   promo: any;
   totalRentalAmount: number;
-  rentalDays: number;
-  branchId: string;
-  modelIds: string[];
+  rentalDays?: number | null;
+  branchId?: string | null;
+  modelIds?: string[] | null;
   nowIso?: string;
   ignoreDateRange?: boolean;
-}): { promotion_id: string; code: string; discount_amount: number; final_amount: number } | null {
+}
+
+/**
+ * [BE3-26] Quy tắc khuyến mãi dùng chung cho mã nhập tay và mã tự chọn. Trả về lý do từ chối, hoặc null nếu hợp lệ.
+ * Ngày tính theo giờ Việt Nam. Mã giới hạn dòng xe chỉ áp dụng khi TẤT CẢ xe trong đơn đều phù hợp,
+ * vì tiền giảm được tính trên tổng đơn.
+ */
+export function getPromotionIneligibleReason(params: PromotionContext): string | null {
   const { promo, totalRentalAmount, rentalDays, branchId, modelIds, ignoreDateRange } = params;
   if (!promo || promo.status !== 'ACTIVE') {
-    return null;
+    return `Mã khuyến mãi "${promo?.code ?? ''}" không còn hiệu lực`;
   }
 
   if (!ignoreDateRange) {
-    const nowDate = (params.nowIso ? new Date(params.nowIso) : new Date()).toISOString().slice(0, 10);
-    const startDate = String(promo.start_date).slice(0, 10);
-    const endDate = String(promo.end_date).slice(0, 10);
-    if (nowDate < startDate || nowDate > endDate) {
-      return null;
+    const today = toVietnamDateKey(params.nowIso);
+    if (today < String(promo.start_date).slice(0, 10) || today > String(promo.end_date).slice(0, 10)) {
+      return 'Mã khuyến mãi đã hết hạn hoặc chưa tới ngày áp dụng';
     }
   }
 
   if (promo.usage_limit != null && Number(promo.used_count || 0) >= Number(promo.usage_limit)) {
-    return null;
+    return 'Mã khuyến mãi đã hết lượt sử dụng';
   }
 
-  if (promo.min_rental_amount != null && totalRentalAmount < Number(promo.min_rental_amount)) {
-    return null;
+  const minAmount = Number(promo.min_rental_amount || 0);
+  if (totalRentalAmount < minAmount) {
+    return `Đơn hàng chưa đạt giá trị tối thiểu ${minAmount.toLocaleString('vi-VN')}đ để áp dụng voucher`;
   }
 
-  if (promo.min_rental_days != null && rentalDays < Number(promo.min_rental_days)) {
-    return null;
+  const minDays = Number(promo.min_rental_days || 1);
+  if (minDays > 1 && (rentalDays == null || rentalDays < minDays)) {
+    return `Mã khuyến mãi yêu cầu thời gian thuê tối thiểu ${minDays} ngày`;
   }
 
+  const branches = promo.applicable_branch_ids;
+  if (Array.isArray(branches) && branches.length > 0 && (!branchId || !branches.includes(branchId))) {
+    return 'Mã khuyến mãi không áp dụng cho chi nhánh đã chọn';
+  }
+
+  const models = promo.applicable_model_ids;
   if (
-    Array.isArray(promo.applicable_branch_ids) &&
-    promo.applicable_branch_ids.length > 0 &&
-    !promo.applicable_branch_ids.includes(branchId)
+    Array.isArray(models) &&
+    models.length > 0 &&
+    (!modelIds?.length || !modelIds.every((id) => models.includes(id)))
   ) {
-    return null;
+    return 'Mã khuyến mãi không áp dụng cho dòng xe đã chọn';
   }
 
-  if (
-    Array.isArray(promo.applicable_model_ids) &&
-    promo.applicable_model_ids.length > 0 &&
-    !modelIds.every((id) => promo.applicable_model_ids.includes(id))
-  ) {
+  return null;
+}
+
+/**
+ * Computes discount for a single promotion if applicable, or returns null if ineligible.
+ */
+export function evaluateSinglePromotion(
+  params: PromotionContext,
+): { promotion_id: string; code: string; discount_amount: number; final_amount: number } | null {
+  if (getPromotionIneligibleReason(params)) {
     return null;
   }
+  const { promo, totalRentalAmount } = params;
 
   let discount = 0;
   const val = Number(promo.discount_value || 0);
   if (promo.discount_type === 'PERCENTAGE') {
     discount = (totalRentalAmount * val) / 100;
-    if (promo.max_discount_amount != null) {
+    if (promo.max_discount_amount) {
       discount = Math.min(discount, Number(promo.max_discount_amount));
     }
   } else {

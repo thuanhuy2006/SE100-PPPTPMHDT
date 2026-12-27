@@ -330,7 +330,11 @@ export class RentalAgreementsService {
 
     // Try peer CustomersService first, fallback to direct Supabase query if NotImplementedException
     try {
-      const peerCheck = await this.customersService.checkEligibility(customerId);
+      const peerCheck = await this.customersService.checkEligibility(customerId, undefined, {
+        models,
+        pickupAt,
+        returnAt,
+      });
       if (!peerCheck.eligible) {
         throw new BadRequestException(peerCheck.reason || 'Khách hàng không đủ điều kiện thuê xe');
       }

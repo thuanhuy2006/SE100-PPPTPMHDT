@@ -43,7 +43,7 @@ function createMockSupabase(initialState?: Partial<Record<string, any[]>>) {
 
   function buildQuery(table: string) {
     let op: 'SELECT' | 'INSERT' | 'UPDATE' | 'DELETE' = 'SELECT';
-    let filters: ((row: any) => boolean)[] = [];
+    const filters: ((row: any) => boolean)[] = [];
     let payload: any = null;
     let isSingle = false;
 
