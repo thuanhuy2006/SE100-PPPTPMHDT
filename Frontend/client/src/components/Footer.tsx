@@ -7,9 +7,10 @@ import BrandLogo from '@/components/BrandLogo';
 import { fetchBranches } from '@/services/api';
 import { useLanguage } from '@/i18n/LanguageContext';
 import type { Branch } from '@shared/types';
+import { localized } from '@/lib/localized';
 
 export default function Footer() {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const f = t.public.footer;
   const [branches, setBranches] = useState<Branch[]>([]);
   useEffect(() => {
@@ -96,7 +97,7 @@ export default function Footer() {
                 <div>
                   <span className="font-bold text-white">{f.branchN(idx + 1)}</span>
                   <span>
-                    {branch.branch_name} — {branch.address}
+                    {localized(branch, 'branch_name', lang)} — {localized(branch, 'address', lang)}
                   </span>
                 </div>
               </li>

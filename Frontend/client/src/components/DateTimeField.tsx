@@ -46,8 +46,8 @@ export default function DateTimeField({ value, onChange, min, label, controlClas
   };
 
   return (
-    <div className="flex gap-2">
-      <div className="relative flex-1 min-w-0">
+    <div className="flex flex-wrap gap-2">
+      <div className="relative flex-[999_1_0%] min-w-max">
         <button
           type="button"
           onClick={openPicker}
@@ -72,7 +72,7 @@ export default function DateTimeField({ value, onChange, min, label, controlClas
         aria-label={tdt.timeAria(label)}
         value={time}
         onChange={(e) => onChange(`${date}T${e.target.value}`)}
-        className={`w-auto shrink-0 ${controlClassName}`}
+        className={`grow ${controlClassName}`}
       >
         {times.map((t) => (
           <option key={t} value={t} disabled={date === minDate && !!minTime && t < minTime && t !== time}>

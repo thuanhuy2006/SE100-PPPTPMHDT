@@ -36,6 +36,8 @@ export async function apiClient<T>(
   // Attach JWT Bearer token if user is signed in
   let token: string | null = null;
   if (typeof window !== 'undefined') {
+    // Ngôn ngữ đang chọn, để BE trả thông báo đúng tiếng. Đọc thẳng localStorage để đúng ngay từ request đầu.
+    headers.set('Accept-Language', localStorage.getItem('lang') === 'en' ? 'en' : 'vi');
     token = localStorage.getItem('auth_token');
     if (token && !headers.has('Authorization')) {
       headers.set('Authorization', `Bearer ${token}`);

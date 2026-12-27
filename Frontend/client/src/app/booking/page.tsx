@@ -37,6 +37,7 @@ import type { ApplyPromotionDto, AvailabilityCheckResponse, CreateBookingDto, Cu
 import { isKycReady } from '@/lib/kyc';
 import { ApiError } from '@/services/api-client';
 import { SoldOutDialog } from '@/components/AvailabilityResult';
+import { localized } from '@/lib/localized';
 
 // Backend rejection messages about KYC / license class / age / debt / restriction -> CTA to /profile/kyc
 const PROFILE_ISSUE_RE =
@@ -61,7 +62,7 @@ function BookingContent() {
   const searchParams = useSearchParams();
   const { user, isAuthenticated, isLoading } = useAuth();
   const toast = useToast();
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const tb = t.account.booking;
 
   const paramModelId = searchParams.get('modelId') || '';
@@ -720,7 +721,7 @@ function BookingContent() {
                     <option value="">{tb.pickupBranchPlaceholder}</option>
                     {branches.map((b) => (
                       <option key={b.branch_id} value={b.branch_id}>
-                        {b.branch_name}
+                        {localized(b, 'branch_name', lang)}
                       </option>
                     ))}
                   </select>
@@ -742,7 +743,7 @@ function BookingContent() {
                     <option value="">{tb.returnBranchPlaceholder}</option>
                     {branches.map((b) => (
                       <option key={b.branch_id} value={b.branch_id}>
-                        {b.branch_name}
+                        {localized(b, 'branch_name', lang)}
                       </option>
                     ))}
                   </select>
@@ -965,13 +966,13 @@ function BookingContent() {
                 <div className="flex justify-between gap-2">
                   <span className="text-[#8a8a94] shrink-0">{tb.pickupLabel}</span>
                   <span className="font-bold text-[#141419] text-right">
-                    {branches.find((b) => b.branch_id === pickupBranchId)?.branch_name || tb.notChosen}
+                    {localized(branches.find((b) => b.branch_id === pickupBranchId), 'branch_name', lang) || tb.notChosen}
                   </span>
                 </div>
                 <div className="flex justify-between gap-2">
                   <span className="text-[#8a8a94] shrink-0">{tb.returnLabel}</span>
                   <span className="font-bold text-[#141419] text-right">
-                    {branches.find((b) => b.branch_id === returnBranchId)?.branch_name || tb.notChosen}
+                    {localized(branches.find((b) => b.branch_id === returnBranchId), 'branch_name', lang) || tb.notChosen}
                   </span>
                 </div>
                 <div className="flex justify-between gap-2 pt-2 border-t border-[#ebebef]">
