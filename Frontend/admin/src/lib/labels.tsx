@@ -1,6 +1,7 @@
 import React from 'react';
 import type {
   AgreementStatus,
+  CancelReason,
   VehicleStatus,
   VehicleType,
   DebtType,
@@ -50,6 +51,15 @@ export const AGREEMENT_STATUS_META: Record<AgreementStatus, BadgeMeta> = {
     className: 'bg-rose-50 text-rose-700 border-rose-200',
     dotClass: 'bg-rose-500',
   },
+};
+
+export const CANCEL_REASON_LABELS: Record<CancelReason, string> = {
+  CUSTOMER_CANCELLED: 'Khách tự hủy',
+  NO_SHOW: 'Khách không đến nhận, hoặc hủy sau giờ hẹn nhận xe',
+  PAYMENT_FAILED: 'Khách không thanh toán được tiền cọc',
+  DEPOSIT_EXPIRED: 'Quá hạn 15 phút chưa cọc',
+  CUSTOMER_FAULT: 'Lỗi do khách (không có giấy tờ hợp lệ...)',
+  COMPANY_FAULT: 'Lỗi do công ty (hết xe, xe hỏng...)',
 };
 
 export const VEHICLE_STATUS_META: Record<VehicleStatus, BadgeMeta> = {

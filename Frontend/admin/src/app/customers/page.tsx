@@ -66,8 +66,12 @@ export default function CustomersAdminPage() {
   const [email, setEmail] = useState('');
   const [idType, setIdType] = useState<'CCCD' | 'PASSPORT'>('CCCD');
   const [idNumber, setIdNumber] = useState('');
+  const [dateOfBirth, setDateOfBirth] = useState('');
+  const [address, setAddress] = useState('');
   const [licenseClass, setLicenseClass] = useState<LicenseClass>('A1');
   const [licenseNumber, setLicenseNumber] = useState('');
+  const [licenseIssueDate, setLicenseIssueDate] = useState('');
+  const [licenseExpiryDate, setLicenseExpiryDate] = useState('');
   const [kycStatus, setKycStatus] = useState<KycStatus>('PENDING');
 
   useEffect(() => {
@@ -98,8 +102,12 @@ export default function CustomersAdminPage() {
     setEmail('');
     setIdType('CCCD');
     setIdNumber('');
+    setDateOfBirth('');
+    setAddress('');
     setLicenseClass('A1');
     setLicenseNumber('');
+    setLicenseIssueDate('');
+    setLicenseExpiryDate('');
     setKycStatus('PRE_VERIFIED');
     setModalOpen(true);
   };
@@ -111,8 +119,12 @@ export default function CustomersAdminPage() {
     setEmail(c.email || '');
     setIdType(c.id_type);
     setIdNumber(c.id_number || '');
+    setDateOfBirth(c.date_of_birth?.slice(0, 10) || '');
+    setAddress(c.address || '');
     setLicenseClass(c.license_class || 'A1');
     setLicenseNumber(c.license_number || '');
+    setLicenseIssueDate(c.license_issue_date?.slice(0, 10) || '');
+    setLicenseExpiryDate(c.license_expiry_date?.slice(0, 10) || '');
     setKycStatus(c.kyc_status || 'PENDING');
     setModalOpen(true);
   };
@@ -133,6 +145,11 @@ export default function CustomersAdminPage() {
 
   // Khách đăng ký online có thể chưa nộp giấy tờ, vẫn cho sửa các thông tin khác
   const idNumberRequired = !editing || !!editing.id_number;
+  // [FE-ADMIN-17] Backend từ chối đặt xe khi hồ sơ thiếu ngày sinh, hoặc thiếu hạn của bằng quốc tế.
+  // Bằng trong nước không thời hạn nên được để trống ngày hết hạn.
+  const dateOfBirthRequired = idNumberRequired || !!idNumber.trim() || !!editing?.date_of_birth;
+  const licenseExpiryRequired = licenseClass === 'INTERNATIONAL';
+  const today = new Date().toLocaleDateString('en-CA');
 
   // [FE-ADMIN-02] Quet OCR anh giay to de dien san form (nhan vien kiem tra & sua tay)
   const handleOcrFile = async (
@@ -144,12 +161,17 @@ export default function CustomersAdminPage() {
     try {
       const res = await extractCustomerOcr(documentType, file);
       if (res.full_name) setFullName(res.full_name);
+      if (res.date_of_birth) setDateOfBirth(res.date_of_birth);
+      // issue_date / expiry_date là của giấy tờ vừa quét, nên chỉ lấy khi quét GPLX
       if (documentType === 'DRIVER_LICENSE') {
         if (res.license_number) setLicenseNumber(res.license_number);
         if (res.license_class) setLicenseClass(res.license_class);
+        if (res.issue_date) setLicenseIssueDate(res.issue_date);
+        if (res.expiry_date) setLicenseExpiryDate(res.expiry_date);
       } else {
         setIdType(documentType);
         if (res.id_number) setIdNumber(res.id_number);
+        if (res.address) setAddress(res.address);
       }
       if (res.warning) {
         toast.warning('OCR cần kiểm tra lại', res.warning);
@@ -175,16 +197,24 @@ export default function CustomersAdminPage() {
         full_name: fullName.trim(),
         phone: phone.trim(),
         email: email.trim() || undefined,
+        address: address.trim() || undefined,
+        date_of_birth: dateOfBirth || undefined,
         id_type: idType,
         id_number: idNumber.trim(),
         license_class: licenseClass,
         license_number: licenseNumber.trim() || undefined,
+        license_issue_date: licenseIssueDate || undefined,
+        license_expiry_date: licenseExpiryDate || undefined,
         kyc_status: kycStatus,
       };
       if (editing) {
         await updateCustomer(editing.customer_id, {
           ...payload,
           id_number: payload.id_number || undefined,
+          address: address.trim(),
+          // Gửi null để xóa ngày đã lưu nhầm; backend nhận null nhưng UpdateCustomerDto chưa khai báo
+          license_issue_date: (licenseIssueDate || null) as string | undefined,
+          license_expiry_date: (licenseExpiryDate || null) as string | undefined,
         });
         toast.success('Đã cập nhật hồ sơ khách hàng', payload.full_name);
       } else {
@@ -409,10 +439,10 @@ export default function CustomersAdminPage() {
       </div>
 
       {/* Create / Edit Customer Modal */}
-      <Modal open={modalOpen} onClose={() => setModalOpen(false)} closeDisabled={saving} maxWidthClass="max-w-md">
+      <Modal open={modalOpen} onClose={() => setModalOpen(false)} closeDisabled={saving} maxWidthClass="max-w-lg">
         <form
           onSubmit={handleSubmit}
-          className="bg-canvas border border-hairline rounded-lg w-full p-6 space-y-4 shadow-overlay"
+          className="bg-canvas border border-hairline rounded-lg w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-overlay"
         >
           <div className="flex items-center justify-between pb-3 border-b border-hairline">
             <h3 className="text-base font-medium text-ink">
@@ -493,6 +523,34 @@ export default function CustomersAdminPage() {
             </div>
             <div className="grid grid-cols-3 gap-3">
               <div>
+                <label htmlFor="customer-dob" className="block font-medium text-muted mb-1">
+                  Ngày sinh {dateOfBirthRequired && '*'}
+                </label>
+                <input
+                  id="customer-dob"
+                  type="date"
+                  required={dateOfBirthRequired}
+                  max={today}
+                  value={dateOfBirth}
+                  onChange={(e) => setDateOfBirth(e.target.value)}
+                  className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
+                />
+              </div>
+              <div className="col-span-2">
+                <label htmlFor="customer-address" className="block font-medium text-muted mb-1">
+                  Địa chỉ
+                </label>
+                <input
+                  id="customer-address"
+                  value={address}
+                  onChange={(e) => setAddress(e.target.value)}
+                  placeholder="Địa chỉ thường trú"
+                  className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <div>
                 <label className="block font-medium text-muted mb-1">Loại giấy tờ</label>
                 <select
                   value={idType}
@@ -537,6 +595,44 @@ export default function CustomersAdminPage() {
                   placeholder="Nhập số bằng lái"
                   className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
                 />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="customer-license-issue" className="block font-medium text-muted mb-1">
+                  Ngày cấp GPLX
+                </label>
+                <input
+                  id="customer-license-issue"
+                  type="date"
+                  max={today}
+                  value={licenseIssueDate}
+                  onChange={(e) => setLicenseIssueDate(e.target.value)}
+                  className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
+                />
+                {licenseClass === 'A1' && (
+                  <p className="mt-1 text-[11px] text-subtle">
+                    A1 cấp trước 01/01/2025 được lái xe dưới 175cc. Để trống thì chỉ thuê được xe tối đa 125cc.
+                  </p>
+                )}
+              </div>
+              <div>
+                <label htmlFor="customer-license-expiry" className="block font-medium text-muted mb-1">
+                  Ngày hết hạn GPLX {licenseExpiryRequired && '*'}
+                </label>
+                <input
+                  id="customer-license-expiry"
+                  type="date"
+                  required={licenseExpiryRequired}
+                  value={licenseExpiryDate}
+                  onChange={(e) => setLicenseExpiryDate(e.target.value)}
+                  className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
+                />
+                <p className="mt-1 text-[11px] text-subtle">
+                  {licenseExpiryRequired
+                    ? 'Bằng quốc tế phải có ngày hết hạn thì mới thuê được xe.'
+                    : 'Để trống nếu bằng không thời hạn.'}
+                </p>
               </div>
             </div>
             <div>

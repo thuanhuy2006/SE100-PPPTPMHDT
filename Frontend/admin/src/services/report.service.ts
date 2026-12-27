@@ -7,6 +7,7 @@ import type {
   ModelUtilizationItem,
   OperationsReportResponse,
   RevenueByBranchResponse,
+  SchedulerAlertsSummary,
 } from '@shared/types';
 
 /** [FE-ADMIN-09] Bộ lọc chung của báo cáo vận hành & tài chính */
@@ -52,6 +53,11 @@ export async function fetchDashboardSummary(): Promise<DashboardSummaryResponse>
     };
   }
   return adminApiClient<DashboardSummaryResponse>('/reports/dashboard');
+}
+
+/** [FE-ADMIN-18] Cảnh báo tự động. Chỉ ADMIN và MANAGER gọi được; MANAGER chỉ nhận dữ liệu chi nhánh mình. */
+export async function fetchSchedulerAlerts(): Promise<SchedulerAlertsSummary> {
+  return adminApiClient<SchedulerAlertsSummary>('/scheduler/alerts');
 }
 
 export async function fetchRevenueByBranch(

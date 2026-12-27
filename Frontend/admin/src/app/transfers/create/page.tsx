@@ -14,6 +14,7 @@ import {
 import { createTransferOrder, fetchTransferOrders } from '@/services/transfer.service';
 import { fetchBranches, fetchBranchCapacity } from '@/services/branch.service';
 import { fetchVehicles } from '@/services/fleet.service';
+import { getLockedBranchId } from '@/services/api-client';
 import { AlertBanner } from '@/components/AlertBanner';
 import type { Branch, BranchCapacityResponse, Vehicle } from '@shared/types';
 
@@ -30,10 +31,11 @@ export default function CreateTransferPage() {
   const [targetCapacity, setTargetCapacity] = useState<BranchCapacityResponse | null>(null);
   const [vehiclesError, setVehiclesError] = useState<string | null>(null);
   const [capacityError, setCapacityError] = useState<string | null>(null);
+  const [capacityAttempt, setCapacityAttempt] = useState(0);
 
-  const [truckPlate, setTruckPlate] = useState('29C-889.99');
-  const [driverName, setDriverName] = useState('Trần Văn Hùng');
-  const [driverPhone, setDriverPhone] = useState('0988112233');
+  const [truckPlate, setTruckPlate] = useState('');
+  const [driverName, setDriverName] = useState('');
+  const [driverPhone, setDriverPhone] = useState('');
   const [note, setNote] = useState('Điều chuyển cân bằng đội xe theo nhu cầu trạm.');
 
   const [submitting, setSubmitting] = useState(false);
@@ -44,8 +46,11 @@ export default function CreateTransferPage() {
       .then((list) => {
         setBranches(list || []);
         if (list && list.length >= 2) {
-          setFromBranchId(list[0].branch_id);
-          setToBranchId(list[1].branch_id);
+          // [FE-ADMIN-11] Quản lý, nhân viên: trạm đi mặc định là chi nhánh của mình
+          const lockedId = getLockedBranchId();
+          const from = list.find((b) => b.branch_id === lockedId) || list[0];
+          setFromBranchId(from.branch_id);
+          setToBranchId(list.find((b) => b !== from)!.branch_id);
         }
       })
       .catch((err: any) => setErrorMsg(`Không tải được danh sách chi nhánh. ${err.message}`))
@@ -82,16 +87,22 @@ export default function CreateTransferPage() {
   // When target branch changes, check capacity
   useEffect(() => {
     if (!toBranchId) return;
+    let stale = false;
+    setTargetCapacity(null);
+    setCapacityError(null);
     fetchBranchCapacity(toBranchId)
-      .then((cap) => {
-        setTargetCapacity(cap);
-        setCapacityError(null);
-      })
-      .catch((err: any) => {
-        setTargetCapacity(null);
-        setCapacityError(err.message || 'Lỗi không xác định');
-      });
-  }, [toBranchId]);
+      .then((cap) => !stale && setTargetCapacity(cap))
+      .catch((err: any) => !stale && setCapacityError(err.message || 'Lỗi không xác định'));
+    return () => {
+      stale = true;
+    };
+  }, [toBranchId, capacityAttempt]);
+
+  // Chọn trạm đi trùng trạm đích thì đổi chỗ hai trạm, để lập được lệnh nhận xe về trạm mình
+  const handleFromBranchChange = (id: string) => {
+    if (id === toBranchId) setToBranchId(fromBranchId);
+    setFromBranchId(id);
+  };
 
   const handleToggleVehicle = (id: string) => {
     setSelectedVehicleIds((prev) =>
@@ -99,8 +110,7 @@ export default function CreateTransferPage() {
     );
   };
 
-  const remainingSlots = targetCapacity?.remainingSlots ?? 50;
-  const isOverflow = selectedVehicleIds.length > remainingSlots;
+  const isOverflow = !!targetCapacity && selectedVehicleIds.length > targetCapacity.remainingSlots;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -121,6 +131,11 @@ export default function CreateTransferPage() {
       return;
     }
 
+    if (!targetCapacity) {
+      setErrorMsg('Chưa kiểm tra được sức chứa trạm đích nên chưa tạo được lệnh.');
+      return;
+    }
+
     if (isOverflow) {
       setErrorMsg('Trạm đích không đủ sức chứa để tiếp nhận số lượng xe này!');
       return;
@@ -132,9 +147,9 @@ export default function CreateTransferPage() {
         from_branch_id: fromBranchId,
         to_branch_id: toBranchId,
         vehicle_ids: selectedVehicleIds,
-        truck_license_plate: truckPlate,
-        driver_name: driverName,
-        driver_phone: driverPhone,
+        truck_license_plate: truckPlate.trim() || undefined,
+        driver_name: driverName.trim() || undefined,
+        driver_phone: driverPhone.trim() || undefined,
         note,
       });
 
@@ -177,7 +192,7 @@ export default function CreateTransferPage() {
             </label>
             <select
               value={fromBranchId}
-              onChange={(e) => setFromBranchId(e.target.value)}
+              onChange={(e) => handleFromBranchChange(e.target.value)}
               className="w-full h-10 px-3 text-xs bg-canvas border border-hairline rounded-sm text-ink focus:border-info-border"
             >
               {branches.map((b) => (
@@ -207,9 +222,25 @@ export default function CreateTransferPage() {
         </div>
 
         {capacityError && (
-          <AlertBanner variant="danger" title="Không kiểm tra được sức chứa trạm đích">
-            {capacityError}
+          <AlertBanner
+            variant="danger"
+            title="Không kiểm tra được sức chứa trạm đích"
+            action={
+              <button
+                type="button"
+                onClick={() => setCapacityAttempt((n) => n + 1)}
+                className="h-8 px-3 rounded-sm border border-danger-border bg-canvas text-danger text-xs font-medium"
+              >
+                Thử lại
+              </button>
+            }
+          >
+            <div>{capacityError}</div>
+            <div>Chưa tạo được lệnh cho đến khi biết số chỗ trống.</div>
           </AlertBanner>
+        )}
+        {toBranchId && !targetCapacity && !capacityError && (
+          <p className="text-xs text-subtle">Đang kiểm tra sức chứa trạm đích...</p>
         )}
 
         {/* Live Target Capacity Indicator */}
@@ -225,8 +256,8 @@ export default function CreateTransferPage() {
               {isOverflow ? <AlertTriangle className="w-4 h-4" /> : <CheckCircle2 className="w-4 h-4" />}
               <span>
                 {isOverflow
-                  ? `Quá tải: Trạm đích chỉ còn ${remainingSlots} chỗ trống, không thể nhận thêm ${selectedVehicleIds.length} xe!`
-                  : `Trạm đích còn trống ${remainingSlots} chỗ đỗ xe. Đủ điều kiện tiếp nhận.`}
+                  ? `Quá tải: Trạm đích chỉ còn ${targetCapacity.remainingSlots} chỗ trống, không thể nhận thêm ${selectedVehicleIds.length} xe!`
+                  : `Trạm đích còn trống ${targetCapacity.remainingSlots} chỗ đỗ xe (chưa trừ các xe đang được chuyển tới).`}
               </span>
             </div>
             <span className="font-mono tabular-nums font-medium">
@@ -339,7 +370,7 @@ export default function CreateTransferPage() {
           </Link>
           <button
             type="submit"
-            disabled={submitting || isOverflow || selectedVehicleIds.length === 0}
+            disabled={submitting || !targetCapacity || isOverflow || selectedVehicleIds.length === 0}
             className="h-10 px-6 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 shadow-sm"
           >
             {submitting ? 'Đang tạo lệnh...' : 'Gửi lệnh điều chuyển (Chờ duyệt)'}

@@ -32,12 +32,18 @@ import {
   recordAgreementPayment,
   extendRentalAgreement,
   markAgreementOverdue,
+  type CancelAgreementResponse,
 } from '@/services/rental.service';
 import { fetchVehicles, fetchVehicleModels } from '@/services/fleet.service';
 import { fetchCustomers, verifyCustomerOriginal } from '@/services/customer.service';
 import { getLockedBranchId } from '@/services/api-client';
 import { fetchBranches } from '@/services/branch.service';
-import { AGREEMENT_STATUS_META, StatusBadge } from '@/lib/labels';
+import {
+  AGREEMENT_STATUS_META,
+  CANCEL_REASON_LABELS,
+  PAYMENT_METHOD_LABELS,
+  StatusBadge,
+} from '@/lib/labels';
 import { AlertBanner } from '@/components/AlertBanner';
 import ConfirmModal from '@/components/ConfirmModal';
 import Modal from '@/components/Modal';
@@ -45,6 +51,7 @@ import { useToast } from '@/components/ToastProvider';
 import type {
   RentalAgreement,
   AgreementStatus,
+  CancelReason,
   Vehicle,
   Customer,
   Branch,
@@ -61,6 +68,25 @@ const STATUS_TABS: { label: string; value?: AgreementStatus }[] = [
   { label: 'Hoàn thành', value: 'COMPLETED' },
   { label: 'Đã hủy', value: 'CANCELLED' },
 ];
+
+const formatVnd = (amount: number | string) => `${Number(amount || 0).toLocaleString('vi-VN')} đ`;
+
+/** [FE-ADMIN-12] Lý do nhân viên được chọn. Backend ghi khách hủy sau giờ hẹn nhận xe là NO_SHOW. */
+function getCancelReasons(ag: RentalAgreement): CancelReason[] {
+  if (ag.status === 'PENDING_DEPOSIT') {
+    return ['CUSTOMER_CANCELLED', 'PAYMENT_FAILED', 'COMPANY_FAULT'];
+  }
+  const pickupPassed = Date.now() >= new Date(ag.expected_pickup_at).getTime();
+  return [pickupPassed ? 'NO_SHOW' : 'CUSTOMER_CANCELLED', 'CUSTOMER_FAULT', 'COMPANY_FAULT'];
+}
+
+function describeCancelEffect(ag: RentalAgreement, reason: CancelReason): string {
+  if (ag.status === 'PENDING_DEPOSIT') return 'Khách chưa cọc nên không có tiền hoàn.';
+  const keepsDeposit = reason !== 'CUSTOMER_CANCELLED' && reason !== 'COMPANY_FAULT';
+  return keepsDeposit && Number(ag.deposit_amount) > 0
+    ? `Khách mất tiền cọc ${formatVnd(ag.deposit_amount)}, chỉ được hoàn phần trả thêm ngoài tiền cọc.`
+    : 'Khách được hoàn toàn bộ số tiền đã trả.';
+}
 
 // useSearchParams cần Suspense để Next.js build được trang tĩnh
 export default function RentalsAdminPage() {
@@ -157,6 +183,13 @@ function RentalsContent() {
   const [extendTarget, setExtendTarget] = useState<RentalAgreement | null>(null);
   const [extraDays, setExtraDays] = useState(1);
 
+  // [FE-ADMIN-12] Thu cọc và hủy đơn: không chọn sẵn, vì chọn nhầm là ghi sai tiền
+  const [depositTarget, setDepositTarget] = useState<RentalAgreement | null>(null);
+  const [depositMethod, setDepositMethod] = useState<'CASH' | 'BANK_TRANSFER' | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<RentalAgreement | null>(null);
+  const [cancelReason, setCancelReason] = useState<CancelReason | null>(null);
+  const [cancelResult, setCancelResult] = useState<CancelAgreementResponse | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
 
   // Confirm Modal state
   const [confirmState, setConfirmState] = useState<{
@@ -355,36 +388,45 @@ function RentalsContent() {
     }
   };
 
-  const handleConfirmDeposit = (agreementId: string) => {
-    setConfirmState({
-      open: true,
-      variant: 'primary',
-      title: 'Xác nhận đã nhận tiền cọc 30%?',
-      description: `Hợp đồng #${agreementId.slice(0, 8).toUpperCase()} sẽ chuyển sang trạng thái Đã cọc 30% và giữ suất xe chính thức cho khách.`,
-      confirmLabel: 'Xác nhận cọc',
-      onConfirm: async () => {
-        await confirmAgreementDeposit(agreementId);
-        setConfirmState(null);
-        toast.success('Đã xác nhận tiền cọc 30%', `Hợp đồng #${agreementId.slice(0, 8).toUpperCase()} đã sẵn sàng gán xe.`);
-        loadAgreements();
-      },
-    });
+  const handleConfirmDeposit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!depositTarget || !depositMethod) return;
+    setActionBusy(true);
+    try {
+      await confirmAgreementDeposit(depositTarget.agreement_id, depositMethod);
+      toast.success(
+        `Đã ghi nhận tiền cọc (${PAYMENT_METHOD_LABELS[depositMethod]})`,
+        `Hợp đồng #${depositTarget.agreement_id.slice(0, 8).toUpperCase()} đã sẵn sàng gán xe.`,
+      );
+      setDepositTarget(null);
+      loadAgreements();
+    } catch (err: any) {
+      toast.error('Không ghi nhận được tiền cọc', err.message);
+    } finally {
+      setActionBusy(false);
+    }
   };
 
-  const handleCancelAgreement = (agreementId: string) => {
-    setConfirmState({
-      open: true,
-      variant: 'danger',
-      title: 'Xác nhận hủy hợp đồng thuê xe?',
-      description: `Hợp đồng #${agreementId.slice(0, 8).toUpperCase()} sẽ chuyển sang Đã hủy và giải phóng lịch xe (nếu đã gán biển số). Thao tác không thể hoàn tác.`,
-      confirmLabel: 'Hủy hợp đồng',
-      onConfirm: async () => {
-        await cancelRentalAgreement(agreementId, { cancel_reason: 'CUSTOMER_CANCELLED' });
-        setConfirmState(null);
-        toast.warning('Đã hủy hợp đồng', `Đơn #${agreementId.slice(0, 8).toUpperCase()} đã được hủy và nhả slot xe.`);
-        loadAgreements();
-      },
-    });
+  const handleCancelAgreement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cancelTarget || !cancelReason) return;
+    setActionBusy(true);
+    try {
+      setCancelResult(
+        await cancelRentalAgreement(cancelTarget.agreement_id, { cancel_reason: cancelReason }),
+      );
+      loadAgreements();
+    } catch (err: any) {
+      toast.error('Không hủy được hợp đồng', err.message);
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const openCancelModal = (ag: RentalAgreement) => {
+    setCancelReason(null);
+    setCancelResult(null);
+    setCancelTarget(ag);
   };
 
   const loadAgreements = async () => {
@@ -834,9 +876,9 @@ function RentalsContent() {
                     type="button"
                     role="menuitem"
                     onClick={() => {
-                      const id = actionMenu.agreement.agreement_id;
+                      setDepositMethod(null);
+                      setDepositTarget(actionMenu.agreement);
                       setActionMenu(null);
-                      handleConfirmDeposit(id);
                     }}
                     className="w-full px-3 py-2 text-left flex items-center gap-2 text-success hover:bg-success-bg/60 font-medium transition-colors"
                   >
@@ -847,9 +889,8 @@ function RentalsContent() {
                     type="button"
                     role="menuitem"
                     onClick={() => {
-                      const id = actionMenu.agreement.agreement_id;
+                      openCancelModal(actionMenu.agreement);
                       setActionMenu(null);
-                      handleCancelAgreement(id);
                     }}
                     className="w-full px-3 py-2 text-left flex items-center gap-2 text-danger hover:bg-danger-bg/60 font-medium transition-colors"
                   >
@@ -891,9 +932,8 @@ function RentalsContent() {
                     type="button"
                     role="menuitem"
                     onClick={() => {
-                      const id = actionMenu.agreement.agreement_id;
+                      openCancelModal(actionMenu.agreement);
                       setActionMenu(null);
-                      handleCancelAgreement(id);
                     }}
                     className="w-full px-3 py-2 text-left flex items-center gap-2 text-danger hover:bg-danger-bg/60 font-medium transition-colors"
                   >
@@ -1389,6 +1429,164 @@ function RentalsContent() {
               >
                 Xác nhận gia hạn
               </button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* MODAL: XÁC NHẬN THU CỌC (FE-ADMIN-12) */}
+      <Modal
+        open={!!depositTarget}
+        onClose={() => setDepositTarget(null)}
+        closeDisabled={actionBusy}
+        maxWidthClass="max-w-sm"
+      >
+        {depositTarget && (
+          <form
+            onSubmit={handleConfirmDeposit}
+            className="bg-canvas border border-hairline rounded-lg w-full p-6 space-y-4 shadow-overlay"
+          >
+            <h3 className="text-base font-medium text-ink pb-3 border-b border-hairline">
+              Xác nhận đã nhận tiền cọc #{depositTarget.agreement_id.slice(0, 8).toUpperCase()}
+            </h3>
+            <div className="space-y-3 text-xs">
+              <div className="p-3 bg-surface-soft rounded-sm border border-hairline flex justify-between">
+                <span className="text-muted">Số tiền cọc:</span>
+                <strong className="font-mono text-ink">{formatVnd(depositTarget.deposit_amount)}</strong>
+              </div>
+              <fieldset className="space-y-2">
+                <legend className="font-medium text-muted mb-1">Khách trả bằng</legend>
+                {(['CASH', 'BANK_TRANSFER'] as const).map((method) => (
+                  <label
+                    key={method}
+                    className={`flex items-center gap-2 p-2.5 rounded-sm border cursor-pointer ${
+                      depositMethod === method ? 'border-ink bg-surface-soft' : 'border-hairline'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="depositMethod"
+                      required
+                      checked={depositMethod === method}
+                      onChange={() => setDepositMethod(method)}
+                    />
+                    <span className="font-medium text-ink">{PAYMENT_METHOD_LABELS[method]}</span>
+                  </label>
+                ))}
+              </fieldset>
+            </div>
+            <div className="flex justify-end gap-2 pt-3 border-t border-hairline">
+              <button
+                type="button"
+                onClick={() => setDepositTarget(null)}
+                disabled={actionBusy}
+                className="h-9 px-4 rounded-md border border-hairline text-xs font-medium text-ink"
+              >
+                Đóng
+              </button>
+              <button
+                type="submit"
+                disabled={actionBusy || !depositMethod}
+                className="h-9 px-4 rounded-md bg-primary text-on-primary text-xs font-medium disabled:opacity-50"
+              >
+                {actionBusy ? 'Đang ghi nhận...' : 'Xác nhận cọc'}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* MODAL: HỦY HỢP ĐỒNG THEO LÝ DO (FE-ADMIN-12) */}
+      <Modal
+        open={!!cancelTarget}
+        onClose={() => setCancelTarget(null)}
+        closeDisabled={actionBusy}
+        maxWidthClass="max-w-md"
+      >
+        {cancelTarget && (
+          <form
+            onSubmit={handleCancelAgreement}
+            className="bg-canvas border border-hairline rounded-lg w-full p-6 space-y-4 shadow-overlay"
+          >
+            <h3 className="text-base font-medium text-ink pb-3 border-b border-hairline">
+              {cancelResult ? 'Đã hủy hợp đồng' : 'Hủy hợp đồng'} #
+              {cancelTarget.agreement_id.slice(0, 8).toUpperCase()}
+            </h3>
+            {cancelResult ? (
+              <div className="space-y-2 text-xs">
+                {cancelResult.cancel_reason && (
+                  <div className="flex justify-between gap-4">
+                    <span className="text-muted shrink-0">Lý do ghi nhận:</span>
+                    <span className="text-ink text-right">{CANCEL_REASON_LABELS[cancelResult.cancel_reason]}</span>
+                  </div>
+                )}
+                {cancelResult.refund_amount === undefined ? (
+                  <p className="text-body">{cancelResult.message}</p>
+                ) : (
+                  <>
+                    <div className="flex justify-between">
+                      <span className="text-muted">Hoàn lại khách:</span>
+                      <strong className="font-mono text-ink">{formatVnd(cancelResult.refund_amount)}</strong>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-muted">Khách mất cọc:</span>
+                      <strong className="font-mono text-danger">
+                        {formatVnd(cancelResult.forfeited_amount || 0)}
+                      </strong>
+                    </div>
+                    {cancelResult.refund_amount > 0 && (
+                      <AlertBanner variant="warning" title="Tiền chưa được chuyển cho khách">
+                        Khoản hoàn đang ở trạng thái chờ, cần quản lý chuyển tiền rồi xác nhận.
+                      </AlertBanner>
+                    )}
+                  </>
+                )}
+              </div>
+            ) : (
+              <fieldset className="space-y-2 text-xs">
+                <legend className="font-medium text-muted mb-1">Lý do hủy</legend>
+                {getCancelReasons(cancelTarget).map((reason) => (
+                  <label
+                    key={reason}
+                    className={`flex items-start gap-2 p-2.5 rounded-sm border cursor-pointer ${
+                      cancelReason === reason ? 'border-ink bg-surface-soft' : 'border-hairline'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="cancelReason"
+                      required
+                      className="mt-0.5"
+                      checked={cancelReason === reason}
+                      onChange={() => setCancelReason(reason)}
+                    />
+                    <span>
+                      <span className="block font-medium text-ink">{CANCEL_REASON_LABELS[reason]}</span>
+                      <span className="block text-subtle mt-0.5">{describeCancelEffect(cancelTarget, reason)}</span>
+                    </span>
+                  </label>
+                ))}
+                <p className="text-subtle">Hủy xong không khôi phục được. Xe đã gán được trả về trạm.</p>
+              </fieldset>
+            )}
+            <div className="flex justify-end gap-2 pt-3 border-t border-hairline">
+              <button
+                type="button"
+                onClick={() => setCancelTarget(null)}
+                disabled={actionBusy}
+                className="h-9 px-4 rounded-md border border-hairline text-xs font-medium text-ink"
+              >
+                Đóng
+              </button>
+              {!cancelResult && (
+                <button
+                  type="submit"
+                  disabled={actionBusy || !cancelReason}
+                  className="h-9 px-4 rounded-md bg-danger hover:bg-red-800 text-white text-xs font-medium disabled:opacity-50"
+                >
+                  {actionBusy ? 'Đang hủy...' : 'Hủy hợp đồng'}
+                </button>
+              )}
             </div>
           </form>
         )}
