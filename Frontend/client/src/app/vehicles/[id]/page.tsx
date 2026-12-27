@@ -29,6 +29,7 @@ import AvailabilityResult from '@/components/AvailabilityResult';
 import { checkAvailability, fetchBranches, fetchVehicleModelById, fetchVehicleModels } from '@/services/api';
 import type { AvailabilityCheckResponse, Branch, VehicleModel } from '@shared/types';
 import { useLanguage } from '@/i18n/LanguageContext';
+import { localized } from '@/lib/localized';
 
 const fmt = (n: number) => n.toLocaleString('vi-VN') + 'đ';
 
@@ -45,7 +46,7 @@ function Check() {
 }
 
 function VehicleDetailContent({ modelId }: { modelId: string }) {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const d = t.public.vehicleDetail;
   const TYPE_LABEL = t.public.typeLabels;
   const searchParams = useSearchParams();
@@ -213,7 +214,7 @@ function VehicleDetailContent({ modelId }: { modelId: string }) {
                 {TYPE_LABEL[model.vehicle_type]}
               </span>
               <h1 className="text-3xl md:text-4xl font-extrabold tracking-tight">{model.model_name}</h1>
-              {model.description && <p className="text-slate-600 leading-relaxed">{model.description}</p>}
+              {model.description && <p className="text-slate-600 leading-relaxed">{localized(model, 'description', lang)}</p>}
             </div>
 
             <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
@@ -297,7 +298,7 @@ function VehicleDetailContent({ modelId }: { modelId: string }) {
 
             {pickupBranch && pickupAt && returnAt && (
               <p className="text-xs text-slate-500">
-                {d.pickupStation} <b>{branches.find((b) => b.branch_id === pickupBranch)?.branch_name ?? pickupBranch}</b>
+                {d.pickupStation} <b>{localized(branches.find((b) => b.branch_id === pickupBranch), 'branch_name', lang) ?? pickupBranch}</b>
               </p>
             )}
             {checkError && <p role="alert" className="text-sm text-rose-700">{checkError}</p>}

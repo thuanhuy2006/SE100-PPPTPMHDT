@@ -12,6 +12,7 @@ import AvailabilityResult, { SoldOutDialog } from '@/components/AvailabilityResu
 import { checkAvailability, fetchBranches, fetchVehicleModels, Branch, VehicleModel } from '@/services/api';
 import type { AvailabilityCheckResponse } from '@shared/types';
 import { useLanguage } from '@/i18n/LanguageContext';
+import { localized } from '@/lib/localized';
 
 const TYPE_KEYS = ['ALL', 'SCOOTER', 'SEMI_AUTOMATIC', 'MANUAL_CLUTCH', 'ELECTRIC'];
 
@@ -27,7 +28,7 @@ const plusOneDay = (value: string) => {
 };
 
 function VehiclesContent() {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const v = t.public.vehicles;
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -196,7 +197,7 @@ function VehiclesContent() {
                 <option value="">{v.all}</option>
                 {branches.map((b) => (
                   <option key={b.branch_id} value={b.branch_id}>
-                    {b.branch_name}
+                    {localized(b, 'branch_name', lang)}
                   </option>
                 ))}
               </select>
@@ -214,7 +215,7 @@ function VehiclesContent() {
                 <option value="">{v.all}</option>
                 {branches.map((b) => (
                   <option key={b.branch_id} value={b.branch_id}>
-                    {b.branch_name}
+                    {localized(b, 'branch_name', lang)}
                   </option>
                 ))}
               </select>
@@ -392,7 +393,7 @@ function VehiclesContent() {
                         </h2>
                       </Link>
                       <p className="text-xs text-[#6a6a74] mt-1 line-clamp-2 leading-relaxed">
-                        {m.description}
+                        {localized(m, 'description', lang)}
                       </p>
                     </div>
 

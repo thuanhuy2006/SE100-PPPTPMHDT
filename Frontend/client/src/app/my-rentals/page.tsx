@@ -20,6 +20,7 @@ import {
   shortCode,
   useCountdown,
 } from '@/lib/rental-format';
+import { localized } from '@/lib/localized';
 
 type TabKey = 'ALL' | 'PENDING_DEPOSIT' | 'CONFIRMED' | 'CHECKED_OUT' | 'COMPLETED' | 'CANCELLED';
 
@@ -64,7 +65,7 @@ function MessageCard({
 
 function RentalCard({ ag, onCancelled }: { ag: RentalAgreement; onCancelled: () => void }) {
   const toast = useToast();
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const tm = t.account.myRentals;
   const left = useCountdown(ag.status === 'PENDING_DEPOSIT' ? ag.booking_expires_at : null);
   const [confirmingCancel, setConfirmingCancel] = useState(false);
@@ -134,7 +135,7 @@ function RentalCard({ ag, onCancelled }: { ag: RentalAgreement; onCancelled: () 
           </span>
           <span className="inline-flex items-center gap-1.5">
             <MapPin className="w-3.5 h-3.5 text-[#ff8800] shrink-0" />
-            {ag.pickup_branch?.branch_name ?? '—'} → {ag.return_branch?.branch_name ?? '—'}
+            {localized(ag.pickup_branch, 'branch_name', lang) ?? '—'} → {localized(ag.return_branch, 'branch_name', lang) ?? '—'}
           </span>
         </div>
 

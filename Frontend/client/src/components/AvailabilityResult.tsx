@@ -3,6 +3,7 @@
 import type { AvailabilityCheckResponse } from '@shared/types';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { Modal } from '@/components/RentalChangeModals';
+import { localized } from '@/lib/localized';
 
 const fmt = (n: number) => Number(n).toLocaleString('vi-VN') + 'đ';
 
@@ -16,7 +17,7 @@ export default function AvailabilityResult({
   onPickModel: (modelId: string) => void;
   onPickBranch: (branchId: string) => void;
 }) {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const ta = t.account.availability;
   if (result.available) {
     return (
@@ -58,8 +59,8 @@ export default function AvailabilityResult({
               onClick={() => onPickBranch(b.branch_id)}
               className="w-full text-left bg-white border border-slate-200 hover:border-amber-400 rounded-lg px-3 py-2"
             >
-              <span className="block font-bold text-slate-900">{b.branch_name}</span>
-              <span className="block text-xs text-slate-600">{ta.addressLeft(b.address, b.remainingSlots)}</span>
+              <span className="block font-bold text-slate-900">{localized(b, 'branch_name', lang)}</span>
+              <span className="block text-xs text-slate-600">{ta.addressLeft(localized(b, 'address', lang), b.remainingSlots)}</span>
             </button>
           ))}
         </div>

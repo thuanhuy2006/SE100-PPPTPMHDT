@@ -19,6 +19,7 @@ import {
 } from '@/services/api';
 import { formatMoney } from '@/lib/rental-format';
 import { useLanguage } from '@/i18n/LanguageContext';
+import { localized } from '@/lib/localized';
 
 type PayFn = (type: Extract<TransactionType, 'DEPOSIT' | 'RENTAL_PAYMENT'>, amount: number) => Promise<void>;
 
@@ -69,7 +70,7 @@ interface Props {
 }
 
 export function ModifyBookingModal({ ag, onClose, onChanged, onPay }: Props) {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const tm = t.account.modals;
   const items = ag.items ?? [];
   // Only a single-vehicle booking can switch model here; multi-item bookings keep their items.
@@ -161,7 +162,7 @@ export function ModifyBookingModal({ ag, onClose, onChanged, onPay }: Props) {
           <label className="block text-xs font-bold mb-1">{tm.pickupBranch}</label>
           <select value={pickupBranch} onChange={(e) => setPickupBranch(e.target.value)} className={field}>
             {branches.map((b) => (
-              <option key={b.branch_id} value={b.branch_id}>{b.branch_name}</option>
+              <option key={b.branch_id} value={b.branch_id}>{localized(b, 'branch_name', lang)}</option>
             ))}
           </select>
         </div>
@@ -169,7 +170,7 @@ export function ModifyBookingModal({ ag, onClose, onChanged, onPay }: Props) {
           <label className="block text-xs font-bold mb-1">{tm.returnBranch}</label>
           <select value={returnBranch} onChange={(e) => setReturnBranch(e.target.value)} className={field}>
             {branches.map((b) => (
-              <option key={b.branch_id} value={b.branch_id}>{b.branch_name}</option>
+              <option key={b.branch_id} value={b.branch_id}>{localized(b, 'branch_name', lang)}</option>
             ))}
           </select>
         </div>

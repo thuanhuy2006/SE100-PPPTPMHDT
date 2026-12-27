@@ -22,6 +22,7 @@ import {
   shortCode,
   useCountdown,
 } from '@/lib/rental-format';
+import { localized } from '@/lib/localized';
 
 const card = 'bg-white border border-[#ebebef] rounded-2xl p-6 shadow-sm';
 const btn =
@@ -279,7 +280,7 @@ function PendingNotice({ ag }: { ag: RentalAgreement }) {
 export default function RentalDetailPage({ params }: { params: { id: string } }) {
   const { user, isAuthenticated, isLoading } = useAuth();
   const toast = useToast();
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const td = t.account.rentalDetail;
   const [ag, setAg] = useState<RentalAgreement | null>(null);
   const [inspection, setInspection] = useState<AgreementInspection | null>(null);
@@ -569,9 +570,9 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
                 {td.pickupAt(formatDateTime(ag.expected_pickup_at))}
               </span>
               <div className="text-sm font-bold text-[#141419]">
-                {ag.pickup_branch?.branch_name ?? '—'}
+                {localized(ag.pickup_branch, 'branch_name', lang) ?? '—'}
               </div>
-              <div className="text-xs text-[#6a6a74]">{ag.pickup_branch?.address}</div>
+              <div className="text-xs text-[#6a6a74]">{localized(ag.pickup_branch, 'address', lang)}</div>
               {phone && (
                 <a href={`tel:${phone.replace(/\s/g, '')}`} className="inline-block text-xs font-bold text-[#141419] hover:text-[#ff8800] pt-0.5">
                   {td.pickupPhone} {phone}
@@ -583,9 +584,9 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
                 {td.returnAt(formatDateTime(ag.expected_return_at))}
               </span>
               <div className="text-sm font-bold text-[#141419]">
-                {ag.return_branch?.branch_name ?? '—'}
+                {localized(ag.return_branch, 'branch_name', lang) ?? '—'}
               </div>
-              <div className="text-xs text-[#6a6a74]">{ag.return_branch?.address}</div>
+              <div className="text-xs text-[#6a6a74]">{localized(ag.return_branch, 'address', lang)}</div>
               {returnPhone && (
                 <a href={`tel:${returnPhone.replace(/\s/g, '')}`} className="inline-block text-xs font-bold text-[#141419] hover:text-[#ff8800] pt-0.5">
                   {td.returnPhone} {returnPhone}

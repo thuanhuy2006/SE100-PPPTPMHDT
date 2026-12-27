@@ -23,6 +23,7 @@ import { fetchBranches, fetchVehicleModels, Branch, VehicleModel } from '@/servi
 import { BLOG_POSTS, localizePost } from '@/data/blogs';
 import ModelImage from '@/components/ModelImage';
 import { useLanguage } from '@/i18n/LanguageContext';
+import { localized } from '@/lib/localized';
 
 const GAS_ACCENTS = [
   { fill: '#F2AC00', footBg: 'rgba(242,172,0,0.08)', chipBg: 'rgba(242,172,0,0.09)' },
@@ -228,7 +229,7 @@ export default function HomePage() {
                       <option value="">{h.selectPickup}</option>
                       {branches.map((b) => (
                         <option key={b.branch_id} value={b.branch_id}>
-                          {b.branch_name}
+                          {localized(b, 'branch_name', lang)}
                         </option>
                       ))}
                     </select>
@@ -270,7 +271,7 @@ export default function HomePage() {
                       <option value="">{h.selectReturn}</option>
                       {branches.map((b) => (
                         <option key={b.branch_id} value={b.branch_id}>
-                          {b.branch_name}
+                          {localized(b, 'branch_name', lang)}
                         </option>
                       ))}
                     </select>
@@ -397,7 +398,7 @@ export default function HomePage() {
                             {m.model_name}
                           </h3>
                           <p className="text-sm text-[#6a6a74] mt-2 leading-relaxed line-clamp-2">
-                            {m.description}
+                            {localized(m, 'description', lang)}
                           </p>
                         </div>
 
@@ -584,7 +585,7 @@ export default function HomePage() {
                       {featuredElectric.model_name}
                     </h3>
                     <p className="text-sm text-[#6a6a74] mt-2 leading-relaxed">
-                      {featuredElectric.description}
+                      {localized(featuredElectric, 'description', lang)}
                     </p>
                   </div>
 
@@ -713,12 +714,12 @@ export default function HomePage() {
                       <span className="text-xs font-semibold text-[#6a6a74]">06:30 – 21:30</span>
                     </div>
 
-                    <h3 className="text-lg font-bold text-[#141419]">{branch.branch_name}</h3>
+                    <h3 className="text-lg font-bold text-[#141419]">{localized(branch, 'branch_name', lang)}</h3>
 
                     <div className="space-y-2 text-sm text-[#6a6a74]">
                       <p className="flex items-start gap-2">
                         <MapPin className="w-4 h-4 text-[#ff8800] shrink-0 mt-0.5" />
-                        <span>{branch.address}</span>
+                        <span>{localized(branch, 'address', lang)}</span>
                       </p>
                       {branch.phone && (
                         <p className="flex items-center gap-2">
