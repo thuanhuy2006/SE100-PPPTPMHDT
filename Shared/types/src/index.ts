@@ -415,6 +415,10 @@ export interface RentalAgreementItem {
   accessory_fee?: number;
   cleaning_fee?: number;
   penalty_amount: number;
+  /** [NV-01] Trạm thực tế nhận xe, có thể khác trạm trả trong hợp đồng. */
+  actual_return_branch_id?: string | null;
+  checkin_customer_signature?: string | null;
+  checkin_staff_signature?: string | null;
   model?: VehicleModel;
   vehicle?: Vehicle;
 }
@@ -441,6 +445,8 @@ export interface RentalAgreement {
   checkin_customer_signature?: string | null;
   checkin_staff_signature?: string | null;
   note?: string | null;
+  /** [NV-01] Tự tăng mỗi lần hợp đồng đổi, để hai trạm không ghi đè nhau. */
+  lock_version?: number;
   created_at: string;
   items?: RentalAgreementItem[];
   customer?: Customer;
@@ -598,17 +604,21 @@ export interface CheckinItemDto {
   checkin_odometer: number;
   checkin_condition?: string;
   checkin_photos?: string[];
-  damage_penalty?: number;
-  cleaning_fee?: number;
-  accessory_fee?: number;
-  penalty_reason?: string;
-  cleaning_reason?: string;
-  accessory_reason?: string;
+  charges?: ReturnChargeInput[];
+  /** Hư hỏng nặng: mở hồ sơ sự cố để quản lý định giá sau. Ảnh là đường dẫn trong kho `incident-photos`. */
+  heavy_damage?: { description: string; photos: string[] };
 }
 
 export interface CheckinAgreementDto {
   agreement_id: string;
+  /** Trạm nhận xe. ADMIN bắt buộc chọn; MANAGER và STAFF luôn là trạm của mình. */
+  return_branch_id?: string;
   items: CheckinItemDto[];
+  /** Bắt buộc khi trả xe cuối cùng mà hợp đồng còn thiếu tiền thuê. */
+  unpaid_rent?: 'COLLECTED' | 'DEBT';
+  unpaid_rent_method?: 'CASH' | 'BANK_TRANSFER';
+  /** Số tiền thuê phải xử lý mà nhân viên đã xem (0 nếu chưa phải xe cuối). Khác số hiện tại thì trả 409. */
+  expected_unpaid_rent?: number;
   customer_signature?: string;
   staff_signature?: string;
 }
@@ -624,6 +634,57 @@ export interface InspectionResponse {
   message: string;
   agreement_id: string;
   late_hours: number;
+}
+
+/** POST /operations/checkin/preview: xem trước số tiền, không ghi gì. */
+export interface ReturnPreviewDto {
+  agreement_id: string;
+  return_branch_id?: string;
+  items: { item_id: string; charges?: ReturnChargeInput[] }[];
+}
+
+export interface ReturnItemQuote {
+  item_id: string;
+  late_fee: number;
+  lines: ReturnChargeLine[];
+  total: number;
+}
+
+export interface ReturnPreview {
+  agreement_id: string;
+  return_branch_id: string;
+  late_hours: number;
+  items: ReturnItemQuote[];
+  total: number;
+  /** Sau lần trả này không còn xe nào ở ngoài. */
+  is_last_return: boolean;
+  /** Tiền thuê hợp đồng còn thiếu. */
+  unpaid_rent: number;
+  capacity: BranchCapacityResponse;
+}
+
+export interface CheckinResult extends InspectionResponse {
+  success: boolean;
+  status: AgreementStatus;
+  preview: ReturnPreview;
+}
+
+/** GET /operations/returns: hợp đồng còn xe ở ngoài, chỉ gồm thông tin cần để nhận xe. */
+export interface ReturnableAgreement {
+  agreement_id: string;
+  status: AgreementStatus;
+  expected_return_at: string;
+  remaining_amount: number;
+  customer_name: string;
+  customer_phone: string;
+  return_branch_name: string;
+  items: {
+    item_id: string;
+    model_name: string;
+    license_plate: string | null;
+    checkout_odometer: number;
+    accessories: { name: string; quantity: number }[];
+  }[];
 }
 
 export interface InspectionSide {
@@ -661,6 +722,9 @@ export interface AgreementInspection {
       damage_fee?: number;
       accessory_fee?: number;
       cleaning_fee?: number;
+      return_branch_id?: string | null;
+      customer_signature?: string | null;
+      staff_signature?: string | null;
     };
   }[];
 }
@@ -764,6 +828,7 @@ export type DebtType =
   | 'LOST_ACCESSORY'
   | 'LATE_RETURN'
   | 'TRAFFIC_FINE'
+  | 'UNPAID_RENTAL'
   | 'OTHER';
 
 export interface ReceivableDebt {
@@ -779,6 +844,13 @@ export interface ReceivableDebt {
   provider_violation_id?: string | null;
   violated_at?: string | null;
   status: 'UNPAID' | 'PAID' | 'CANCELLED';
+  /** [NV-01] RULE: hệ thống tính theo quy định, không ai hủy được. ENTERED: do người nhập. */
+  source: 'RULE' | 'ENTERED';
+  cancel_reason?: string | null;
+  /** [FE-ADMIN-19] Link xem ảnh bằng chứng, có thời hạn (null nếu không ký được). */
+  evidence_view_url?: string | null;
+  /** [NV-01] Trạm phát sinh khoản nợ. */
+  branch_id?: string | null;
   created_at: string;
 }
 
@@ -808,19 +880,35 @@ export interface SchedulerAlertsSummary {
   pendingRefunds: any[];
 }
 
+/** [NV-01] Loại nợ được nhập tay; phí trễ, phụ kiện và tiền thuê thiếu do hệ thống tính. */
+export type EnteredDebtType = 'DAMAGE_COMPENSATION' | 'TRAFFIC_FINE' | 'OTHER';
+
 export interface CreateDebtDto {
   customer_id: string;
   agreement_id?: string;
   item_id?: string;
-  debt_type: DebtType;
+  debt_type: EnteredDebtType;
   amount: number;
   due_date?: string;
   description?: string;
   evidence_url?: string;
 }
 
-export interface UpdateDebtDto extends Partial<CreateDebtDto> {
-  status?: 'UNPAID' | 'PAID' | 'CANCELLED';
+/** [NV-01] Số tiền, loại, hạn và trạng thái của khoản nợ không sửa được. */
+export interface UpdateDebtDto {
+  description?: string;
+  evidence_url?: string;
+}
+
+/** [FE-ADMIN-19] Xin link tải ảnh bằng chứng vào thư mục của hợp đồng. */
+export interface DebtEvidenceUploadUrlDto {
+  agreement_id: string;
+  content_type?: 'image/jpeg' | 'image/png' | 'image/webp';
+}
+
+/** [NV-01] ADMIN hủy khoản nhập sai (`source = 'ENTERED'`), bắt buộc có lý do. */
+export interface CancelDebtDto {
+  reason: string;
 }
 
 // ----------------------------------------------------------------------------
@@ -1050,10 +1138,14 @@ export interface FinanceReportResponse {
 // ----------------------------------------------------------------------------
 // SURCHARGE POLICIES & PENALTY CALCULATION
 // ----------------------------------------------------------------------------
+/** Loại biểu phí: thiếu phụ kiện, vệ sinh nặng, hư hỏng nhẹ. */
+export type SurchargeCategory = 'ACCESSORY' | 'CLEANING' | 'DAMAGE';
+
 export interface SurchargePolicy {
   policy_id: string;
   policy_code: string;
   policy_name: string;
+  category: SurchargeCategory;
   charge_type: 'FIXED_AMOUNT' | 'PERCENT_DAILY_PRICE';
   amount: number;
   branch_id?: string | null;
@@ -1063,9 +1155,26 @@ export interface SurchargePolicy {
   updated_at: string;
 }
 
+/** Một mục phụ thu nhân viên ghi nhận khi nhận xe. Không có số tiền: backend tính theo biểu phí. */
+export interface ReturnChargeInput {
+  policy_code: string;
+  quantity: number;
+}
+
+export interface ReturnChargeLine {
+  policy_code: string;
+  policy_name: string;
+  category: SurchargeCategory;
+  quantity: number;
+  unit_amount: number;
+  amount: number;
+}
+
 export interface CreateSurchargePolicyDto {
   policy_code: string;
   policy_name: string;
+  /** Mặc định DAMAGE. */
+  category?: SurchargeCategory;
   charge_type?: 'FIXED_AMOUNT' | 'PERCENT_DAILY_PRICE';
   amount: number;
   branch_id?: string | null;
@@ -1074,37 +1183,6 @@ export interface CreateSurchargePolicyDto {
 }
 
 export interface UpdateSurchargePolicyDto extends Partial<CreateSurchargePolicyDto> {}
-
-export interface CalculateSurchargeDto {
-  dailyPrice: number;
-  hoursLate?: number;
-  hasNewDamage?: boolean;
-  garageRepairQuoteAmount?: number | null;
-  missingHelmets?: number;
-  missingRaincoats?: number;
-  missingPhoneHolders?: number;
-  isHeavyDirt?: boolean;
-}
-
-export interface SurchargeCalculationResult {
-  lateFee: number;
-  damageFee: number;
-  accessoryFee: number;
-  cleaningFee: number;
-  totalSurcharge: number;
-  breakdown: {
-    lateHours: number;
-    lateFee: number;
-    damageFee: number;
-    missingHelmets: number;
-    helmetFee: number;
-    missingRaincoats: number;
-    raincoatFee: number;
-    missingPhoneHolders: number;
-    phoneHolderFee: number;
-    cleaningFee: number;
-  };
-}
 
 // ----------------------------------------------------------------------------
 // INCIDENT REPORTS (BE1-06)
@@ -1182,7 +1260,6 @@ export interface ResolveIncidentDto {
   new_vehicle_id?: string;
   mark_old_vehicle_maintenance?: boolean;
   compensation_amount?: number;
-  refund_amount?: number;
   resolution_note?: string;
 }
 

@@ -1376,6 +1376,30 @@ paths:
         '200':
           description: Rental extended successfully
 
+  /rental-agreements/{id}/items/{itemId}/replacement-vehicles:
+    get:
+      tags: [Rental Agreements]
+      summary: Available vehicles that can replace one vehicle of the agreement (ADMIN, MANAGER, STAFF)
+      description: >
+        Same rules as swap-vehicle: at the pickup branch (or also the return branch once handed over),
+        same model or an equal/higher daily price, insurance valid until the expected return.
+        The same model comes first, then by daily price.
+      operationId: getReplacementVehicles
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+        - { name: itemId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Replacement candidates
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Vehicle'
+
   /rental-agreements/{id}/swap-vehicle:
     post:
       tags: [Rental Agreements]
@@ -1417,8 +1441,9 @@ paths:
   /rental-agreements/evaluate-overdue:
     post:
       tags: [Rental Agreements]
-      summary: Evaluate overdue agreements (past 20:00 + grace) and >24h unrecovered incidents
+      summary: Evaluate overdue agreements (agreed return time + 2h) and >24h unrecovered incidents
       description: >
+        An agreement is overdue 2 hours after expected_return_at, the same threshold as the late fee.
         More than 24 hours past the deadline, the agreement moves to INCIDENT_PROCESSING and an OPEN
         incident report (fault_party CUSTOMER, severity HIGH) is created for each vehicle still out.
         Vehicles are not marked LOST automatically; staff resolve the incident as VEHICLE_LOST to do that.
@@ -1468,13 +1493,62 @@ paths:
               schema:
                 $ref: '#/components/schemas/StandardActionResponse'
 
+  /operations/returns:
+    get:
+      tags: [Operations]
+      summary: Find agreements that still have vehicles out
+      description: |
+        Without `q`, returns agreements of the caller's own branch (ADMIN: all branches).
+        With `q` (at least 3 letters or digits), searches every branch by license plate, phone or
+        agreement id, ignoring case, spaces, dots and dashes. Only returns what is needed to receive a vehicle.
+      operationId: findReturnableAgreements
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: q, in: query, required: false, schema: { type: string } }
+      responses:
+        '200':
+          description: Agreements with vehicles still out
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ReturnableAgreement' }
+        '400':
+          description: Search text has fewer than 3 letters or digits
+
+  /operations/checkin/preview:
+    post:
+      tags: [Operations]
+      summary: Quote the surcharges of a return without writing anything
+      operationId: previewCheckin
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReturnPreviewDto' }
+      responses:
+        '200':
+          description: Late fee and surcharge lines per vehicle, priced from the receiving branch's policies
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReturnPreview' }
+        '400':
+          description: Unknown policy code, quantity above what was handed over, or ADMIN did not choose a branch
+        '409':
+          description: A vehicle was already returned
+
   /operations/checkin:
     post:
       tags: [Operations]
-      summary: Perform Check-in vehicle return and inspection
+      summary: Receive one or more vehicles of an agreement at any branch
       description: |
-        Staff logs return odometer, checks for delays, records damages or lost accessories,
-        generates receivable debt if needed, and sets vehicle status to CLEANING.
+        Staff records odometer, photos, signatures and surcharge items (code and quantity, never amounts).
+        The backend prices late return and surcharges, creates receivable debts for the receiving branch, and
+        moves each vehicle there as CLEANING or MAINTENANCE. The agreement becomes COMPLETED when no vehicle is out.
+        When the last vehicle returns and rent is still unpaid, `unpaid_rent` is required.
       operationId: checkinAgreement
       security:
         - bearerAuth: []
@@ -1489,7 +1563,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/InspectionResponse'
+                $ref: '#/components/schemas/CheckinResult'
+        '400':
+          description: Invalid data, or unpaid rent was not settled for the last vehicle
+        '409':
+          description: The agreement or a vehicle was changed by another branch, reload and retry
 
   /operations/inspections/{agreementId}:
     get:
@@ -1539,27 +1617,6 @@ paths:
         '404':
           description: Agreement or item not found
 
-  /operations/calculate-surcharge:
-    post:
-      tags: [Operations]
-      summary: Calculate check-in penalty and surcharge quotation
-      description: |
-        Calculates quote for late return (grace <=2h free, 2-6h 50% daily price, >6h full day),
-        missing accessories from policies, and verifies mandatory garage repair quote.
-      operationId: calculateCheckinSurcharge
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CalculateSurchargeDto'
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SurchargeCalculationResult'
-
   # ============================================================================
   # SURCHARGE POLICIES & PENALTY RATES
   # ============================================================================
@@ -1568,6 +1625,7 @@ paths:
       tags: [Surcharge Policies]
       summary: List all active surcharge policies and rates
       operationId: listSurchargePolicies
+      description: With `branchId` (and without `includeInactive`), returns the policies in effect at that branch, one row per code; a branch price overrides the general price.
       parameters:
         - name: branchId
           in: query
@@ -1896,7 +1954,10 @@ paths:
                   $ref: '#/components/schemas/ReceivableDebt'
     post:
       tags: [Debts]
-      summary: Record new debt claim for damage or fine
+      summary: Record a debt entered by hand - damage, fine or other (ADMIN, MANAGER)
+      description: >
+        MANAGER must send agreement_id of an agreement of their own branch. The agreement must belong
+        to the same customer. evidence_url is a URL or a path from POST /debts/evidence/upload-url.
       operationId: createDebt
       security:
         - bearerAuth: []
@@ -1968,7 +2029,7 @@ paths:
                 $ref: '#/components/schemas/ReceivableDebt'
     put:
       tags: [Debts]
-      summary: Update debt details or cancel debt (ADMIN, MANAGER branch-scoped; PAID status is rejected here — settle via POST /payments)
+      summary: Update description and evidence of an UNPAID debt (ADMIN, MANAGER branch-scoped; amount, type, due date and status cannot change)
       operationId: updateDebt
       security:
         - bearerAuth: []
@@ -1986,22 +2047,53 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ReceivableDebt'
-    delete:
+
+  /debts/evidence/upload-url:
+    post:
       tags: [Debts]
-      summary: Cancel (soft delete) debt and auto-release restriction (ADMIN, MANAGER)
+      summary: Get a signed URL to upload an evidence photo into the agreement folder (ADMIN, MANAGER)
+      operationId: createDebtEvidenceUploadUrl
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DebtEvidenceUploadUrlDto'
+      responses:
+        '201':
+          description: Upload the file with PUT to signedUrl, then send path as evidence_url
+
+  /debts/{id}/cancel:
+    post:
+      tags: [Debts]
+      summary: Cancel a wrongly entered debt with a reason (ADMIN only)
+      description: >
+        Only UNPAID debts with source ENTERED can be cancelled. Debts the system computed from the
+        rules (source RULE) return 400. The customer is unlocked when no UNPAID debt is left.
       operationId: cancelDebt
       security:
         - bearerAuth: []
       parameters:
         - $ref: '#/components/parameters/PathUUID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancelDebtDto'
       responses:
-        '200':
+        '201':
+          description: Debt cancelled
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ReceivableDebt'
         '400':
-          description: Debt already PAID
+          description: Debt is RULE, PAID or already CANCELLED, or the reason is too short
+        '409':
+          description: The debt was paid or cancelled meanwhile
 
   /scheduler/alerts:
     get:
@@ -2524,6 +2616,10 @@ paths:
     put:
       tags: [Incidents]
       summary: Resolve and settle incident report (CONTINUE / SWAP_VEHICLE / TERMINATE_TRIP / VEHICLE_LOST)
+      description: |
+        Only the vehicle of the incident is affected. TERMINATE_TRIP past the agreed return time also creates a
+        LATE_RETURN debt unless the fault is technical. TERMINATE_TRIP is rejected with 400 when the vehicle of
+        the incident was already swapped.
       operationId: resolveIncident
       security:
         - bearerAuth: []
@@ -2862,6 +2958,9 @@ components:
                       damage_fee: { type: number }
                       accessory_fee: { type: number }
                       cleaning_fee: { type: number }
+                      return_branch_id: { type: string, format: uuid, nullable: true }
+                      customer_signature: { type: string, nullable: true }
+                      staff_signature: { type: string, nullable: true }
 
     # Common Responses
     StandardActionResponse:
@@ -3752,11 +3851,14 @@ components:
           enum: [UNPAID, DEPOSITED, FULLY_PAID]
         status:
           type: string
-          enum: [PENDING_DEPOSIT, CONFIRMED, CHECKED_OUT, COMPLETED, CANCELLED]
+          enum: [PENDING_DEPOSIT, CONFIRMED, CHECKED_OUT, INCIDENT_PROCESSING, COMPLETED, CANCELLED]
         booking_expires_at:
           type: string
           format: date-time
           nullable: true
+        lock_version:
+          type: integer
+          description: Increases on every change, used to reject concurrent updates
         items:
           type: array
           items:
@@ -3808,6 +3910,17 @@ components:
           nullable: true
         penalty_amount:
           type: number
+        actual_return_branch_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Branch that actually received the vehicle
+        checkin_customer_signature:
+          type: string
+          nullable: true
+        checkin_staff_signature:
+          type: string
+          nullable: true
 
     # Operations
     CheckoutItemDto:
@@ -3852,6 +3965,24 @@ components:
           type: string
       required: [agreement_id, items]
 
+    ReturnChargeInput:
+      type: object
+      required: [policy_code, quantity]
+      properties:
+        policy_code: { type: string, example: HELMET_LOST }
+        quantity: { type: integer, minimum: 1 }
+
+    ReturnChargeLine:
+      type: object
+      required: [policy_code, policy_name, category, quantity, unit_amount, amount]
+      properties:
+        policy_code: { type: string }
+        policy_name: { type: string }
+        category: { type: string, enum: [ACCESSORY, CLEANING, DAMAGE] }
+        quantity: { type: integer }
+        unit_amount: { type: number }
+        amount: { type: number }
+
     CheckinItemDto:
       type: object
       properties:
@@ -3867,21 +3998,21 @@ components:
           type: array
           items:
             type: string
-        damage_penalty:
-          type: number
-          default: 0
-        cleaning_fee:
-          type: number
-          default: 0
-        accessory_fee:
-          type: number
-          default: 0
-        penalty_reason:
-          type: string
-        cleaning_reason:
-          type: string
-        accessory_reason:
-          type: string
+        charges:
+          type: array
+          description: Surcharge items recorded by staff. Amounts are priced by the backend.
+          items: { $ref: '#/components/schemas/ReturnChargeInput' }
+        heavy_damage:
+          type: object
+          description: Opens an incident report so a manager can price it later. No debt is created now.
+          required: [description, photos]
+          properties:
+            description: { type: string }
+            photos:
+              type: array
+              minItems: 1
+              description: Paths in bucket `incident-photos`
+              items: { type: string }
       required: [item_id, checkin_odometer]
 
     CheckinAgreementDto:
@@ -3890,16 +4021,114 @@ components:
         agreement_id:
           type: string
           format: uuid
+        return_branch_id:
+          type: string
+          format: uuid
+          description: Receiving branch. Required for ADMIN; MANAGER and STAFF always use their own branch.
         items:
           type: array
           minItems: 1
           items:
             $ref: '#/components/schemas/CheckinItemDto'
+        unpaid_rent:
+          type: string
+          enum: [COLLECTED, DEBT]
+          description: Required when the last vehicle returns and rent is still unpaid
+        unpaid_rent_method:
+          type: string
+          enum: [CASH, BANK_TRANSFER]
+          description: Required when unpaid_rent is COLLECTED
+        expected_unpaid_rent:
+          type: number
+          minimum: 0
+          description: Unpaid rent the staff saw in the preview (0 when other vehicles are still out). A different current amount returns 409.
         customer_signature:
           type: string
         staff_signature:
           type: string
       required: [agreement_id, items]
+
+    ReturnPreviewDto:
+      type: object
+      required: [agreement_id, items]
+      properties:
+        agreement_id: { type: string, format: uuid }
+        return_branch_id: { type: string, format: uuid }
+        items:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [item_id]
+            properties:
+              item_id: { type: string, format: uuid }
+              charges:
+                type: array
+                items: { $ref: '#/components/schemas/ReturnChargeInput' }
+
+    ReturnPreview:
+      type: object
+      required: [agreement_id, return_branch_id, late_hours, items, total, is_last_return, unpaid_rent, capacity]
+      properties:
+        agreement_id: { type: string, format: uuid }
+        return_branch_id: { type: string, format: uuid }
+        late_hours: { type: number }
+        items:
+          type: array
+          items:
+            type: object
+            required: [item_id, late_fee, lines, total]
+            properties:
+              item_id: { type: string, format: uuid }
+              late_fee: { type: number }
+              lines:
+                type: array
+                items: { $ref: '#/components/schemas/ReturnChargeLine' }
+              total: { type: number }
+        total: { type: number }
+        is_last_return: { type: boolean }
+        unpaid_rent: { type: number }
+        capacity: { $ref: '#/components/schemas/BranchCapacityResponse' }
+
+    CheckinResult:
+      allOf:
+        - $ref: '#/components/schemas/InspectionResponse'
+        - type: object
+          required: [success, status, preview]
+          properties:
+            success: { type: boolean }
+            status: { type: string, enum: [CHECKED_OUT, INCIDENT_PROCESSING, COMPLETED] }
+            preview: { $ref: '#/components/schemas/ReturnPreview' }
+
+    ReturnableAgreement:
+      type: object
+      required: [agreement_id, status, expected_return_at, remaining_amount, customer_name, customer_phone, return_branch_name, items]
+      properties:
+        agreement_id: { type: string, format: uuid }
+        status: { type: string, enum: [CHECKED_OUT, INCIDENT_PROCESSING] }
+        expected_return_at: { type: string, format: date-time }
+        remaining_amount: { type: number }
+        customer_name: { type: string }
+        customer_phone: { type: string }
+        return_branch_name: { type: string }
+        items:
+          type: array
+          description: Only vehicles still out
+          items:
+            type: object
+            required: [item_id, model_name, license_plate, checkout_odometer, accessories]
+            properties:
+              item_id: { type: string, format: uuid }
+              model_name: { type: string }
+              license_plate: { type: string, nullable: true }
+              checkout_odometer: { type: integer }
+              accessories:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    name: { type: string }
+                    quantity: { type: integer }
 
     InspectionResponse:
       type: object
@@ -3911,7 +4140,7 @@ components:
           type: string
           format: uuid
         late_hours:
-          type: integer
+          type: number
           example: 0
 
     # Payments
@@ -4068,7 +4297,7 @@ components:
           nullable: true
         debt_type:
           type: string
-          enum: [DAMAGE_COMPENSATION, LOST_ACCESSORY, LATE_RETURN, TRAFFIC_FINE, OTHER]
+          enum: [DAMAGE_COMPENSATION, LOST_ACCESSORY, LATE_RETURN, TRAFFIC_FINE, UNPAID_RENTAL, OTHER]
         amount:
           type: number
         due_date:
@@ -4090,10 +4319,22 @@ components:
         status:
           type: string
           enum: [UNPAID, PAID, CANCELLED]
+        source:
+          type: string
+          enum: [RULE, ENTERED]
+          description: RULE is priced by the system and can never be cancelled. ENTERED was typed by a person.
+        cancel_reason:
+          type: string
+          nullable: true
+        branch_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Branch where the debt arose
         created_at:
           type: string
           format: date-time
-      required: [debt_id, customer_id, debt_type, amount, status]
+      required: [debt_id, customer_id, debt_type, amount, status, source]
 
     CreateDebtDto:
       type: object
@@ -4109,7 +4350,7 @@ components:
           format: uuid
         debt_type:
           type: string
-          enum: [DAMAGE_COMPENSATION, LOST_ACCESSORY, LATE_RETURN, TRAFFIC_FINE, OTHER]
+          enum: [DAMAGE_COMPENSATION, TRAFFIC_FINE, OTHER]
         amount:
           type: number
           example: 750000
@@ -4126,13 +4367,29 @@ components:
     UpdateDebtDto:
       type: object
       properties:
-        status:
-          type: string
-          enum: [UNPAID, PAID, CANCELLED]
         description:
           type: string
         evidence_url:
           type: string
+
+    DebtEvidenceUploadUrlDto:
+      type: object
+      properties:
+        agreement_id:
+          type: string
+          format: uuid
+        content_type:
+          type: string
+          enum: [image/jpeg, image/png, image/webp]
+      required: [agreement_id]
+
+    CancelDebtDto:
+      type: object
+      properties:
+        reason:
+          type: string
+          minLength: 5
+      required: [reason]
 
     # Transfer Orders
     CreateTransferOrderDto:
@@ -4335,6 +4592,9 @@ components:
         policy_name:
           type: string
           example: Phí bồi thường mất mũ bảo hiểm
+        category:
+          type: string
+          enum: [ACCESSORY, CLEANING, DAMAGE]
         charge_type:
           type: string
           enum: [FIXED_AMOUNT, PERCENT_DAILY_PRICE]
@@ -4359,7 +4619,7 @@ components:
         updated_at:
           type: string
           format: date-time
-      required: [policy_id, policy_code, policy_name, charge_type, amount, is_active, created_at, updated_at]
+      required: [policy_id, policy_code, policy_name, category, charge_type, amount, is_active, created_at, updated_at]
 
     CreateSurchargePolicyDto:
       type: object
@@ -4370,6 +4630,10 @@ components:
         policy_name:
           type: string
           example: Phí bồi thường mất mũ bảo hiểm
+        category:
+          type: string
+          enum: [ACCESSORY, CLEANING, DAMAGE]
+          default: DAMAGE
         charge_type:
           type: string
           enum: [FIXED_AMOUNT, PERCENT_DAILY_PRICE]
@@ -4397,6 +4661,9 @@ components:
           type: string
         policy_name:
           type: string
+        category:
+          type: string
+          enum: [ACCESSORY, CLEANING, DAMAGE]
         charge_type:
           type: string
           enum: [FIXED_AMOUNT, PERCENT_DAILY_PRICE]
@@ -4412,100 +4679,6 @@ components:
         description:
           type: string
           nullable: true
-
-    CalculateSurchargeDto:
-      type: object
-      properties:
-        dailyPrice:
-          type: number
-          minimum: 0
-          example: 150000
-        hoursLate:
-          type: number
-          minimum: 0
-          default: 0
-          example: 3.5
-        hasNewDamage:
-          type: boolean
-          default: false
-        garageRepairQuoteAmount:
-          type: number
-          minimum: 0
-          nullable: true
-          example: 350000
-        missingHelmets:
-          type: integer
-          minimum: 0
-          default: 0
-          example: 1
-        missingRaincoats:
-          type: integer
-          minimum: 0
-          default: 0
-          example: 0
-        missingPhoneHolders:
-          type: integer
-          minimum: 0
-          default: 0
-          example: 0
-        isHeavyDirt:
-          type: boolean
-          default: false
-      required: [dailyPrice]
-
-    SurchargeCalculationResult:
-      type: object
-      properties:
-        lateFee:
-          type: number
-          example: 75000
-        damageFee:
-          type: number
-          example: 350000
-        accessoryFee:
-          type: number
-          example: 150000
-        cleaningFee:
-          type: number
-          example: 0
-        totalSurcharge:
-          type: number
-          example: 575000
-        breakdown:
-          type: object
-          properties:
-            lateHours:
-              type: number
-              example: 3.5
-            lateFee:
-              type: number
-              example: 75000
-            damageFee:
-              type: number
-              example: 350000
-            missingHelmets:
-              type: integer
-              example: 1
-            helmetFee:
-              type: number
-              example: 150000
-            missingRaincoats:
-              type: integer
-              example: 0
-            raincoatFee:
-              type: number
-              example: 0
-            missingPhoneHolders:
-              type: integer
-              example: 0
-            phoneHolderFee:
-              type: number
-              example: 0
-            cleaningFee:
-              type: number
-              example: 0
-          required: [lateHours, lateFee, damageFee, missingHelmets, helmetFee, missingRaincoats, raincoatFee, missingPhoneHolders, phoneHolderFee, cleaningFee]
-      required: [lateFee, damageFee, accessoryFee, cleaningFee, totalSurcharge, breakdown]
 
     VehicleGps:
       type: object
@@ -4757,9 +4930,6 @@ components:
           type: boolean
         compensation_amount:
           type: number
-        refund_amount:
-          type: number
-          description: Recorded as a PENDING REFUND transaction; staff confirm it via POST /payments/{id}/confirm-refund
         resolution_note:
           type: string
       required: [resolution_type]
