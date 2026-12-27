@@ -26,6 +26,15 @@ import {
 } from '../../core/auth/branch-scope.helper';
 
 const HOUR_MS = 3_600_000;
+/** [BE1-22] Hạn trả công nợ sự cố, giống công nợ lúc nhận xe trả (OperationsService). */
+const INCIDENT_DEBT_DUE_DAYS = 7;
+const VN_OFFSET_MS = 7 * HOUR_MS;
+
+function incidentDebtDueDate(base = new Date()): string {
+  return new Date(base.getTime() + VN_OFFSET_MS + INCIDENT_DEBT_DUE_DAYS * 24 * HOUR_MS)
+    .toISOString()
+    .slice(0, 10);
+}
 /** [BE1-13] Kho ảnh sự cố (migration 015), dùng chung StorageService của BE3-11. */
 const INCIDENT_PHOTOS_BUCKET = 'incident-photos';
 const INCIDENT_PHOTO_URL_TTL_SECONDS = 900;
@@ -373,6 +382,7 @@ export class IncidentsService {
         debt_type: 'DAMAGE_COMPENSATION',
         amount,
         description,
+        due_date: incidentDebtDueDate(resolvedAt),
         status: 'UNPAID',
       },
     });
@@ -559,6 +569,18 @@ export class IncidentsService {
       },
     };
 
+    // [BE1-22] Có công nợ sự cố thì khóa khách như công nợ lúc trả xe (trước đây chỉ khi mất xe)
+    const hasDebt = ops.some((o) => o.op === 'insert' && o.table === 'receivable_debts');
+    const alreadyRestricted = ops.some((o) => o.op === 'update' && o.table === 'customers');
+    if (hasDebt && !alreadyRestricted) {
+      ops.push({
+        op: 'update',
+        table: 'customers',
+        match: { customer_id: agreement.customer_id },
+        values: { is_restricted: true },
+      });
+    }
+
     await applyWritePlan(client, [resolveIncidentOp, ...ops]);
 
     const { data: updated, error: updateErr } = await client
@@ -604,24 +626,50 @@ export class IncidentsService {
     };
   }
 
+  /**
+   * [BE1-22] Số tiền khách đã trả thực tế: DEPOSIT + RENTAL_PAYMENT thành công, trừ khoản hoàn
+   * (đã chuyển hoặc đang chờ chuyển) và khoản đảo; đảo một khoản hoàn thì cộng lại.
+   * Không có giao dịch nào thì suy ra từ tổng tiền và số còn lại như trước.
+   */
   private async computeAgreementPaidAmount(
     agreementId: string,
     totalRentalAmount: number,
     remainingAmount: number,
   ): Promise<number> {
-    const { data: txs } = await this.supabaseService
+    const { data: txs, error } = await this.supabaseService
       .getClient()
       .from('payment_transactions')
-      .select('transaction_type, amount, status')
+      .select('transaction_id, transaction_type, amount, status, related_transaction_id')
       .eq('agreement_id', agreementId)
-      .eq('status', 'SUCCESS')
-      .in('transaction_type', ['DEPOSIT', 'RENTAL_PAYMENT']);
-
-    if (txs && txs.length > 0) {
-      return txs.reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+      .in('status', ['SUCCESS', 'PENDING']);
+    if (error) {
+      throw new BadRequestException(`Không đọc được giao dịch của hợp đồng: ${error.message}`);
     }
 
-    return Math.max(0, totalRentalAmount - remainingAmount);
+    const list: any[] = (Array.isArray(txs) ? txs : []).filter(
+      (t: any) => t.status === 'SUCCESS' || t.transaction_type === 'REFUND',
+    );
+    const typeById = new Map<string, string>(list.map((t) => [t.transaction_id, t.transaction_type]));
+    let net = 0;
+    let hasPayment = false;
+    for (const tx of list) {
+      const amount = Number(tx.amount || 0);
+      if (tx.transaction_type === 'DEPOSIT' || tx.transaction_type === 'RENTAL_PAYMENT') {
+        net += amount;
+        hasPayment = true;
+      } else if (tx.transaction_type === 'REFUND') {
+        net -= amount;
+      } else if (tx.transaction_type === 'REVERSAL') {
+        const originalType = typeById.get(tx.related_transaction_id);
+        if (originalType === 'DEPOSIT' || originalType === 'RENTAL_PAYMENT') net -= amount;
+        if (originalType === 'REFUND') net += amount;
+      }
+    }
+
+    if (!hasPayment) {
+      return Math.max(0, totalRentalAmount - remainingAmount);
+    }
+    return Math.max(0, Math.round(net));
   }
 
   private async buildRevertToCheckedOutOp(

@@ -423,6 +423,8 @@ describe('IncidentsService (BE1-06)', () => {
       'vehicles',
       'rental_agreement_items',
       'receivable_debts',
+      // BE1-22: có công nợ thì khóa khách trong cùng kế hoạch
+      'customers',
     ]);
     expect(ops[1].match).toEqual({ vehicle_id: 'veh-new', status: 'AVAILABLE' });
     // Không có lệnh ghi nào chạy ngoài kế hoạch
@@ -626,11 +628,15 @@ describe('IncidentsService (BE1-06)', () => {
 
   it('resolve TERMINATE_TRIP for CUSTOMER fault creates damage debt', async () => {
     const debtCalls: any[] = [];
+    const custCalls: any[] = [];
     let incCall = 0;
     mockSupabaseService.getClient.mockReturnValue({
       from: (table: string) => {
         if (table === 'receivable_debts') {
           return makeQueryChain({ data: { debt_id: 'debt-1' }, error: null }, debtCalls);
+        }
+        if (table === 'customers') {
+          return makeQueryChain({ data: null, error: null }, custCalls);
         }
         if (table === 'incident_reports') {
           incCall++;
@@ -676,8 +682,63 @@ describe('IncidentsService (BE1-06)', () => {
         agreement_id: 'ag-1',
         debt_type: 'DAMAGE_COMPENSATION',
         amount: 850000,
+        // BE1-22: công nợ sự cố có hạn trả như công nợ lúc trả xe (7 ngày, theo ngày Việt Nam)
+        due_date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
       }),
     );
+    // BE1-22: mọi khoản nợ sự cố đều khóa khách, không chỉ khi mất xe
+    expect(custCalls.some((c) => c[0] === 'update' && c[1].is_restricted === true)).toBe(true);
+  });
+
+  it('BE1-22: paid amount for a technical-fault refund subtracts earlier refunds and reversals', async () => {
+    const paymentCalls: any[] = [];
+    const thirtyHoursAgo = new Date(Date.now() - 30 * 3_600_000).toISOString();
+    let incCall = 0;
+    mockSupabaseService.getClient.mockReturnValue({
+      from: (table: string) => {
+        if (table === 'incident_reports') {
+          incCall++;
+          if (incCall === 1) {
+            return makeQueryChain({
+              data: { incident_id: 'inc-1', agreement_id: 'ag-1', item_id: 'item-1', vehicle_id: 'veh-1', fault_party: 'VEHICLE_TECHNICAL', status: 'OPEN' },
+              error: null,
+            });
+          }
+          return makeQueryChain({ data: { incident_id: 'inc-1', status: 'RESOLVED' }, error: null });
+        }
+        if (table === 'rental_agreements') {
+          return makeQueryChain({
+            data: {
+              agreement_id: 'ag-1', customer_id: 'cust-1', pickup_branch_id: 'br-1',
+              expected_pickup_at: thirtyHoursAgo, total_rental_amount: 600000, remaining_amount: 0,
+              items: [{ item_id: 'item-1', vehicle_id: 'veh-1', daily_price: 200000, rental_days: 3, actual_pickup_at: thirtyHoursAgo, status: 'CHECKED_OUT' }],
+            },
+            error: null,
+          });
+        }
+        if (table === 'payment_transactions') {
+          return makeQueryChain(
+            {
+              data: [
+                { transaction_id: 't-dep', transaction_type: 'DEPOSIT', amount: 180000, status: 'SUCCESS' },
+                { transaction_id: 't-rent', transaction_type: 'RENTAL_PAYMENT', amount: 420000, status: 'SUCCESS' },
+                // 100.000 đã hoàn trước đó, và khoản thuê 420.000 có 20.000 bị đảo
+                { transaction_id: 't-ref', transaction_type: 'REFUND', amount: 100000, status: 'SUCCESS' },
+                { transaction_id: 't-rev', transaction_type: 'REVERSAL', amount: 20000, status: 'SUCCESS', related_transaction_id: 't-rent' },
+              ],
+              error: null,
+            },
+            paymentCalls,
+          );
+        }
+        return makeQueryChain({ data: null, error: null });
+      },
+    });
+
+    await service.resolve('inc-1', { resolution_type: 'TERMINATE_TRIP' });
+    // Đã trả thực 600.000 - 100.000 - 20.000 = 480.000; dùng 2 ngày = 400.000 -> hoàn 80.000
+    const refundInsert = paymentCalls.find((c) => c[0] === 'insert' && c[1].transaction_type === 'REFUND');
+    expect(refundInsert?.[1].amount).toBe(80000);
   });
 
   it('resolve VEHICLE_LOST marks vehicle LOST, restricts customer, and creates debt', async () => {
