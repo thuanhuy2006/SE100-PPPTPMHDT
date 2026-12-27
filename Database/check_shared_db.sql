@@ -48,6 +48,10 @@ checks(thu_tu, hang_muc, ok, can_lam) AS (
          NOT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND NOT rowsecurity), 'Chạy 017'),
     (18, '018 trạng thái xe trước bảo dưỡng',
          EXISTS (SELECT 1 FROM col WHERE name = 'maintenance_records.previous_vehicle_status'), 'Chạy 018'),
+    (19, '019 lịch sử đổi xe và write plan ghi được bảng này',
+         to_regclass('public.rental_item_vehicle_history') IS NOT NULL
+         AND pg_get_functiondef('public.fn_apply_write_plan(jsonb)'::regprocedure) LIKE '%rental_item_vehicle_history%',
+         'Chạy 019'),
     (90, 'Dữ liệu: có ADMIN đang hoạt động',
          EXISTS (SELECT 1 FROM public.staffs WHERE role = 'ADMIN' AND status = 'ACTIVE'), 'Database/README.md mục 5'),
     (91, 'Dữ liệu: đủ 3 chi nhánh mẫu',

@@ -25,7 +25,37 @@ export type WritePlanTable =
   | 'maintenance_records'
   /** Cần migration 013 (BE1-12). */
   | 'transfer_orders'
-  | 'transfer_order_items';
+  | 'transfer_order_items'
+  /** Cần migration 019 (BE1-24). Bảng phụ: DB chưa có thì bước ghi bảng này được bỏ qua. */
+  | 'rental_item_vehicle_history';
+
+/**
+ * [BE1-24] Bảng chỉ lưu lịch sử phụ. Nếu DB chưa áp migration tạo bảng (hoặc chưa cho phép
+ * fn_apply_write_plan ghi bảng), kế hoạch được chạy lại không có các bước ghi bảng này thay vì
+ * làm hỏng cả nghiệp vụ chính (ví dụ đổi xe).
+ */
+export const OPTIONAL_WRITE_PLAN_TABLES: ReadonlyArray<WritePlanTable> = ['rental_item_vehicle_history'];
+const warnedOptionalTables = new Set<string>();
+
+function missingOptionalTable(message: string): string | null {
+  for (const table of OPTIONAL_WRITE_PLAN_TABLES) {
+    if (
+      message.includes(`table ${table} is not allowed`) ||
+      message.includes(`relation "${table}" does not exist`) ||
+      message.includes(`relation "public.${table}" does not exist`) ||
+      (message.includes(table) && message.includes('schema cache'))
+    ) {
+      return table;
+    }
+  }
+  return null;
+}
+
+function warnOptionalTable(table: string): void {
+  if (warnedOptionalTables.has(table)) return;
+  warnedOptionalTables.add(table);
+  logger.warn(`Bảng ${table} chưa có trên DB (chưa áp migration 019) -> bỏ qua bước ghi lịch sử`);
+}
 
 export type WritePlanFilter =
   | string
@@ -94,6 +124,15 @@ export async function applyWritePlan(client: any, ops: WritePlanOp[]): Promise<a
     if (!error) {
       return Array.isArray(data) ? data : [];
     }
+    const optionalTable = missingOptionalTable(String(error.message || error));
+    if (optionalTable && cleaned.some((op) => op.table === optionalTable)) {
+      // Transaction trước đã rollback toàn bộ: chạy lại kế hoạch không có bảng phụ
+      warnOptionalTable(optionalTable);
+      return applyWritePlan(
+        client,
+        cleaned.filter((op) => op.table !== optionalTable),
+      );
+    }
     if (!isMissingRpc(error)) {
       throw toHttpError(String(error.message || error));
     }
@@ -114,6 +153,11 @@ async function applySequentially(client: any, ops: WritePlanOp[]): Promise<any[]
   for (const op of ops) {
     if (op.op === 'insert') {
       const { data, error } = await client.from(op.table).insert(op.values).select().single();
+      if (error && OPTIONAL_WRITE_PLAN_TABLES.includes(op.table) && missingOptionalTable(String(error.message || error))) {
+        warnOptionalTable(op.table);
+        results.push(null);
+        continue;
+      }
       if (error) throw toHttpError(String(error.message || error));
       results.push(data);
       continue;
@@ -153,4 +197,5 @@ async function applySequentially(client: any, ops: WritePlanOp[]): Promise<any[]
 /** Chỉ dùng trong test. */
 export function __resetWritePlanWarning(): void {
   warnedMissingRpc = false;
+  warnedOptionalTables.clear();
 }

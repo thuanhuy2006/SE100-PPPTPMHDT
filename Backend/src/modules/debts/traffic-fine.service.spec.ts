@@ -175,4 +175,40 @@ describe('TrafficFineService – BE2-06 & BE2-10 (Phạt nguội tự động)',
     expect(result.scannedVehicles).toBe(1);
     expect(result.debtsCreated).toBe(0);
   });
+  it('[BE1-24] Phạt nguội của xe cũ sau khi đổi xe giữa chuyến vẫn tìm ra khách qua lịch sử đổi xe', async () => {
+    const { db, client } = buildDb();
+    // cust-1 nhận veh-2 lúc 01/12 01:00, đổi sang veh-1 lúc 02/12 00:00; hạng mục giờ trỏ veh-1
+    db.rental_agreement_items[0] = {
+      ...db.rental_agreement_items[0],
+      vehicle_id: 'veh-1',
+    };
+    (db as any).rental_item_vehicle_history = [
+      {
+        item_id: 'item-1',
+        agreement_id: 'agr-1',
+        vehicle_id: 'veh-2',
+        started_at: '2026-12-01T01:00:00+00:00',
+        ended_at: '2026-12-02T00:00:00+00:00',
+        agreement: { customer_id: 'cust-1' },
+      },
+    ];
+    const service = new TrafficFineService({ getClient: () => client } as any, { get: () => undefined } as any);
+    service.setProvider(
+      new MockTrafficFineAdapter([
+        // veh-2 vi phạm lúc khách còn giữ xe -> nợ của cust-1
+        { violation_code: 'CSGT-H1', license_plate: '59A1-22222', violated_at: '2026-12-01T12:00:00Z', fine_amount: 300000 },
+        // veh-1 vi phạm trước khi được đổi cho khách -> không phải nợ của cust-1
+        { violation_code: 'CSGT-H2', license_plate: '59A1-11111', violated_at: '2026-12-01T12:00:00Z', fine_amount: 400000 },
+      ]),
+    );
+
+    const result = await service.scanAndSyncTrafficFines();
+    expect(result.debtsCreated).toBe(1);
+    expect(db.receivable_debts[0]).toMatchObject({
+      customer_id: 'cust-1',
+      agreement_id: 'agr-1',
+      provider_violation_id: 'CSGT-H1',
+      amount: 300000,
+    });
+  });
 });

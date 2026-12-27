@@ -1384,7 +1384,9 @@ paths:
         The replacement must be AVAILABLE, at the pickup branch (CONFIRMED) or at the pickup or
         return branch (CHECKED_OUT / INCIDENT_PROCESSING), and its compulsory insurance must cover
         expected_return_at, otherwise 400. When the item is already checked out, the item's
-        checkout_odometer is reset to the replacement vehicle's odometer.
+        checkout_odometer is reset to the replacement vehicle's odometer. A mid-trip swap also records
+        the old vehicle's period in rental_item_vehicle_history (migration 019), so traffic fines of
+        the old vehicle are still matched to the customer (BE1-24).
       operationId: swapVehicle
       security:
         - bearerAuth: []

@@ -1388,6 +1388,26 @@ export class RentalAgreementsService {
       });
     }
 
+    // [BE1-24] Xe đã giao cho khách: lưu đoạn khách giữ xe cũ (migration 019), để phạt nguội
+    // của xe cũ trong khoảng đó vẫn tìm ra khách sau khi hạng mục đã trỏ sang xe mới.
+    if (oldVehicleId && targetNewStatus === 'RENTED') {
+      const segmentStart = await this.findCurrentVehicleSegmentStart(item);
+      ops.push({
+        op: 'insert',
+        table: 'rental_item_vehicle_history',
+        values: {
+          agreement_id: agreementId,
+          item_id: dto.item_id,
+          vehicle_id: oldVehicleId,
+          started_at: segmentStart,
+          ended_at: new Date().toISOString(),
+          start_odometer: item.checkout_odometer ?? null,
+          end_odometer: null,
+          reason: dto.reason || null,
+        },
+      });
+    }
+
     if (agreement.status === 'INCIDENT_PROCESSING') {
       ops.push({
         op: 'update',
@@ -1848,6 +1868,29 @@ export class RentalAgreementsService {
     }
 
     return Math.max(0, Math.round(net));
+  }
+
+  /**
+   * [BE1-24] Thời điểm khách bắt đầu giữ chiếc xe hiện tại của hạng mục: lần đổi xe gần nhất
+   * (nếu có lịch sử) hoặc lúc giao xe. Bảng lịch sử chưa có (chưa chạy 019) thì lấy lúc giao xe.
+   */
+  private async findCurrentVehicleSegmentStart(item: any): Promise<string> {
+    const fallback = item.actual_pickup_at || new Date().toISOString();
+    try {
+      const { data, error } = await this.supabaseService
+        .getClient()
+        .from('rental_item_vehicle_history')
+        .select('ended_at')
+        .eq('item_id', item.item_id);
+      if (error || !Array.isArray(data) || data.length === 0) return fallback;
+      const latest = data
+        .map((r: any) => new Date(r.ended_at).getTime())
+        .filter((t: number) => !isNaN(t))
+        .reduce((a: number, b: number) => Math.max(a, b), 0);
+      return latest > 0 ? new Date(latest).toISOString() : fallback;
+    } catch {
+      return fallback;
+    }
   }
 
   /** [BE1-18] Chặn giờ nhận xe ở quá khứ; đơn tại quầy được trễ tối đa 30 phút. */

@@ -186,6 +186,24 @@ export class TrafficFineService {
     return result;
   }
 
+  /** [BE1-24] Đọc lịch sử đổi xe; bảng chưa có (chưa chạy migration 019) thì trả danh sách rỗng. */
+  private async loadVehicleHistory(filter: { vehicle_id?: string; item_id?: string }): Promise<any[]> {
+    try {
+      let query: any = this.supabaseService
+        .getClient()
+        .from('rental_item_vehicle_history')
+        .select('item_id, agreement_id, vehicle_id, started_at, ended_at, agreement:rental_agreements(customer_id)');
+      for (const [col, val] of Object.entries(filter)) {
+        if (val) query = query.eq(col, val);
+      }
+      const { data, error } = await query;
+      if (error || !Array.isArray(data)) return [];
+      return data;
+    } catch {
+      return [];
+    }
+  }
+
   /** Trả về true nếu đã tạo công nợ mới cho vi phạm. */
   private async syncViolation(vehicleId: string, violation: TrafficViolation): Promise<boolean> {
     const client = this.supabaseService.getClient();
@@ -202,13 +220,32 @@ export class TrafficFineService {
       .eq('vehicle_id', vehicleId)
       .lte('actual_pickup_at', violatedAt);
 
+    // [BE1-24] Lịch sử đổi xe (migration 019): xe này có thể đã được khách giữ rồi đổi giữa
+    // chuyến, khi đó hạng mục đã trỏ sang xe khác. Bảng chưa có thì coi như không có lịch sử.
+    const history = await this.loadVehicleHistory({ vehicle_id: vehicleId });
+    const historySegment = history.find(
+      (h: any) =>
+        new Date(h.started_at).getTime() <= violatedTime && new Date(h.ended_at).getTime() >= violatedTime,
+    );
+
     // So sánh theo thời gian (Supabase trả timestamptz dạng +00:00, không so chuỗi được)
-    const rental = (items || []).find(
-      (i: any) =>
-        i.actual_pickup_at &&
-        new Date(i.actual_pickup_at).getTime() <= violatedTime &&
-        (!i.actual_return_at || new Date(i.actual_return_at).getTime() >= violatedTime),
-    ) as any;
+    let rental: any = historySegment
+      ? { item_id: historySegment.item_id, agreement_id: historySegment.agreement_id, agreement: historySegment.agreement }
+      : (items || []).find(
+          (i: any) =>
+            i.actual_pickup_at &&
+            new Date(i.actual_pickup_at).getTime() <= violatedTime &&
+            (!i.actual_return_at || new Date(i.actual_return_at).getTime() >= violatedTime),
+        );
+    if (rental && !historySegment) {
+      // Xe hiện tại của hạng mục chỉ thuộc về khách từ lần đổi xe gần nhất
+      const itemHistory = await this.loadVehicleHistory({ item_id: rental.item_id });
+      const currentSince = itemHistory.reduce(
+        (max: number, h: any) => Math.max(max, new Date(h.ended_at).getTime() || 0),
+        0,
+      );
+      if (currentSince > violatedTime) rental = undefined;
+    }
     const customerId = rental?.agreement?.customer_id;
     if (!rental || !customerId) {
       return false; // Vi phạm ngoài thời gian thuê -> trách nhiệm của công ty, không sinh nợ khách

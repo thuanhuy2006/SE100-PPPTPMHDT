@@ -36,6 +36,7 @@ function createMockSupabase(initialState?: Partial<Record<string, any[]>>) {
     transfer_order_items: [],
     receivable_debts: [],
     incident_reports: [],
+    rental_item_vehicle_history: [],
     payment_transactions: [],
     ...(initialState || {}),
   };
@@ -119,6 +120,7 @@ function createMockSupabase(initialState?: Partial<Record<string, any[]>>) {
                 payment_transactions: 'transaction_id',
                 receivable_debts: 'debt_id',
                 incident_reports: 'incident_id',
+                rental_item_vehicle_history: 'history_id',
               };
               const pk = pkMap[table] || 'id';
               const record = {
@@ -728,6 +730,8 @@ describe('RentalAgreementsService', () => {
         'vehicles:{"status":"RENTED"}',
         'rental_agreement_items:{"vehicle_id":"v-ab-1","model_id":"m-airblade","checkout_odometer":2000}',
         'vehicles:{"status":"MAINTENANCE"}',
+        // BE1-24: lưu đoạn khách giữ xe cũ trong cùng kế hoạch
+        'rental_item_vehicle_history:{"agreement_id":"ag-sw2","item_id":"item-sw2","vehicle_id":"v-vis-1","started_at":"2026-10-01T00:00:00.000Z","ended_at":"2026-10-01T00:00:00.000Z","start_odometer":null,"end_odometer":null,"reason":null}',
         'rental_agreements:{"status":"CHECKED_OUT"}',
       ],
     );
@@ -1724,6 +1728,41 @@ describe('RentalAgreementsService', () => {
       const unpaid = withPromo('PENDING_DEPOSIT');
       await svc(unpaid).cancelBooking('ag-pr', 'Đổi kế hoạch', 'CUSTOMER_CANCELLED');
       assert.equal(unpaid.db.promotions[0].used_count, 5);
+    });
+  });
+  describe('BE1-24: swapping a vehicle mid-trip keeps the old vehicle period in a history table', () => {
+    it('records the old vehicle, its start (pickup or previous swap) and the swap time', async () => {
+      const mock = createMockSupabase({
+        rental_agreements: [
+          {
+            agreement_id: 'ag-h', customer_id: 'cust-1', pickup_branch_id: 'bA', return_branch_id: 'bA',
+            expected_pickup_at: '2026-09-29T01:00:00Z', expected_return_at: '2026-10-05T01:00:00Z', status: 'CHECKED_OUT',
+          },
+        ],
+        rental_agreement_items: [
+          { item_id: 'it-h', agreement_id: 'ag-h', model_id: 'm-vision', vehicle_id: 'v-vis-1', daily_price: 150000, rental_days: 6, checkout_odometer: 1200, actual_pickup_at: '2026-09-29T01:00:00Z', status: 'CHECKED_OUT' },
+        ],
+      });
+      mock.db.vehicles.find((v) => v.vehicle_id === 'v-vis-1')!.status = 'RENTED';
+      const service = new RentalAgreementsService(mock.supabaseService as any, mock.promotionsService as any, mock.customersService as any);
+
+      await service.swapVehicle('ag-h', { item_id: 'it-h', new_vehicle_id: 'v-ab-1', reason: 'Hỏng phanh' });
+      const [first] = mock.db.rental_item_vehicle_history;
+      assert.equal(first.vehicle_id, 'v-vis-1');
+      assert.equal(first.item_id, 'it-h');
+      assert.equal(first.started_at, '2026-09-29T01:00:00Z');
+      assert.equal(first.ended_at, FIXED_NOW.toISOString());
+      assert.equal(first.start_odometer, 1200);
+      assert.equal(first.reason, 'Hỏng phanh');
+
+      // Đổi lần hai: đoạn của xe thứ hai bắt đầu từ lần đổi trước
+      jest.setSystemTime(new Date('2026-10-02T00:00:00Z'));
+      mock.db.vehicles.find((v) => v.vehicle_id === 'v-vis-1')!.status = 'AVAILABLE';
+      await service.swapVehicle('ag-h', { item_id: 'it-h', new_vehicle_id: 'v-vis-1' });
+      const second = mock.db.rental_item_vehicle_history[1];
+      assert.equal(second.vehicle_id, 'v-ab-1');
+      assert.equal(second.started_at, FIXED_NOW.toISOString());
+      assert.equal(second.ended_at, '2026-10-02T00:00:00.000Z');
     });
   });
 });
