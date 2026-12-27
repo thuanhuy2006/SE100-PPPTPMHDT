@@ -13,30 +13,160 @@ import {
   FileText,
   RotateCcw,
 } from 'lucide-react';
-import { fetchDashboardSummary } from '@/services/report.service';
+import { fetchDashboardSummary, fetchSchedulerAlerts } from '@/services/report.service';
 import { fetchBranches, fetchBranchCapacity } from '@/services/branch.service';
 import { fetchRentalAgreements } from '@/services/rental.service';
+import { getAdminUser, getLockedBranchId } from '@/services/api-client';
 import { IS_DEMO_MODE, resetDemoDb } from '@/services/demo-store';
-import { AGREEMENT_STATUS_META, StatusBadge } from '@/lib/labels';
+import { AGREEMENT_STATUS_META, DEBT_TYPE_META, StatusBadge } from '@/lib/labels';
+import { AlertBanner } from '@/components/AlertBanner';
 import ConfirmModal from '@/components/ConfirmModal';
 import { useToast } from '@/components/ToastProvider';
 import type {
   DashboardSummaryResponse,
   Branch,
   BranchCapacityResponse,
+  ReceivableDebt,
   RentalAgreement,
+  SchedulerAlertsSummary,
+  Vehicle,
 } from '@shared/types';
+
+const DAY_MS = 86_400_000;
+const ALERT_ROWS_SHOWN = 4;
+/** Mốc backend dùng khi xe chưa khai báo maintenance_interval_km */
+const DEFAULT_MAINTENANCE_KM = 2000;
+
+interface AlertCard {
+  title: string;
+  href: string;
+  rows: { key: string; title: string; detail: string; urgent: boolean; href?: string }[];
+}
+
+const formatDay = (day: string) => new Date(`${day.slice(0, 10)}T00:00:00`).toLocaleDateString('vi-VN');
+
+function describeLateness(expectedReturnAt: string): string {
+  const hours = Math.floor((Date.now() - new Date(expectedReturnAt).getTime()) / 3_600_000);
+  if (hours < 1) return 'Trễ dưới 1 giờ';
+  return hours < 24 ? `Trễ ${hours} giờ` : `Trễ ${Math.floor(hours / 24)} ngày`;
+}
+
+/** [FE-ADMIN-18] Xếp các cảnh báo gấp nhất lên đầu mỗi nhóm */
+function buildAlertCards(
+  alerts: SchedulerAlertsSummary,
+  branches: Branch[],
+  agreements: RentalAgreement[],
+): AlertCard[] {
+  const branchName = (id: string) => branches.find((b) => b.branch_id === id)?.branch_name || 'Chưa rõ trạm';
+  const customerName = (agreementId?: string | null) =>
+    agreements.find((a) => a.agreement_id === agreementId)?.customer?.full_name;
+  const todayMs = Date.parse(new Date().toLocaleDateString('en-CA'));
+
+  const insurance = (alerts.insuranceExpiring as (Vehicle & { insurance_expiry_date: string })[])
+    .map((v) => ({
+      v,
+      daysLeft: Math.round((Date.parse(v.insurance_expiry_date.slice(0, 10)) - todayMs) / DAY_MS),
+    }))
+    .sort((a, b) => a.daysLeft - b.daysLeft);
+
+  const maintenance = (alerts.maintenanceDue as Vehicle[])
+    .map((v) => ({
+      v,
+      overKm:
+        Number(v.odometer) -
+        (Number(v.last_maintenance_odo) || 0) -
+        (Number(v.maintenance_interval_km) || DEFAULT_MAINTENANCE_KM),
+    }))
+    .sort((a, b) => b.overKm - a.overKm);
+
+  const overdue = [...(alerts.overdueAgreements as RentalAgreement[])].sort((a, b) =>
+    a.expected_return_at.localeCompare(b.expected_return_at),
+  );
+  const debts = [...(alerts.overdueDebts as (ReceivableDebt & { due_date: string })[])].sort((a, b) =>
+    a.due_date.localeCompare(b.due_date),
+  );
+
+  return [
+    {
+      title: 'Quá hạn trả xe',
+      href: '/rentals',
+      rows: overdue.map((ag) => ({
+        key: ag.agreement_id,
+        title: customerName(ag.agreement_id) || `#${ag.agreement_id.slice(0, 8).toUpperCase()}`,
+        detail: `${describeLateness(ag.expected_return_at)} · trả tại ${branchName(ag.return_branch_id)}`,
+        urgent: true,
+        href: `/rentals?q=${ag.agreement_id}`,
+      })),
+    },
+    {
+      title: 'Công nợ quá hạn',
+      href: '/debts',
+      rows: debts.map((d) => ({
+        key: d.debt_id,
+        title: `${Number(d.amount).toLocaleString('vi-VN')} đ · ${DEBT_TYPE_META[d.debt_type]?.label || d.debt_type}`,
+        detail: `${customerName(d.agreement_id) || 'Khách hàng'} · hạn trả ${formatDay(d.due_date)}`,
+        urgent: true,
+      })),
+    },
+    {
+      title: 'Bảo hiểm xe',
+      href: '/fleet/vehicles',
+      rows: insurance.map(({ v, daysLeft }) => ({
+        key: v.vehicle_id,
+        title: v.license_plate,
+        detail: `${
+          daysLeft < 0
+            ? `Đã hết hạn ${formatDay(v.insurance_expiry_date)}`
+            : daysLeft === 0
+              ? 'Hết hạn hôm nay'
+              : `Còn ${daysLeft} ngày`
+        } · ${branchName(v.current_branch_id)}`,
+        urgent: daysLeft < 0,
+      })),
+    },
+    {
+      title: 'Đến hạn bảo dưỡng',
+      href: '/fleet/vehicles',
+      rows: maintenance.map(({ v, overKm }) => ({
+        key: v.vehicle_id,
+        title: v.license_plate,
+        detail: `${overKm > 0 ? `Quá mốc ${overKm.toLocaleString('vi-VN')} km` : 'Vừa đến mốc'} · ${branchName(v.current_branch_id)}`,
+        urgent: false,
+      })),
+    },
+  ];
+}
 
 export default function AdminDashboardPage() {
   const toast = useToast();
   const [loading, setLoading] = useState(true);
-  const [backendOnline, setBackendOnline] = useState<boolean | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
 
   const [summary, setSummary] = useState<DashboardSummaryResponse | null>(null);
   const [branches, setBranches] = useState<Branch[]>([]);
-  const [capacity, setCapacity] = useState<BranchCapacityResponse | null>(null);
+  /** capacity = null: không tải được sức chứa của trạm đó */
+  const [capacities, setCapacities] = useState<
+    { branch: Branch; capacity: BranchCapacityResponse | null }[]
+  >([]);
   const [activeAgreements, setActiveAgreements] = useState<RentalAgreement[]>([]);
+  const [alerts, setAlerts] = useState<SchedulerAlertsSummary | null>(null);
+  const [alertsError, setAlertsError] = useState<string | null>(null);
+  const [canSeeAlerts, setCanSeeAlerts] = useState(false);
+
+  const loadAlerts = async () => {
+    // Backend không cho STAFF xem; chế độ demo không có tác vụ định kỳ nên không có cảnh báo
+    const allowed = !IS_DEMO_MODE && ['ADMIN', 'MANAGER'].includes(getAdminUser()?.role);
+    setCanSeeAlerts(allowed);
+    if (!allowed) return;
+    try {
+      setAlerts(await fetchSchedulerAlerts());
+      setAlertsError(null);
+    } catch (err: any) {
+      setAlerts(null);
+      setAlertsError(err.message || 'Lỗi không xác định');
+    }
+  };
 
   const loadData = async () => {
     setLoading(true);
@@ -47,24 +177,37 @@ export default function AdminDashboardPage() {
         fetchRentalAgreements(),
       ]);
       setSummary(summaryData);
-      setBackendOnline(true);
       setBranches(branchList || []);
       setActiveAgreements(agreements || []);
+      setLoadError(null);
 
-      if (branchList && branchList.length > 0) {
-        const cap = await fetchBranchCapacity(branchList[0].branch_id);
-        setCapacity(cap);
-      }
-    } catch {
-      setBackendOnline(false);
+      // ADMIN xem mọi chi nhánh; quản lý, nhân viên chỉ xem chi nhánh mình
+      const lockedId = getLockedBranchId();
+      const visible = (branchList || []).filter((b) => !lockedId || b.branch_id === lockedId);
+      const results = await Promise.allSettled(visible.map((b) => fetchBranchCapacity(b.branch_id)));
+      setCapacities(
+        results.map((res, i) => ({
+          branch: visible[i],
+          capacity: res.status === 'fulfilled' ? res.value : null,
+        })),
+      );
+    } catch (err: any) {
+      setLoadError(err.message || 'Lỗi không xác định');
     } finally {
       setLoading(false);
     }
   };
 
-  useEffect(() => {
+  const refresh = () => {
     loadData();
+    loadAlerts();
+  };
+
+  useEffect(() => {
+    refresh();
   }, []);
+
+  const alertCards = alerts ? buildAlertCards(alerts, branches, activeAgreements) : [];
 
   const pendingPickupCount = activeAgreements.filter((a) => a.status === 'CONFIRMED').length;
   const activeCount = activeAgreements.filter((a) =>
@@ -95,7 +238,7 @@ export default function AdminDashboardPage() {
             </button>
           )}
           <button
-            onClick={loadData}
+            onClick={refresh}
             disabled={loading}
             className="h-10 px-3 rounded-md bg-canvas border border-hairline hover:bg-surface-soft text-ink text-sm font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
           >
@@ -111,6 +254,12 @@ export default function AdminDashboardPage() {
           </Link>
         </div>
       </div>
+
+      {loadError && (
+        <AlertBanner variant="danger" title="Không tải được số liệu tổng quan">
+          {loadError}
+        </AlertBanner>
+      )}
 
       {/* KPI Section */}
       <section className="space-y-4">
@@ -202,6 +351,65 @@ export default function AdminDashboardPage() {
         </div>
       </section>
 
+      {/* Cảnh báo tự động (FE-ADMIN-18) */}
+      {canSeeAlerts && (
+        <section className="space-y-3.5">
+          <h2 className="text-base font-semibold text-ink">Cảnh báo cần xử lý</h2>
+          {alertsError ? (
+            <AlertBanner variant="danger" title="Không tải được cảnh báo">
+              {alertsError}
+            </AlertBanner>
+          ) : !alerts ? (
+            <p className="text-xs text-subtle">Đang tải cảnh báo...</p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+              {alertCards.map((card) => (
+                <div
+                  key={card.title}
+                  className="bg-canvas border border-hairline rounded-md p-5 shadow-subtle flex flex-col gap-3"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-ink">{card.title}</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-sm border text-xs font-medium tabular-nums ${
+                        card.rows.length === 0
+                          ? 'bg-success-bg text-success border-success-border'
+                          : card.rows.some((r) => r.urgent)
+                            ? 'bg-danger-bg text-danger border-danger-border'
+                            : 'bg-warning-bg text-warning border-warning-border'
+                      }`}
+                    >
+                      {card.rows.length}
+                    </span>
+                  </div>
+                  {card.rows.length === 0 ? (
+                    <p className="text-xs text-subtle">Không có mục nào.</p>
+                  ) : (
+                    <ul className="space-y-2 text-xs">
+                      {card.rows.slice(0, ALERT_ROWS_SHOWN).map((row) => (
+                        <li key={row.key}>
+                          <Link href={row.href || card.href} className="block font-medium text-ink hover:underline">
+                            {row.title}
+                          </Link>
+                          <span className={`block mt-0.5 ${row.urgent ? 'text-danger' : 'text-muted'}`}>
+                            {row.detail}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {card.rows.length > ALERT_ROWS_SHOWN && (
+                    <Link href={card.href} className="mt-auto text-xs text-link hover:underline font-medium">
+                      Còn {card.rows.length - ALERT_ROWS_SHOWN} mục khác
+                    </Link>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Active Agreements Table */}
       <section className="space-y-3.5">
         <div className="flex items-center justify-between">
@@ -278,33 +486,46 @@ export default function AdminDashboardPage() {
 
       {/* Capacity & Transfers */}
       <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="bg-canvas border border-hairline rounded-md p-5 space-y-3 shadow-subtle">
-          <div className="flex justify-between items-center text-xs">
-            <span className="font-semibold text-ink">
-              {branches[0]?.branch_name || 'Trạm chính'}
-            </span>
-            <span className="text-subtle font-mono tabular-nums">
-              {capacity
-                ? `${capacity.currentCount} / ${capacity.maxCapacity} xe (${Math.round((capacity.currentCount / Math.max(1, capacity.maxCapacity)) * 100)}%)`
-                : '0 xe'}
-            </span>
-          </div>
-          <div className="w-full h-2.5 rounded-full bg-surface-strong overflow-hidden">
-            <div
-              className="h-full bg-success-border rounded-full transition-all duration-300"
-              style={{
-                width:
-                  capacity && capacity.maxCapacity > 0
-                    ? `${Math.min(100, Math.round((capacity.currentCount / Math.max(1, capacity.maxCapacity)) * 100))}%`
-                    : '0%',
-              }}
-            />
-          </div>
-          <p className="text-xs text-subtle">
-            {capacity
-              ? `Còn trống ${capacity.remainingSlots} chỗ đỗ tại bãi (ngưỡng cảnh báo 85%).`
-              : 'Bãi xe hoạt động bình thường.'}
-          </p>
+        <div className="bg-canvas border border-hairline rounded-md p-5 space-y-5 shadow-subtle">
+          <h2 className="text-sm font-semibold text-ink">Sức chứa bãi xe</h2>
+          {capacities.length === 0 && (
+            <p className="text-xs text-subtle">{loading ? 'Đang tải sức chứa...' : 'Chưa có dữ liệu sức chứa.'}</p>
+          )}
+          {capacities.map(({ branch, capacity }) => {
+            const threshold = Number(branch.target_capacity_rate) || 85;
+            const rate = capacity
+              ? Math.round((capacity.currentCount / Math.max(1, capacity.maxCapacity)) * 100)
+              : 0;
+            return (
+              <div key={branch.branch_id} className="space-y-2">
+                <div className="flex justify-between items-center gap-3 text-xs">
+                  <span className="font-medium text-ink">{branch.branch_name}</span>
+                  {capacity && (
+                    <span className="text-subtle font-mono tabular-nums shrink-0">
+                      {capacity.currentCount} / {capacity.maxCapacity} xe ({rate}%)
+                    </span>
+                  )}
+                </div>
+                {capacity ? (
+                  <>
+                    <div className="w-full h-2.5 rounded-full bg-surface-strong overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${
+                          rate >= 100 ? 'bg-danger' : rate >= threshold ? 'bg-warning-border' : 'bg-success-border'
+                        }`}
+                        style={{ width: `${Math.min(100, rate)}%` }}
+                      />
+                    </div>
+                    <p className="text-xs text-subtle">
+                      Còn trống {capacity.remainingSlots} chỗ đỗ (ngưỡng cảnh báo {threshold}%).
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-xs text-danger">Không tải được sức chứa của trạm này.</p>
+                )}
+              </div>
+            );
+          })}
         </div>
 
         <div className="bg-canvas border border-hairline rounded-md p-5 flex items-center justify-between shadow-subtle">
@@ -344,7 +565,7 @@ export default function AdminDashboardPage() {
         onConfirm={() => {
           resetDemoDb();
           setResetConfirmOpen(false);
-          loadData();
+          refresh();
           toast.success('Đã khôi phục dữ liệu mẫu Đà Lạt', 'Toàn bộ hợp đồng, xe và công nợ đã trở về trạng thái ban đầu.');
         }}
       />
