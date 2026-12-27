@@ -12,7 +12,10 @@ import { StorageService, SignedUploadUrlResult } from '../../core/supabase/stora
 import { pgrstQuote } from '../../core/supabase/postgrest-filter';
 import { CreateCustomerDto } from './dto/create-customer.dto';
 import { UpdateCustomerDto } from './dto/update-customer.dto';
-import { isKycComplete } from '../rental-agreements/rental-domain.engine';
+import {
+  isKycComplete,
+  validateCustomerLegalAndLicenseEligibility,
+} from '../rental-agreements/rental-domain.engine';
 
 const KYC_IMAGE_FIELDS = [
   'id_front_image_url',
@@ -101,12 +104,22 @@ export class CustomersService {
 
         if (!error && data) return data;
       }
-    } catch {}
+    } catch {
+      // Lỗi truy vấn coi như chưa có hồ sơ khách
+    }
 
     return null;
   }
 
+  private originalVerifiedError(): BadRequestException {
+    return new BadRequestException(
+      'Chỉ đặt được ORIGINAL_VERIFIED qua chức năng đối chiếu bản gốc (verify-original)',
+    );
+  }
+
   async create(dto: CreateCustomerDto): Promise<any> {
+    if (dto.kyc_status === 'ORIGINAL_VERIFIED') throw this.originalVerifiedError();
+
     const client = this.supabaseService.getClient();
     if (!client) {
       throw new BadRequestException('Kết nối CSDL Supabase chưa sẵn sàng');
@@ -131,6 +144,7 @@ export class CustomersService {
     };
     if (dto.user_id) insertPayload.user_id = dto.user_id;
     if (dto.license_class) insertPayload.license_class = dto.license_class;
+    if (dto.kyc_status) insertPayload.kyc_status = dto.kyc_status;
 
     const { data, error } = await client
       .from('customers')
@@ -248,7 +262,16 @@ export class CustomersService {
       (f) => f in dto && (dto as any)[f] !== undefined && (dto as any)[f] !== null && String((dto as any)[f]).trim() !== '',
     );
     const isCustomerCaller = Boolean(callerUser && callerUser.role === 'CUSTOMER');
-    const existing = hasKycImageUpdate || isCustomerCaller ? await this.findOne(customerId) : null;
+    const wantsOriginalVerified = dto.kyc_status === 'ORIGINAL_VERIFIED';
+    const existing =
+      hasKycImageUpdate || isCustomerCaller || wantsOriginalVerified
+        ? await this.findOne(customerId)
+        : null;
+
+    // [BE3-21] Form sửa hồ sơ gửi lại trạng thái cũ thì cho qua; nâng lên ORIGINAL_VERIFIED phải qua verify-original
+    if (!isCustomerCaller && wantsOriginalVerified && existing?.kyc_status !== 'ORIGINAL_VERIFIED') {
+      throw this.originalVerifiedError();
+    }
 
     // [BE3-11] Chỉ nhận đường dẫn ảnh KYC nằm trong thư mục của chính khách hàng đó (user_id/ hoặc customer_id/)
     if (hasKycImageUpdate && existing) {
@@ -265,9 +288,11 @@ export class CustomersService {
       }
     }
 
-    // Authorization check: If caller is CUSTOMER, strip is_restricted to prevent self-unblocking
+    // Khách không được tự mở khóa, tự duyệt KYC hay gắn hồ sơ sang tài khoản khác
     if (isCustomerCaller && existing) {
       delete updatePayload.is_restricted;
+      delete updatePayload.kyc_status;
+      delete updatePayload.user_id;
       // Khách tự khai: đủ giấy tờ -> PRE_VERIFIED, thiếu -> PENDING. Giữ ORIGINAL_VERIFIED nếu không đổi giấy tờ.
       const docChanged = KYC_DOC_FIELDS.some(
         (f) => f in dto && (dto as any)[f] !== undefined && (dto as any)[f] !== existing[f],
@@ -363,9 +388,14 @@ export class CustomersService {
     };
   }
 
+  /**
+   * [BE3-25] Dùng chung validateCustomerLegalAndLicenseEligibility với lúc đặt xe để hai nơi cho cùng kết quả.
+   * Không truyền `trip` thì xét hồ sơ tại thời điểm hiện tại, chưa xét phân khối theo dòng xe.
+   */
   async checkEligibility(
     customerId: string,
     callerUser?: any,
+    trip: { pickupAt?: string; returnAt?: string; modelIds?: string[]; models?: any[] } = {},
   ): Promise<{ eligible: boolean; reason?: string; debts?: any[] }> {
     this.assertCustomerAccess(customerId, callerUser);
     try {
@@ -384,25 +414,29 @@ export class CustomersService {
         return { eligible: false, reason: 'Không tìm thấy hồ sơ khách hàng' };
       }
 
-      if (customer.is_restricted) {
-        return {
-          eligible: false,
-          reason: 'Tài khoản khách hàng đang bị tạm khóa do vi phạm chính sách trước đây',
-        };
+      let models = trip.models ?? [];
+      if (!trip.models && trip.modelIds?.length) {
+        const { data, error } = await client
+          .from('vehicle_models')
+          .select('model_id, model_name, displacement, vehicle_type')
+          .in('model_id', trip.modelIds);
+        if (error) throw error;
+        models = data || [];
       }
 
       const unpaidDebts = (customer.receivable_debts || []).filter(
         (d: any) => d.status === 'UNPAID' || d.status === 'OVERDUE',
       );
-      if (unpaidDebts.length > 0) {
-        return {
-          eligible: false,
-          reason: 'Khách hàng có khoản nợ bồi thường vi phạm chưa thanh toán',
-          debts: unpaidDebts,
-        };
-      }
+      const pickupAt = trip.pickupAt ?? new Date().toISOString();
+      const result = validateCustomerLegalAndLicenseEligibility({
+        customer,
+        unpaidDebts,
+        models,
+        pickupAt,
+        returnAt: trip.returnAt ?? pickupAt,
+      });
 
-      return { eligible: true };
+      return unpaidDebts.length > 0 ? { ...result, debts: unpaidDebts } : result;
     } catch {
       return { eligible: false, reason: 'Lỗi truy vấn CSDL Supabase' };
     }

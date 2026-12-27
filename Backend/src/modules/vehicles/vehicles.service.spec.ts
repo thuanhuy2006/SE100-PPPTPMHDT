@@ -42,6 +42,7 @@ describe('VehiclesService (Physical Fleet Management)', () => {
           }),
           update: jest.fn().mockReturnValue({
             eq: jest.fn().mockReturnValue({
+              eq: jest.fn().mockReturnThis(),
               select: jest.fn().mockReturnValue({
                 single: jest.fn().mockResolvedValue({
                   data: {

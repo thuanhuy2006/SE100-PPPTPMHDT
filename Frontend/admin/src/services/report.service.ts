@@ -60,22 +60,33 @@ export async function fetchRevenueByBranch(
 ): Promise<RevenueByBranchResponse[]> {
   if (IS_DEMO_MODE) {
     const db = loadDemoDb();
-    const revenueMap = new Map<string, number>();
-    for (const ag of db.agreements) {
-      if (!['CONFIRMED', 'CHECKED_OUT', 'COMPLETED'].includes(ag.status)) continue;
-      if (startDate && ag.created_at < startDate) continue;
-      if (endDate && ag.created_at > endDate) continue;
-      const amount = Number(ag.total_rental_amount) - Number(ag.discount_amount || 0);
-      revenueMap.set(
-        ag.pickup_branch_id,
-        (revenueMap.get(ag.pickup_branch_id) || 0) + Math.max(0, amount),
+    return db.branches.map((b) => {
+      const agreements = db.agreements.filter(
+        (ag) =>
+          ag.pickup_branch_id === b.branch_id &&
+          ['CONFIRMED', 'CHECKED_OUT', 'COMPLETED'].includes(ag.status) &&
+          (!startDate || ag.created_at >= startDate) &&
+          (!endDate || ag.created_at <= endDate),
       );
-    }
-    return db.branches.map((b) => ({
-      branch_id: b.branch_id,
-      branch_name: b.branch_name,
-      total_revenue: revenueMap.get(b.branch_id) || 0,
-    }));
+      const gross = agreements.reduce((s, ag) => s + Number(ag.total_rental_amount), 0);
+      const discount = agreements.reduce((s, ag) => s + Number(ag.discount_amount || 0), 0);
+      const net = agreements.reduce(
+        (s, ag) => s + Math.max(0, Number(ag.total_rental_amount) - Number(ag.discount_amount || 0)),
+        0,
+      );
+      return {
+        branch_id: b.branch_id,
+        branch_name: b.branch_name,
+        total_revenue: net,
+        agreements_count: agreements.length,
+        gross_revenue: gross,
+        discount_amount: discount,
+        net_revenue: net,
+        // Bản demo không mô phỏng hoàn tiền
+        refund_amount: 0,
+        collected_amount: net,
+      };
+    });
   }
 
   const params = new URLSearchParams();

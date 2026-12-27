@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { ForbiddenException } from '@nestjs/common';
+import { ForbiddenException, InternalServerErrorException } from '@nestjs/common';
 import {
   SchedulerService,
   getVietnamDateKey,
@@ -106,7 +106,50 @@ describe('SchedulerService (Cron Job 15m Expiration, Daily VN Schedule & Scoped 
     expect(mockRentalService.cancelBooking).not.toHaveBeenCalled();
   });
 
-  describe('BE2-08, BE2-13 #5, BE2-17 & BE2-18: Cron jobs & Manager Alerts', () => {
+  describe('BE2-08, BE2-13 #5, BE2-17, BE2-18 & BE2-24: Cron jobs, VNPAY cleanup & Alerts', () => {
+    it('[BE2-24] Cảnh báo bảo hiểm tính cả xe ĐÃ hết hạn (không giới hạn gte hôm nay) và loại xe DECOMMISSIONED', async () => {
+      const calls: any[] = [];
+      mockSupabaseService.getClient.mockReturnValue({
+        from: () =>
+          chainResolving(
+            {
+              data: [
+                { vehicle_id: 'v-old', license_plate: '59A1-00001', insurance_expiry_date: '2026-01-01' },
+                { vehicle_id: 'v-soon', license_plate: '59A1-00002', insurance_expiry_date: '2027-01-02' },
+              ],
+              error: null,
+            },
+            calls,
+          ),
+      });
+
+      const list = await service.checkInsuranceExpiryWarnings();
+
+      expect(list.map((v) => v.vehicle_id)).toEqual(['v-old', 'v-soon']);
+      expect(calls).toContainEqual(['neq', 'status', 'DECOMMISSIONED']);
+      expect(calls.some((c) => c[0] === 'gte' && c[1] === 'insurance_expiry_date')).toBe(false);
+    });
+
+    it('[BE2-24] Lỗi truy vấn DB trong getAlertsSummary báo lỗi 500 rõ ràng, không lặng lẽ trả rỗng', async () => {
+      mockSupabaseService.getClient.mockReturnValue({
+        from: (table: string) =>
+          table === 'vehicles'
+            ? chainResolving({ data: null, error: { message: 'connection refused' } })
+            : chainResolving({ data: [], error: null }),
+      });
+
+      await expect(service.getAlertsSummary()).rejects.toBeInstanceOf(InternalServerErrorException);
+
+      mockSupabaseService.getClient.mockReturnValue({
+        from: (table: string) =>
+          table === 'receivable_debts'
+            ? chainResolving({ data: null, error: { message: 'permission denied' } })
+            : chainResolving({ data: [], error: null }),
+      });
+
+      await expect(service.getAlertsSummary()).rejects.toBeInstanceOf(InternalServerErrorException);
+    });
+
     it('Gắn cảnh báo bảo dưỡng khi odometer - last_maintenance_odo >= 2000', async () => {
       mockSupabaseService.getClient.mockReturnValue({
         from: () =>
@@ -159,12 +202,10 @@ describe('SchedulerService (Cron Job 15m Expiration, Daily VN Schedule & Scoped 
     });
 
     it('[BE2-17] Tính đúng thời điểm chạy hằng ngày cố định 08:00 giờ Việt Nam (UTC+7)', () => {
-      // 00:00 UTC = 07:00 VN -> còn đúng 1 tiếng tới 08:00 VN
       const beforeTarget = new Date('2026-12-23T00:00:00Z');
       expect(getVietnamDateKey(beforeTarget)).toBe('2026-12-23');
       expect(msUntilNextVietnamDailyRun(beforeTarget, 8, 0)).toBe(60 * 60 * 1000);
 
-      // 02:00 UTC = 09:00 VN -> đã qua 08:00 VN -> chờ 23 tiếng tới 08:00 VN hôm sau
       const afterTarget = new Date('2026-12-23T02:00:00Z');
       expect(msUntilNextVietnamDailyRun(afterTarget, 8, 0)).toBe(23 * 60 * 60 * 1000);
     });
@@ -172,9 +213,9 @@ describe('SchedulerService (Cron Job 15m Expiration, Daily VN Schedule & Scoped 
     it('[BE2-17] Chạy bù khi khởi động và chỉ chạy 1 lần mỗi ngày giờ Việt Nam', async () => {
       const runSpy = jest.spyOn(service, 'runDailyJobs').mockResolvedValue(undefined);
 
-      const first = await service.runDailyJobsIfNeeded(new Date('2026-12-23T03:00:00Z')); // 10:00 VN ngày 23
-      const secondSameDay = await service.runDailyJobsIfNeeded(new Date('2026-12-23T16:59:00Z')); // 23:59 VN ngày 23
-      const nextVnDay = await service.runDailyJobsIfNeeded(new Date('2026-12-23T17:01:00Z')); // 00:01 VN ngày 24
+      const first = await service.runDailyJobsIfNeeded(new Date('2026-12-23T03:00:00Z'));
+      const secondSameDay = await service.runDailyJobsIfNeeded(new Date('2026-12-23T16:59:00Z'));
+      const nextVnDay = await service.runDailyJobsIfNeeded(new Date('2026-12-23T17:01:00Z'));
 
       expect(first).toBe(true);
       expect(secondSameDay).toBe(false);
@@ -196,7 +237,7 @@ describe('SchedulerService (Cron Job 15m Expiration, Daily VN Schedule & Scoped 
       expect(intervals).toEqual([60 * 1000, 10 * 60 * 1000]);
       expect(timeouts[0]).toBeGreaterThan(0);
       expect(timeouts[0]).toBeLessThanOrEqual(24 * 60 * 60 * 1000);
-      expect(timeouts[1]).toBe(0); // startup catch-up
+      expect(timeouts[1]).toBe(0);
       expect(clearIntSpy).toHaveBeenCalledTimes(2);
       expect(clearToSpy).toHaveBeenCalledTimes(2);
 
@@ -216,7 +257,7 @@ describe('SchedulerService (Cron Job 15m Expiration, Daily VN Schedule & Scoped 
       expect(mockVehicleGpsService.evaluateSignalLostVehicles).toHaveBeenCalled();
     });
 
-    it('[BE2-13 #5] Chỉ đóng giao dịch VNPAY PENDING của đơn đã hủy SAU KHI link VNPAY hết hạn', async () => {
+    it('[BE2-13 #5 & BE2-24] Đóng mọi giao dịch VNPAY PENDING sau khi link hết hạn (kể cả đơn còn CONFIRMED/CHECKED_OUT) nhưng giữ nguyên link chưa hết hạn', async () => {
       const now = new Date('2026-12-23T10:30:00Z');
       const txUpdates: any[] = [];
 
@@ -228,21 +269,32 @@ describe('SchedulerService (Cron Job 15m Expiration, Daily VN Schedule & Scoped 
                 {
                   transaction_id: 'tx-still-valid',
                   agreement_id: 'agr-cancelled-1',
-                  expires_at: '2026-12-23T10:35:00Z', // chưa hết hạn link -> phải giữ PENDING
+                  transaction_type: 'DEPOSIT',
+                  expires_at: '2026-12-23T10:35:00Z', // chưa hết hạn link -> giữ PENDING
                   created_at: '2026-12-23T10:20:00Z',
                   agreement: { status: 'CANCELLED' },
                 },
                 {
-                  transaction_id: 'tx-expired',
+                  transaction_id: 'tx-expired-cancelled',
                   agreement_id: 'agr-cancelled-2',
-                  expires_at: '2026-12-23T10:15:00Z', // đã quá hạn link > 2 phút -> đóng CANCELLED
+                  transaction_type: 'DEPOSIT',
+                  expires_at: '2026-12-23T10:15:00Z', // đã quá hạn -> đóng
                   created_at: '2026-12-23T10:00:00Z',
                   agreement: { status: 'CANCELLED' },
                 },
                 {
+                  transaction_id: 'tx-abandoned-active',
+                  agreement_id: 'agr-confirmed-1',
+                  transaction_type: 'RENTAL_PAYMENT',
+                  expires_at: '2026-12-23T10:10:00Z', // đơn vẫn CONFIRMED nhưng link VNPAY đã hết hạn -> phải đóng (BE2-24)
+                  created_at: '2026-12-23T09:55:00Z',
+                  agreement: { status: 'CONFIRMED' },
+                },
+                {
                   transaction_id: 'tx-legacy-expired',
                   agreement_id: 'agr-cancelled-3',
-                  expires_at: null, // dòng cũ chưa có expires_at -> tính created_at + 15p
+                  transaction_type: 'DEPOSIT',
+                  expires_at: null,
                   created_at: '2026-12-23T09:00:00Z',
                   agreement: { status: 'CANCELLED', booking_expires_at: null },
                 },
@@ -268,11 +320,15 @@ describe('SchedulerService (Cron Job 15m Expiration, Daily VN Schedule & Scoped 
 
       const closed = await service.expireStalePendingVnPayTransactions(now);
 
-      expect(closed).toBe(2);
+      expect(closed).toBe(3);
       const closedIds = txUpdates.map(
         (u) => u.filters.find((f: any[]) => f[0] === 'transaction_id')?.[1],
       );
-      expect(closedIds).toEqual(['tx-expired', 'tx-legacy-expired']);
+      expect(closedIds).toEqual([
+        'tx-expired-cancelled',
+        'tx-abandoned-active',
+        'tx-legacy-expired',
+      ]);
       expect(closedIds).not.toContain('tx-still-valid');
       expect(txUpdates[0].payload.status).toBe('CANCELLED');
     });

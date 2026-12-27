@@ -1,5 +1,6 @@
 import { Injectable, InternalServerErrorException } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+import { toVietnamDateKey } from '../../core/time/vietnam-date';
 import type {
   BranchOccupancyItem,
   CashflowByMethodItem,
@@ -8,6 +9,7 @@ import type {
   ModelUtilizationItem,
   OperationsReportResponse,
   RevenueByBranchResponse,
+  RevenueByDayItem,
 } from '@shared/types';
 import {
   BranchScopedUser,
@@ -30,11 +32,33 @@ const REVENUE_AGREEMENT_STATUSES = [
   'COMPLETED',
 ];
 
-function toVietnamDateKey(iso: string): string {
-  const ts = new Date(iso).getTime();
-  if (Number.isNaN(ts)) return String(iso).slice(0, 10);
-  // Shift +7h to format YYYY-MM-DD in Asia/Ho_Chi_Minh without depending on OS tzdata
-  return new Date(ts + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+interface RevenueTotals {
+  agreements_count: number;
+  gross_revenue: number;
+  discount_amount: number;
+  net_revenue: number;
+  refund_amount: number;
+  collected_amount: number;
+}
+
+const emptyTotals = (): RevenueTotals => ({
+  agreements_count: 0,
+  gross_revenue: 0,
+  discount_amount: 0,
+  net_revenue: 0,
+  refund_amount: 0,
+  collected_amount: 0,
+});
+
+function roundTotals(t: RevenueTotals): RevenueTotals {
+  return {
+    agreements_count: t.agreements_count,
+    gross_revenue: Math.round(t.gross_revenue),
+    discount_amount: Math.round(t.discount_amount),
+    net_revenue: Math.round(t.net_revenue),
+    refund_amount: Math.round(t.refund_amount),
+    collected_amount: Math.round(t.collected_amount),
+  };
 }
 
 function normalizeStartBound(startDate?: string): string | undefined {
@@ -122,6 +146,123 @@ export class ReportsService {
   }
 
   /**
+   * [BE3-27] Nguồn số liệu chung của báo cáo doanh thu theo chi nhánh và theo ngày, nên hai báo cáo luôn khớp nhau.
+   * - gross / discount / net: theo hợp đồng, tính vào ngày tạo và chi nhánh nhận xe.
+   * - refund / collected (thực thu): theo giao dịch SUCCESS, tính vào ngày và chi nhánh của giao dịch,
+   *   cùng cách tính với cashflow.net_collected của báo cáo tài chính. Khoản hoàn PENDING chưa bị trừ.
+   * Không trừ hoàn tiền vào net_revenue: khi chấm dứt chuyến do lỗi xe, total_rental_amount đã được giảm sẵn.
+   */
+  private async aggregateRevenue(
+    filters: { branchId?: string | null; startDate?: string; endDate?: string },
+    keyOf: (branchId: string, createdAt: string) => string,
+  ): Promise<Map<string, RevenueTotals>> {
+    const startBound = normalizeStartBound(filters.startDate);
+    const endBound = normalizeEndBound(filters.endDate);
+    const client = this.supabaseService.getClient();
+    if (!client) {
+      throw new InternalServerErrorException('Kết nối CSDL Supabase chưa sẵn sàng');
+    }
+
+    let agReq = client
+      .from('rental_agreements')
+      .select('pickup_branch_id, total_rental_amount, discount_amount, status, created_at')
+      .in('status', REVENUE_AGREEMENT_STATUSES);
+    if (filters.branchId) agReq = agReq.eq('pickup_branch_id', filters.branchId);
+    if (startBound) agReq = agReq.gte('created_at', startBound);
+    if (endBound) agReq = agReq.lte('created_at', endBound);
+
+    let txReq = client
+      .from('payment_transactions')
+      .select('transaction_id, branch_id, transaction_type, amount, related_transaction_id, created_at')
+      .eq('status', 'SUCCESS');
+    if (filters.branchId) txReq = txReq.eq('branch_id', filters.branchId);
+    if (startBound) txReq = txReq.gte('created_at', startBound);
+    if (endBound) txReq = txReq.lte('created_at', endBound);
+
+    const [agRes, txRes] = await Promise.all([agReq, txReq]);
+    const error = agRes.error || txRes.error;
+    if (error) {
+      throw new InternalServerErrorException(`Không thể truy vấn doanh thu: ${error.message}`);
+    }
+
+    const totals = new Map<string, RevenueTotals>();
+    const bucketOf = (branchId: string, createdAt: string): RevenueTotals => {
+      const key = keyOf(branchId, createdAt);
+      if (!totals.has(key)) totals.set(key, emptyTotals());
+      return totals.get(key)!;
+    };
+
+    for (const ag of agRes.data || []) {
+      const bucket = bucketOf(ag.pickup_branch_id, ag.created_at);
+      const gross = Number(ag.total_rental_amount) || 0;
+      const discount = Number(ag.discount_amount) || 0;
+      bucket.agreements_count += 1;
+      bucket.gross_revenue += gross;
+      bucket.discount_amount += discount;
+      bucket.net_revenue += Math.max(0, gross - discount);
+    }
+
+    const transactions: any[] = txRes.data || [];
+    const txById = await this.loadTransactionTypes(client, transactions);
+    for (const tx of transactions) {
+      // Giao dịch không gắn chi nhánh chỉ có trong báo cáo tài chính toàn hệ thống
+      if (!tx.branch_id) continue;
+      const amount = Number(tx.amount) || 0;
+      let refund = 0;
+      let collected = 0;
+      if (INFLOW_TYPES.has(tx.transaction_type)) {
+        collected = amount;
+      } else if (tx.transaction_type === 'REFUND') {
+        refund = amount;
+        collected = -amount;
+      } else if (tx.transaction_type === 'REVERSAL') {
+        const reversesRefund =
+          txById.get(tx.related_transaction_id)?.transaction_type === 'REFUND';
+        refund = reversesRefund ? -amount : 0;
+        collected = reversesRefund ? amount : -amount;
+      } else {
+        continue;
+      }
+      const bucket = bucketOf(tx.branch_id, tx.created_at);
+      bucket.refund_amount += refund;
+      bucket.collected_amount += collected;
+    }
+
+    return totals;
+  }
+
+  /** Tra loại giao dịch gốc của các REVERSAL, kể cả khi giao dịch gốc nằm ngoài khoảng ngày đang lọc. */
+  private async loadTransactionTypes(client: any, transactions: any[]): Promise<Map<string, any>> {
+    const txById = new Map<string, any>();
+    for (const tx of transactions) {
+      if (tx.transaction_id) txById.set(tx.transaction_id, tx);
+    }
+
+    const missingOriginalIds = Array.from(
+      new Set(
+        transactions
+          .filter(
+            (tx) =>
+              tx.transaction_type === 'REVERSAL' &&
+              tx.related_transaction_id &&
+              !txById.has(tx.related_transaction_id),
+          )
+          .map((tx) => tx.related_transaction_id as string),
+      ),
+    );
+    if (missingOriginalIds.length > 0) {
+      const { data: relatedTxs } = await client
+        .from('payment_transactions')
+        .select('transaction_id, transaction_type')
+        .in('transaction_id', missingOriginalIds);
+      for (const rel of relatedTxs || []) {
+        if (rel.transaction_id) txById.set(rel.transaction_id, rel);
+      }
+    }
+    return txById;
+  }
+
+  /**
    * [REPORT-02] Revenue aggregation grouped by branch from Supabase
    */
   async getRevenueByBranch(
@@ -130,8 +271,6 @@ export class ReportsService {
     user?: BranchScopedUser,
   ): Promise<RevenueByBranchResponse[]> {
     const scopedBranchId = getRestrictedBranchId(user);
-    const startBound = normalizeStartBound(startDate);
-    const endBound = normalizeEndBound(endDate);
     const client = this.supabaseService.getClient();
     if (!client) {
       throw new InternalServerErrorException('Kết nối CSDL Supabase chưa sẵn sàng');
@@ -152,34 +291,21 @@ export class ReportsService {
       return [];
     }
 
-    let query = client
-      .from('rental_agreements')
-      .select('pickup_branch_id, total_rental_amount, status, created_at')
-      .in('status', REVENUE_AGREEMENT_STATUSES);
+    const totals = await this.aggregateRevenue(
+      { branchId: scopedBranchId, startDate, endDate },
+      (branchId) => branchId,
+    );
 
-    if (scopedBranchId) query = query.eq('pickup_branch_id', scopedBranchId);
-    if (startBound) query = query.gte('created_at', startBound);
-    if (endBound) query = query.lte('created_at', endBound);
-
-    const { data: agreements, error: agError } = await query;
-    if (agError) {
-      throw new InternalServerErrorException(
-        `Không thể truy vấn doanh thu theo chi nhánh: ${agError.message}`,
-      );
-    }
-
-    const revenueMap = new Map<string, number>();
-    for (const item of agreements || []) {
-      const bId = item.pickup_branch_id;
-      const amount = Number(item.total_rental_amount) || 0;
-      revenueMap.set(bId, (revenueMap.get(bId) || 0) + amount);
-    }
-
-    return branches.map((b: any) => ({
-      branch_id: b.branch_id,
-      branch_name: b.branch_name,
-      total_revenue: Math.round(revenueMap.get(b.branch_id) || 0),
-    }));
+    return branches.map((b: any) => {
+      const t = roundTotals(totals.get(b.branch_id) ?? emptyTotals());
+      return {
+        branch_id: b.branch_id,
+        branch_name: b.branch_name,
+        // Giữ tên cũ cho trang Báo cáo hiện tại; bằng net_revenue như báo cáo theo ngày
+        total_revenue: t.net_revenue,
+        ...t,
+      };
+    });
   }
 
   /**
@@ -188,77 +314,15 @@ export class ReportsService {
   async getRevenueByDay(
     filters: { branchId?: string; startDate?: string; endDate?: string } = {},
     user?: BranchScopedUser,
-  ): Promise<
-    Array<{
-      date: string;
-      agreements_count: number;
-      gross_revenue: number;
-      discount_amount: number;
-      net_revenue: number;
-    }>
-  > {
-    const effectiveBranchId = resolveScopedBranchId(user, filters.branchId);
-    const startBound = normalizeStartBound(filters.startDate);
-    const endBound = normalizeEndBound(filters.endDate);
-    const client = this.supabaseService.getClient();
-    if (!client) {
-      throw new InternalServerErrorException('Kết nối CSDL Supabase chưa sẵn sàng');
-    }
+  ): Promise<RevenueByDayItem[]> {
+    const totals = await this.aggregateRevenue(
+      { ...filters, branchId: resolveScopedBranchId(user, filters.branchId) },
+      (_branchId, createdAt) => toVietnamDateKey(createdAt),
+    );
 
-    let query = client
-      .from('rental_agreements')
-      .select('total_rental_amount, discount_amount, created_at')
-      .in('status', REVENUE_AGREEMENT_STATUSES);
-
-    if (effectiveBranchId) query = query.eq('pickup_branch_id', effectiveBranchId);
-    if (startBound) query = query.gte('created_at', startBound);
-    if (endBound) query = query.lte('created_at', endBound);
-
-    const { data: agreements, error } = await query.order('created_at', { ascending: true });
-    if (error) {
-      throw new InternalServerErrorException(
-        `Không thể truy vấn doanh thu theo ngày: ${error.message}`,
-      );
-    }
-
-    const byDate = new Map<
-      string,
-      {
-        date: string;
-        agreements_count: number;
-        gross_revenue: number;
-        discount_amount: number;
-        net_revenue: number;
-      }
-    >();
-
-    for (const ag of agreements || []) {
-      if (!ag.created_at) continue;
-      const dateKey = toVietnamDateKey(ag.created_at);
-      const gross = Number(ag.total_rental_amount) || 0;
-      const discount = Number(ag.discount_amount) || 0;
-      const entry = byDate.get(dateKey) || {
-        date: dateKey,
-        agreements_count: 0,
-        gross_revenue: 0,
-        discount_amount: 0,
-        net_revenue: 0,
-      };
-      entry.agreements_count += 1;
-      entry.gross_revenue += gross;
-      entry.discount_amount += discount;
-      entry.net_revenue += Math.max(0, gross - discount);
-      byDate.set(dateKey, entry);
-    }
-
-    return Array.from(byDate.values())
-      .sort((a, b) => a.date.localeCompare(b.date))
-      .map((item) => ({
-        ...item,
-        gross_revenue: Math.round(item.gross_revenue),
-        discount_amount: Math.round(item.discount_amount),
-        net_revenue: Math.round(item.net_revenue),
-      }));
+    return Array.from(totals, ([date, t]) => ({ date, ...roundTotals(t) })).sort((a, b) =>
+      a.date.localeCompare(b.date),
+    );
   }
 
   /**
@@ -543,33 +607,7 @@ export class ReportsService {
     const netRentalRevenue = Math.max(0, grossRentalRevenue - totalDiscountAmount);
 
     // 2. Cashflow reconciliation by payment method & surcharge revenue (net of REVERSAL)
-    const txById = new Map<string, any>();
-    for (const tx of transactions) {
-      if (tx.transaction_id) txById.set(tx.transaction_id, tx);
-    }
-
-    // Resolve original transactions referenced by REVERSALs even if they occurred outside the date filter
-    const missingOriginalIds = Array.from(
-      new Set(
-        transactions
-          .filter(
-            (tx) =>
-              tx.transaction_type === 'REVERSAL' &&
-              tx.related_transaction_id &&
-              !txById.has(tx.related_transaction_id),
-          )
-          .map((tx) => tx.related_transaction_id as string),
-      ),
-    );
-    if (missingOriginalIds.length > 0) {
-      const { data: relatedTxs } = await client
-        .from('payment_transactions')
-        .select('transaction_id, transaction_type')
-        .in('transaction_id', missingOriginalIds);
-      for (const rel of relatedTxs || []) {
-        if (rel.transaction_id) txById.set(rel.transaction_id, rel);
-      }
-    }
+    const txById = await this.loadTransactionTypes(client, transactions);
 
     const methodMap = new Map<string, CashflowByMethodItem>();
     for (const item of emptyByMethod()) {

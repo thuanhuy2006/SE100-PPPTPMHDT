@@ -20,7 +20,7 @@ export function stripBucketPrefix(rawPath: string, bucket: string): string {
 }
 
 export function isExternalOrInlineUrl(value: string): boolean {
-  return /^https?:\/\//i.test(value) || value.startsWith('data:');
+  return /^(https?:\/\/|data:)/i.test(value);
 }
 
 export function buildStorageObjectPath(params: {
@@ -107,12 +107,15 @@ export async function createSignedUploadUrl(
   client: any,
   bucket: string,
   objectPath: string,
+  options?: { upsert: boolean },
 ): Promise<SignedUploadUrlResponse> {
   if (!client?.storage || typeof client.storage.from !== 'function') {
     throw new ServiceUnavailableException('Supabase Storage chưa sẵn sàng');
   }
 
-  const { data, error } = await client.storage.from(bucket).createSignedUploadUrl(objectPath);
+  const { data, error } = await client.storage
+    .from(bucket)
+    .createSignedUploadUrl(objectPath, options);
   if (error || !data?.signedUrl) {
     throw new BadRequestException(
       `Không thể tạo link tải ảnh lên kho ${bucket}: ${error?.message || 'Unknown storage error'}`,

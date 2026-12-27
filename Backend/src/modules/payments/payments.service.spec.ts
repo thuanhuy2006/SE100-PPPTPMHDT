@@ -13,7 +13,7 @@ import { SupabaseService } from '../../core/supabase/supabase.service';
 import { RentalAgreementsService } from '../rental-agreements/rental-agreements.service';
 import { DebtsService } from '../debts/debts.service';
 
-describe('PaymentsService (Cash, Transfer & VNPAY Flow – BE2-13 & BE2-14)', () => {
+describe('PaymentsService (Cash, Transfer, VNPAY & Hardening – BE2-13, 14, 19, 20, 21, 22, 25)', () => {
   let service: PaymentsService;
   let mockSupabaseService: any;
   let mockRentalService: any;
@@ -23,10 +23,13 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow – BE2-13 & BE2-14)', ()
   let agreementRow: any;
   let debtRow: any;
   let otherUnpaidDebts: any[];
+  let otherUnpaidDebtsError: any;
+  let agreementTxHistory: any[];
   let insertedRows: any[];
   let updateCalls: any[];
   let rpcCalls: any[];
   let pendingUpdateAffects: number;
+  let rpcHandlerOverride: ((fn: string, args: any) => Promise<any>) | null;
 
   const signedCallback = (params: Record<string, string>, secret = 'TEST_SECRET') => {
     const signData = Object.keys(params)
@@ -51,18 +54,28 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow – BE2-13 & BE2-14)', ()
       agreement_id: 'agr-1',
       customer_id: 'c-1',
       pickup_branch_id: 'b-1',
-      return_branch_id: 'b-1',
+      return_branch_id: 'b-2',
       status: 'PENDING_DEPOSIT',
       deposit_amount: 150000,
       remaining_amount: 350000,
       booking_expires_at: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
     };
-    debtRow = { debt_id: 'debt-1', customer_id: 'c-1', amount: 500000, status: 'UNPAID' };
+    debtRow = {
+      debt_id: 'debt-1',
+      customer_id: 'c-1',
+      agreement_id: 'agr-1',
+      amount: 500000,
+      status: 'UNPAID',
+      agreement: { pickup_branch_id: 'b-1', return_branch_id: 'b-2' },
+    };
     otherUnpaidDebts = [];
+    otherUnpaidDebtsError = null;
+    agreementTxHistory = [];
     insertedRows = [];
     updateCalls = [];
     rpcCalls = [];
     pendingUpdateAffects = 1;
+    rpcHandlerOverride = null;
 
     const rowFor = (table: string) =>
       table === 'rental_agreements' ? agreementRow : table === 'receivable_debts' ? debtRow : txnRow;
@@ -71,6 +84,9 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow – BE2-13 & BE2-14)', ()
       getClient: jest.fn().mockReturnValue({
         rpc: jest.fn().mockImplementation((fn: string, args: any) => {
           rpcCalls.push({ fn, ops: args.p_ops });
+          if (rpcHandlerOverride) {
+            return rpcHandlerOverride(fn, args);
+          }
           if (pendingUpdateAffects === 0) {
             return Promise.resolve({
               data: null,
@@ -129,11 +145,18 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow – BE2-13 & BE2-14)', ()
                   row ? { data: row, error: null } : { data: null, error: { message: 'not found' } },
                 );
               }),
-              then: (resolve: any, reject: any) =>
-                Promise.resolve({
-                  data: table === 'receivable_debts' ? otherUnpaidDebts : [],
-                  error: null,
-                }).then(resolve, reject),
+              then: (resolve: any, reject: any) => {
+                if (table === 'receivable_debts') {
+                  return Promise.resolve({
+                    data: otherUnpaidDebtsError ? null : otherUnpaidDebts,
+                    error: otherUnpaidDebtsError,
+                  }).then(resolve, reject);
+                }
+                if (table === 'payment_transactions') {
+                  return Promise.resolve({ data: agreementTxHistory, error: null }).then(resolve, reject);
+                }
+                return Promise.resolve({ data: [], error: null }).then(resolve, reject);
+              },
             };
             return chain;
           }),
@@ -175,7 +198,7 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow – BE2-13 & BE2-14)', ()
     service = module.get<PaymentsService>(PaymentsService);
   });
 
-  describe('BE2-14: Direct Cash & Bank Transfer Atomic Write & Amount Validation', () => {
+  describe('BE2-14, BE2-21, BE2-22 & BE2-25: Direct Payments', () => {
     it('Tạo giao dịch tiền mặt cọc đúng số tiền -> ghi hợp đồng + giao dịch trong MỘT applyWritePlan', async () => {
       const res = await service.createPayment({
         agreement_id: 'agr-1',
@@ -203,6 +226,41 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow – BE2-13 & BE2-14)', ()
           values: expect.objectContaining({ status: 'SUCCESS', amount: 150000 }),
         }),
       ]);
+    });
+
+    it('[BE2-21] Thu tiền thuê tiền mặt khóa lạc quan theo remaining_amount cũ; đụng độ đồng thời trả 409', async () => {
+      agreementRow.status = 'CONFIRMED';
+      agreementRow.remaining_amount = 350000;
+
+      await service.createPayment({
+        agreement_id: 'agr-1',
+        amount: 200000,
+        payment_method: 'CASH',
+        transaction_type: 'RENTAL_PAYMENT',
+      });
+
+      expect(rpcCalls[0].ops[0]).toMatchObject({
+        op: 'update',
+        table: 'rental_agreements',
+        match: {
+          agreement_id: 'agr-1',
+          status: 'CONFIRMED',
+          remaining_amount: '350000.00',
+        },
+        min_rows: 1,
+        values: expect.objectContaining({ remaining_amount: 150000, payment_status: 'DEPOSITED' }),
+      });
+
+      // Mô phỏng lần thu đồng thời thứ hai thấy remaining_amount đã thay đổi -> DB báo WRITE_PLAN_GUARD -> 409
+      pendingUpdateAffects = 0;
+      await expect(
+        service.createPayment({
+          agreement_id: 'agr-1',
+          amount: 200000,
+          payment_method: 'CASH',
+          transaction_type: 'RENTAL_PAYMENT',
+        }),
+      ).rejects.toThrow(ConflictException);
     });
 
     it('[BE2-14] Trả 1.000 đ cho công nợ 500.000 đ bị từ chối (400), không ghi giao dịch và không thành PAID', async () => {
@@ -254,6 +312,57 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow – BE2-13 & BE2-14)', ()
           values: expect.objectContaining({ is_restricted: false }),
         }),
       ]);
+    });
+
+    it('[BE2-22] Lỗi đọc công nợ còn lại khi thu nợ phải ném lỗi và dừng lại (không mở khóa khách nhầm)', async () => {
+      otherUnpaidDebtsError = { message: 'database timeout' };
+
+      await expect(
+        service.createPayment({
+          debt_id: 'debt-1',
+          amount: 500000,
+          payment_method: 'CASH',
+          transaction_type: 'DEBT_PAYMENT',
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(rpcCalls).toHaveLength(0);
+    });
+
+    it('[BE2-25] Chặn hoàn tiền nhập tay vượt tổng tiền đã thu của hợp đồng và chặn phụ thu vượt hạn mức', async () => {
+      agreementTxHistory = [
+        { transaction_id: 't1', transaction_type: 'DEPOSIT', amount: 150000, status: 'SUCCESS' },
+        { transaction_id: 't2', transaction_type: 'REFUND', amount: 50000, status: 'PENDING' },
+      ];
+
+      // Tổng đã thu = 150k, đang chờ hoàn = 50k -> chỉ còn hoàn được tối đa 100k
+      await expect(
+        service.createPayment({
+          agreement_id: 'agr-1',
+          amount: 120000,
+          payment_method: 'BANK_TRANSFER',
+          transaction_type: 'REFUND',
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      // Hoàn 100k hợp lệ -> thành công
+      const okRefund = await service.createPayment({
+        agreement_id: 'agr-1',
+        amount: 100000,
+        payment_method: 'BANK_TRANSFER',
+        transaction_type: 'REFUND',
+      });
+      expect(okRefund.status).toBe('SUCCESS');
+
+      // Phụ thu vượt trần 50.000.000 đ -> bị chặn
+      await expect(
+        service.createPayment({
+          agreement_id: 'agr-1',
+          amount: 60_000_000,
+          payment_method: 'CASH',
+          transaction_type: 'SURCHARGE',
+        }),
+      ).rejects.toThrow(BadRequestException);
     });
 
     it('[BE2-14] Nộp cọc tiền mặt sai số tiền hoặc cho đơn đã hủy -> 400 và không tạo giao dịch thừa', async () => {
@@ -325,9 +434,8 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow – BE2-13 & BE2-14)', ()
     });
   });
 
-  describe('BE2-13: VNPAY URL (GMT+7, vnp_ExpireDate, Real IP), IPN & Late Payment Refund', () => {
+  describe('BE2-13, BE2-21 & BE2-25: VNPAY URL, IPN, Overpayment Refund & Debt Branch', () => {
     it('[BE2-13] formatVnPayDateGmt7 quy đổi chuẩn múi giờ GMT+7 bất kể timezone máy chủ', () => {
-      // 2026-12-23 17:30:05 UTC == 2026-12-24 00:30:05 GMT+7
       expect(formatVnPayDateGmt7(new Date('2026-12-23T17:30:05Z'))).toBe('20261224003005');
     });
 
@@ -354,6 +462,124 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow – BE2-13 & BE2-14)', ()
       expect(insertedRows[0].expires_at).toBe(expireIso);
     });
 
+    it('[BE2-25] Thu nợ qua VNPAY ghi đầy đủ branch_id từ hợp đồng liên quan', async () => {
+      await service.createPayment(
+        { debt_id: 'debt-1', amount: 1000, payment_method: 'VNPAY', transaction_type: 'DEBT_PAYMENT' },
+        { role: 'CUSTOMER', profile: { id: 'c-1' } },
+      );
+
+      expect(insertedRows[0].amount).toBe(500000);
+      expect(insertedRows[0].branch_id).toBe('b-2');
+    });
+
+    it('[BE2-21] Khách trả thừa tiền thuê qua VNPAY: trừ hết remaining_amount và tạo khoản hoàn PENDING cho phần thừa', async () => {
+      txnRow = {
+        transaction_id: 'txn-overpay',
+        agreement_id: 'agr-1',
+        branch_id: 'b-1',
+        transaction_type: 'RENTAL_PAYMENT',
+        payment_method: 'VNPAY',
+        amount: 350000,
+        status: 'PENDING',
+      };
+      agreementRow.status = 'CONFIRMED';
+      agreementRow.remaining_amount = 150000; // Ví dụ khách đã đóng bớt 200k tại quầy trước đó
+
+      const res = await service.handleVnPayCallback(
+        signedCallback({
+          vnp_Amount: '35000000',
+          vnp_ResponseCode: '00',
+          vnp_TransactionNo: 'VNP-OP-1',
+          vnp_TxnRef: 'txn-overpay',
+        }),
+      );
+
+      expect(res.success).toBe(true);
+      expect(res.refund_required).toBe(true);
+      expect(res.message).toContain('200000');
+
+      expect(rpcCalls).toHaveLength(1);
+      expect(rpcCalls[0].ops).toEqual([
+        expect.objectContaining({
+          op: 'update',
+          table: 'payment_transactions',
+          match: { transaction_id: 'txn-overpay', status: 'PENDING' },
+          values: expect.objectContaining({ status: 'SUCCESS' }),
+        }),
+        expect.objectContaining({
+          op: 'update',
+          table: 'rental_agreements',
+          match: {
+            agreement_id: 'agr-1',
+            status: 'CONFIRMED',
+            remaining_amount: '150000.00',
+          },
+          values: expect.objectContaining({ remaining_amount: 0, payment_status: 'FULLY_PAID' }),
+        }),
+        expect.objectContaining({
+          op: 'insert',
+          table: 'payment_transactions',
+          values: expect.objectContaining({
+            agreement_id: 'agr-1',
+            transaction_type: 'REFUND',
+            amount: 200000,
+            status: 'PENDING',
+            related_transaction_id: 'txn-overpay',
+          }),
+        }),
+      ]);
+    });
+
+    it('[BE2-21] Đụng độ đồng thời khi VNPAY tiền thuê về: đọc lại remaining_amount mới và tự hoàn phần thừa', async () => {
+      txnRow = {
+        transaction_id: 'txn-race',
+        agreement_id: 'agr-1',
+        branch_id: 'b-1',
+        transaction_type: 'RENTAL_PAYMENT',
+        payment_method: 'VNPAY',
+        amount: 350000,
+        status: 'PENDING',
+      };
+      agreementRow.status = 'CONFIRMED';
+      agreementRow.remaining_amount = 350000;
+
+      let attempt = 0;
+      rpcHandlerOverride = async (_fn, args) => {
+        attempt++;
+        if (attempt === 1) {
+          // Lần 1 đụng độ do thu ngân vừa thu xong 350k khiến remaining_amount = 0
+          agreementRow.remaining_amount = 0;
+          return {
+            data: null,
+            error: { code: 'P0001', message: 'WRITE_PLAN_GUARD: apply vnpay rental payment matched 0 row(s)' },
+          };
+        }
+        return { data: args.p_ops.map(() => ({ rows: 1 })), error: null };
+      };
+
+      const ipn = await service.handleVnPayIpn(
+        signedCallback({
+          vnp_Amount: '35000000',
+          vnp_ResponseCode: '00',
+          vnp_TxnRef: 'txn-race',
+        }),
+      );
+
+      expect(ipn).toEqual({ RspCode: '00', Message: 'Confirm Success' });
+      expect(rpcCalls).toHaveLength(2);
+      // Lần thử lại ghi SUCCESS giao dịch gốc + tạo REFUND PENDING đủ 350k
+      expect(rpcCalls[1].ops[1]).toMatchObject({
+        op: 'insert',
+        table: 'payment_transactions',
+        values: expect.objectContaining({
+          transaction_type: 'REFUND',
+          amount: 350000,
+          status: 'PENDING',
+          related_transaction_id: 'txn-race',
+        }),
+      });
+    });
+
     it('[BE2-13] Không cho khởi tạo VNPAY cọc nếu hợp đồng đã quá hạn booking_expires_at', async () => {
       agreementRow.booking_expires_at = new Date(Date.now() - 60 * 1000).toISOString();
 
@@ -367,7 +593,6 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow – BE2-13 & BE2-14)', ()
     });
 
     it('[BE2-13] GET /payments/vnpay-ipn trả đúng mã chuẩn VNPAY (00, 01, 02, 04, 97)', async () => {
-      // 97: Sai chữ ký
       expect(
         await service.handleVnPayIpn({
           vnp_Amount: '15000000',
@@ -377,7 +602,6 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow – BE2-13 & BE2-14)', ()
         }),
       ).toEqual({ RspCode: '97', Message: 'Invalid Checksum' });
 
-      // 01: Không tìm thấy đơn
       const savedTxn = txnRow;
       txnRow = null;
       expect(
@@ -387,14 +611,12 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow – BE2-13 & BE2-14)', ()
       ).toEqual({ RspCode: '01', Message: 'Order not found' });
       txnRow = savedTxn;
 
-      // 04: Sai số tiền
       expect(
         await service.handleVnPayIpn(
           signedCallback({ vnp_Amount: '99900', vnp_ResponseCode: '00', vnp_TxnRef: 'txn-123' }),
         ),
       ).toEqual({ RspCode: '04', Message: 'Invalid amount' });
 
-      // 00: Hợp lệ -> xác nhận đơn & giao dịch trong một applyWritePlan
       rpcCalls = [];
       expect(
         await service.handleVnPayIpn(
@@ -409,7 +631,6 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow – BE2-13 & BE2-14)', ()
       ).toEqual({ RspCode: '00', Message: 'Confirm Success' });
       expect(rpcCalls).toHaveLength(1);
 
-      // 02: Gọi lại IPN lần 2 (đã SUCCESS) -> không ghi tiền lần 2
       txnRow.status = 'SUCCESS';
       expect(
         await service.handleVnPayIpn(
@@ -419,7 +640,7 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow – BE2-13 & BE2-14)', ()
       expect(rpcCalls).toHaveLength(1);
     });
 
-    it('[BE2-13 #4] Tiền VNPAY đến khi đơn đã CANCELLED: vẫn ghi nhận đã thu (SUCCESS), tạo khoản REFUND PENDING cần hoàn và KHÔNG làm sống lại đơn', async () => {
+    it('[BE2-13 #4] Tiền VNPAY đến khi đơn đã CANCELLED: vẫn ghi nhận đã thu (SUCCESS), tạo khoản REFUND PENDING và KHÔNG làm sống lại đơn', async () => {
       agreementRow.status = 'CANCELLED';
 
       const callbackRes = await service.handleVnPayCallback(
@@ -434,19 +655,15 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow – BE2-13 & BE2-14)', ()
       expect(callbackRes.success).toBe(true);
       expect(callbackRes.refund_required).toBe(true);
       expect(callbackRes.message).toContain('hoàn tiền');
-
       expect(rpcCalls).toHaveLength(1);
       const ops = rpcCalls[0].ops;
-      // Không được update rental_agreements sang CONFIRMED
       expect(ops.some((o: any) => o.table === 'rental_agreements')).toBe(false);
-      // Giao dịch gốc ghi nhận SUCCESS đã thu tiền
       expect(ops[0]).toMatchObject({
         op: 'update',
         table: 'payment_transactions',
         match: { transaction_id: 'txn-123', status: 'PENDING' },
         values: expect.objectContaining({ status: 'SUCCESS', provider_transaction_id: 'VNP-LATE-01' }),
       });
-      // Tạo bản ghi REFUND PENDING để nhân viên hoàn tiền tay
       expect(ops[1]).toMatchObject({
         op: 'insert',
         table: 'payment_transactions',
@@ -553,14 +770,6 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow – BE2-13 & BE2-14)', ()
       expect(insertedRows).toHaveLength(0);
     });
 
-    it('CUSTOMER trả công nợ của mình: số tiền đúng bằng khoản nợ', async () => {
-      await service.createPayment(
-        { debt_id: 'debt-1', amount: 1000, payment_method: 'VNPAY', transaction_type: 'DEBT_PAYMENT' },
-        { role: 'CUSTOMER', profile: { id: 'c-1' } },
-      );
-      expect(insertedRows[0].amount).toBe(500000);
-    });
-
     it('Thanh toán tiền thuê vượt số còn lại bị từ chối', async () => {
       await expect(
         service.createPayment(
@@ -581,13 +790,30 @@ describe('PaymentsService (Cash, Transfer & VNPAY Flow – BE2-13 & BE2-14)', ()
   });
 });
 
-describe('PaymentsService – BE2-07 (list, detail & REVERSAL)', () => {
-  const makeService = (opts: { original?: any; reversalCount?: number; agreement?: any }) => {
-    const inserts: any[] = [];
-    const updates: { table: string; payload: any }[] = [];
+describe('PaymentsService – BE2-07, BE2-19, BE2-20 & BE2-25 (list, confirm-refund & atomic REVERSAL)', () => {
+  const makeService = (opts: {
+    original?: any;
+    reversalCount?: number;
+    agreement?: any;
+    debt?: any;
+    rpcError?: any;
+  }) => {
+    const rpcCalls: any[] = [];
     const filters: any[] = [];
 
     const client = {
+      rpc: jest.fn((fn: string, args: any) => {
+        rpcCalls.push({ fn, ops: args.p_ops });
+        if (opts.rpcError) {
+          return Promise.resolve({ data: null, error: opts.rpcError });
+        }
+        return Promise.resolve({
+          data: args.p_ops.map((op: any) =>
+            op.op === 'insert' ? { transaction_id: 'rev-1', ...op.values } : { rows: 1 },
+          ),
+          error: null,
+        });
+      }),
       from: jest.fn((table: string) => {
         const chain: any = {};
         let isCount = false;
@@ -601,19 +827,17 @@ describe('PaymentsService – BE2-07 (list, detail & REVERSAL)', () => {
           isCount = !!o?.count;
           return chain;
         });
-        chain.insert = jest.fn((payload: any) => {
-          inserts.push(payload);
-          chain.single = jest.fn(() =>
-            Promise.resolve({ data: { transaction_id: 'rev-1', ...payload }, error: null }),
-          );
-          return chain;
-        });
-        chain.update = jest.fn((payload: any) => {
-          updates.push({ table, payload });
-          return chain;
-        });
         chain.single = jest.fn(() => {
-          if (table === 'rental_agreements') return Promise.resolve({ data: opts.agreement, error: null });
+          if (table === 'rental_agreements') {
+            return Promise.resolve(
+              opts.agreement ? { data: opts.agreement, error: null } : { data: null, error: { message: 'nf' } },
+            );
+          }
+          if (table === 'receivable_debts') {
+            return Promise.resolve(
+              opts.debt ? { data: opts.debt, error: null } : { data: null, error: { message: 'nf' } },
+            );
+          }
           return Promise.resolve(
             opts.original ? { data: opts.original, error: null } : { data: null, error: { message: 'nf' } },
           );
@@ -626,40 +850,103 @@ describe('PaymentsService – BE2-07 (list, detail & REVERSAL)', () => {
       }),
     };
 
-    const debtsService = {
-      update: jest.fn().mockResolvedValue({ debt_id: 'd-1', customer_id: 'c-1', status: 'UNPAID' }),
-    };
     const service = new PaymentsService(
       { getClient: () => client } as any,
       {} as any,
-      debtsService as any,
+      {} as any,
       { get: () => undefined } as any,
     );
-    return { service, inserts, updates, filters, debtsService };
+    return { service, rpcCalls, filters };
   };
 
   const successRental = {
     transaction_id: 'txn-1',
     agreement_id: 'agr-1',
+    branch_id: 'b-1',
     transaction_type: 'RENTAL_PAYMENT',
     payment_method: 'CASH',
     amount: 400000,
     status: 'SUCCESS',
   };
 
-  it('GET /payments áp dụng đủ bộ lọc', async () => {
+  const pendingRefund = {
+    transaction_id: 'ref-1',
+    agreement_id: 'agr-1',
+    branch_id: 'b-1',
+    transaction_type: 'REFUND',
+    payment_method: 'BANK_TRANSFER',
+    amount: 150000,
+    status: 'PENDING',
+    reason: 'REFUND_REQUIRED: Thanh toán trễ',
+  };
+
+  const staffB1 = { role: 'STAFF', branch_id: 'b-1' };
+  const managerB1 = { role: 'MANAGER', branch_id: 'b-1', profile: { id: 'mgr-1' } };
+  const managerB2 = { role: 'MANAGER', branch_id: 'b-2', profile: { id: 'mgr-2' } };
+
+  it('[BE2-25] GET /payments lọc startDate và endDate theo giờ Việt Nam (+07:00)', async () => {
     const { service, filters } = makeService({ original: successRental });
 
-    await service.findAll({ branchId: 'b-1', paymentMethod: 'CASH', status: 'SUCCESS', endDate: '2026-12-31' });
+    await service.findAll({
+      branchId: 'b-1',
+      paymentMethod: 'CASH',
+      status: 'SUCCESS',
+      startDate: '2026-12-01',
+      endDate: '2026-12-31',
+    });
 
     expect(filters).toEqual(
       expect.arrayContaining([
         ['eq', 'branch_id', 'b-1'],
         ['eq', 'payment_method', 'CASH'],
         ['eq', 'status', 'SUCCESS'],
-        ['lte', 'created_at', '2026-12-31T23:59:59.999Z'],
+        ['gte', 'created_at', '2026-12-01T00:00:00+07:00'],
+        ['lte', 'created_at', '2026-12-31T23:59:59.999+07:00'],
       ]),
     );
+  });
+
+  it('[BE2-19] Xác nhận hoàn tiền PENDING -> SUCCESS kèm mã giao dịch ngân hàng, giới hạn theo chi nhánh', async () => {
+    const { service, rpcCalls } = makeService({ original: pendingRefund });
+
+    const confirmed = await service.confirmRefund(
+      'ref-1',
+      { provider_transaction_id: 'FT26360123456', note: 'Đã CK VCB' },
+      'mgr-1',
+      managerB1,
+    );
+
+    expect(confirmed.status).toBe('SUCCESS');
+    expect(confirmed.provider_transaction_id).toBe('FT26360123456');
+    expect(confirmed.reason).toContain('Đã CK VCB');
+    expect(rpcCalls).toHaveLength(1);
+    expect(rpcCalls[0].ops[0]).toMatchObject({
+      op: 'update',
+      table: 'payment_transactions',
+      match: { transaction_id: 'ref-1', transaction_type: 'REFUND', status: 'PENDING' },
+      min_rows: 1,
+      values: expect.objectContaining({
+        status: 'SUCCESS',
+        provider_transaction_id: 'FT26360123456',
+      }),
+    });
+  });
+
+  it('[BE2-19] Chặn xác nhận hoàn tiền lần 2 (409), chặn MANAGER chi nhánh khác (403) và chặn thiếu mã ngân hàng (400)', async () => {
+    const { service: alreadyDone } = makeService({ original: { ...pendingRefund, status: 'SUCCESS' } });
+    await expect(
+      alreadyDone.confirmRefund('ref-1', { provider_transaction_id: 'FT-2' }, 'mgr-1', managerB1),
+    ).rejects.toBeInstanceOf(ConflictException);
+
+    const { service: wrongBranch, rpcCalls } = makeService({ original: pendingRefund });
+    await expect(
+      wrongBranch.confirmRefund('ref-1', { provider_transaction_id: 'FT-2' }, 'mgr-2', managerB2),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(rpcCalls).toHaveLength(0);
+
+    await expect(
+      wrongBranch.confirmRefund('ref-1', { provider_transaction_id: '   ' }, 'mgr-1', managerB1),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('GET /payments/:id không tồn tại trả 404', async () => {
@@ -672,26 +959,75 @@ describe('PaymentsService – BE2-07 (list, detail & REVERSAL)', () => {
     await expect(service.reversePayment('txn-1', '   ')).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('Đảo thành công: sinh REVERSAL liên kết bản gốc, cộng lại remaining_amount', async () => {
-    const { service, inserts, updates } = makeService({
+  it('[BE2-20] Đảo RENTAL_PAYMENT chạy nguyên tử trong MỘT applyWritePlan (REVERSAL + cộng lại remaining_amount)', async () => {
+    const { service, rpcCalls } = makeService({
       original: successRental,
-      agreement: { remaining_amount: 100000, deposit_amount: 150000 },
+      agreement: { agreement_id: 'agr-1', remaining_amount: 100000, deposit_amount: 150000 },
     });
 
     const rev = await service.reversePayment('txn-1', 'Nhập sai số tiền', 'staff-1');
 
-    expect(inserts[0]).toMatchObject({
-      transaction_type: 'REVERSAL',
-      related_transaction_id: 'txn-1',
-      amount: 400000,
-      status: 'SUCCESS',
-      reason: 'Nhập sai số tiền',
-      created_by: 'staff-1',
-    });
     expect(rev.transaction_type).toBe('REVERSAL');
-    const agUpdate = updates.find((u) => u.table === 'rental_agreements');
-    expect(agUpdate?.payload.remaining_amount).toBe(500000);
-    expect(updates.some((u) => u.table === 'payment_transactions')).toBe(false);
+    expect(rpcCalls).toHaveLength(1);
+    expect(rpcCalls[0].fn).toBe('fn_apply_write_plan');
+    expect(rpcCalls[0].ops).toEqual([
+      expect.objectContaining({
+        op: 'insert',
+        table: 'payment_transactions',
+        values: expect.objectContaining({
+          transaction_type: 'REVERSAL',
+          related_transaction_id: 'txn-1',
+          amount: 400000,
+          status: 'SUCCESS',
+          reason: 'Nhập sai số tiền',
+          created_by: 'staff-1',
+        }),
+      }),
+      expect.objectContaining({
+        op: 'update',
+        table: 'rental_agreements',
+        match: { agreement_id: 'agr-1', remaining_amount: '100000.00' },
+        min_rows: 1,
+        values: expect.objectContaining({ remaining_amount: 500000, payment_status: 'DEPOSITED' }),
+      }),
+    ]);
+  });
+
+  it('[BE2-20] Đảo DEBT_PAYMENT gộp REVERSAL + mở lại UNPAID + khóa khách vào MỘT applyWritePlan; lỗi giữa chừng rollback toàn bộ', async () => {
+    const debtTx = { ...successRental, transaction_type: 'DEBT_PAYMENT', agreement_id: null, debt_id: 'd-1' };
+    const { service, rpcCalls } = makeService({
+      original: debtTx,
+      debt: { debt_id: 'd-1', customer_id: 'c-1', status: 'PAID' },
+    });
+
+    await service.reversePayment('txn-1', 'Thu nhầm');
+
+    expect(rpcCalls).toHaveLength(1);
+    expect(rpcCalls[0].ops).toEqual([
+      expect.objectContaining({ op: 'insert', table: 'payment_transactions' }),
+      expect.objectContaining({
+        op: 'update',
+        table: 'receivable_debts',
+        match: { debt_id: 'd-1' },
+        min_rows: 1,
+        values: expect.objectContaining({ status: 'UNPAID' }),
+      }),
+      expect.objectContaining({
+        op: 'update',
+        table: 'customers',
+        match: { customer_id: 'c-1' },
+        min_rows: 1,
+        values: expect.objectContaining({ is_restricted: true }),
+      }),
+    ]);
+
+    // Nếu bước rollback trong transaction lỗi -> ném lỗi, không ghi dở dang
+    const { service: failingSvc } = makeService({
+      original: debtTx,
+      debt: { debt_id: 'd-1', customer_id: 'c-1', status: 'PAID' },
+      rpcError: { code: 'P0001', message: 'WRITE_PLAN_GUARD: rollback failed' },
+    });
+    await expect(failingSvc.reversePayment('txn-1', 'Thu nhầm')).rejects.toBeInstanceOf(ConflictException);
   });
 
   it('Chặn đảo một giao dịch 2 lần', async () => {
@@ -704,9 +1040,6 @@ describe('PaymentsService – BE2-07 (list, detail & REVERSAL)', () => {
     await expect(service.reversePayment('txn-1', 'x')).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  const staffB1 = { role: 'STAFF', branch_id: 'b-1' };
-  const managerB2 = { role: 'MANAGER', branch_id: 'b-2' };
-
   it('Danh sách giao dịch của nhân viên luôn lọc theo chi nhánh của họ', async () => {
     const { service, filters } = makeService({ original: successRental });
     await service.findAll({}, staffB1);
@@ -716,12 +1049,12 @@ describe('PaymentsService – BE2-07 (list, detail & REVERSAL)', () => {
   });
 
   it('Không xem / đảo được giao dịch của chi nhánh khác', async () => {
-    const { service, inserts } = makeService({ original: { ...successRental, branch_id: 'b-1' } });
+    const { service, rpcCalls } = makeService({ original: { ...successRental, branch_id: 'b-1' } });
     await expect(service.findOne('txn-1', managerB2)).rejects.toBeInstanceOf(ForbiddenException);
     await expect(service.reversePayment('txn-1', 'sai', 'staff-2', managerB2)).rejects.toBeInstanceOf(
       ForbiddenException,
     );
-    expect(inserts).toHaveLength(0);
+    expect(rpcCalls).toHaveLength(0);
   });
 
   it('Giao dịch cũ không ghi chi nhánh: dùng trạm nhận / trạm trả của hợp đồng', async () => {
@@ -731,17 +1064,5 @@ describe('PaymentsService – BE2-07 (list, detail & REVERSAL)', () => {
     });
     await expect(service.findOne('txn-1', staffB1)).resolves.toMatchObject({ transaction_id: 'txn-1' });
     await expect(service.findOne('txn-1', managerB2)).rejects.toBeInstanceOf(ForbiddenException);
-  });
-
-  it('Đảo DEBT_PAYMENT mở lại công nợ và khóa lại tài khoản khách', async () => {
-    const { service, updates, debtsService } = makeService({
-      original: { ...successRental, transaction_type: 'DEBT_PAYMENT', agreement_id: null, debt_id: 'd-1' },
-    });
-
-    await service.reversePayment('txn-1', 'Thu nhầm');
-
-    expect(debtsService.update).toHaveBeenCalledWith('d-1', { status: 'UNPAID' });
-    const custUpdate = updates.find((u) => u.table === 'customers');
-    expect(custUpdate?.payload.is_restricted).toBe(true);
   });
 });

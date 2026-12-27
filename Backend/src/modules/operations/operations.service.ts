@@ -143,6 +143,14 @@ export class OperationsService {
       throw new BadRequestException('Hợp đồng phải ở trạng thái CONFIRMED để giao xe');
     }
 
+    // [BE2-23] Bắt buộc thanh toán đủ tiền thuê trước khi bàn giao xe (mục 3, câu 1)
+    const remainingAmount = Math.round(Number(agreement.remaining_amount) || 0);
+    if (remainingAmount > 0) {
+      throw new BadRequestException(
+        `Hợp đồng còn thiếu ${remainingAmount} đ tiền thuê; khách cần thanh toán đủ trước khi bàn giao xe`,
+      );
+    }
+
     const requestItems = dto.items || [];
     if (requestItems.length === 0) {
       throw new BadRequestException('Cần ít nhất một xe để thực hiện bàn giao (Check-out)');
@@ -216,14 +224,19 @@ export class OperationsService {
       }
       seenVehicleIds.add(vehicleId);
 
-      // Validate photos are storage paths / URLs, not inline base64 (BE2-11)
+      // Validate photos are storage paths / URLs (not inline base64) and at least 4 angles (BE2-11, BE2-23)
       const checkoutPhotos = normalizeAndValidatePhotoPaths(
         item.checkout_photos,
         INSPECTION_PHOTOS_BUCKET,
         'checkout_photos',
       );
+      if (checkoutPhotos.length < 4) {
+        throw new BadRequestException(
+          `Hạng mục ${item.item_id} bắt buộc có tối thiểu 4 ảnh hiện trạng xe trước khi bàn giao (hiện có ${checkoutPhotos.length})`,
+        );
+      }
 
-      // Verify current vehicle model, branch, odometer and availability (BE2-12)
+      // Verify current vehicle model, branch, odometer and availability (BE2-12, BE2-23)
       const { data: vehicle, error: vError } = await client
         .from('vehicles')
         .select('vehicle_id, model_id, current_branch_id, odometer, status')
@@ -237,6 +250,30 @@ export class OperationsService {
       if (!['AVAILABLE', 'RESERVED'].includes(vehicle.status)) {
         throw new BadRequestException(
           `Xe có ID ${vehicleId} đang ở trạng thái '${vehicle.status}' nên không thể giao xe`,
+        );
+      }
+
+      // [BE2-23] Chặn lấy xe đang được giữ chỗ (RESERVED) cho hợp đồng / hạng mục khác
+      const isPreAssignedToThisItem = dbItem.vehicle_id === vehicleId;
+      if (vehicle.status === 'RESERVED' && !isPreAssignedToThisItem) {
+        throw new ConflictException(`Xe có ID ${vehicleId} đang được giữ chỗ cho hợp đồng khác`);
+      }
+
+      const { data: conflictingItems, error: conflictErr } = await client
+        .from('rental_agreement_items')
+        .select('item_id, agreement_id, status')
+        .eq('vehicle_id', vehicleId)
+        .in('status', ['RESERVED', 'CHECKED_OUT'])
+        .neq('item_id', dbItem.item_id);
+
+      if (conflictErr) {
+        throw new BadRequestException(
+          `Không thể kiểm tra trạng thái giữ chỗ của xe ${vehicleId}: ${conflictErr.message}`,
+        );
+      }
+      if ((conflictingItems || []).length > 0) {
+        throw new ConflictException(
+          `Xe có ID ${vehicleId} đang được gán cho hợp đồng khác nên không thể bàn giao`,
         );
       }
 
@@ -281,7 +318,10 @@ export class OperationsService {
         op: 'update',
         table: 'vehicles',
         label: `rent vehicle ${vehicleId}`,
-        match: { vehicle_id: vehicleId, status: { in: ['AVAILABLE', 'RESERVED'] } },
+        match: {
+          vehicle_id: vehicleId,
+          status: isPreAssignedToThisItem ? { in: ['AVAILABLE', 'RESERVED'] } : 'AVAILABLE',
+        },
         min_rows: 1,
         values: {
           status: 'RENTED',

@@ -701,6 +701,11 @@ export interface ReversePaymentDto {
   reason: string;
 }
 
+export interface ConfirmRefundDto {
+  provider_transaction_id: string;
+  note?: string;
+}
+
 export interface CreatePaymentDto {
   agreement_id?: string;
   debt_id?: string;
@@ -927,15 +932,32 @@ export interface DashboardSummaryResponse {
 export interface RevenueByBranchResponse {
   branch_id: string;
   branch_name: string;
+  /** Bằng net_revenue; giữ lại để tương thích */
   total_revenue: number;
+  agreements_count: number;
+  /** Tổng tiền thuê theo hợp đồng, chưa trừ khuyến mãi */
+  gross_revenue: number;
+  discount_amount: number;
+  /** gross_revenue - discount_amount */
+  net_revenue: number;
+  /** Tiền đã hoàn thành công cho khách */
+  refund_amount: number;
+  /** Thực thu: tiền đã nhận trừ hoàn tiền và giao dịch đảo */
+  collected_amount: number;
 }
 
 export interface RevenueByDayItem {
   date: string;
   agreements_count: number;
+  /** Tổng tiền thuê theo hợp đồng, chưa trừ khuyến mãi */
   gross_revenue: number;
   discount_amount: number;
+  /** gross_revenue - discount_amount */
   net_revenue: number;
+  /** Tiền đã hoàn thành công cho khách */
+  refund_amount: number;
+  /** Thực thu: tiền đã nhận trừ hoàn tiền và giao dịch đảo */
+  collected_amount: number;
 }
 
 export interface BranchOccupancyItem {
@@ -1216,6 +1238,8 @@ export interface MaintenanceRecord {
   odo_at_maintenance: number;
   next_maintenance_odo?: number | null;
   status: MaintenanceStatus;
+  /** Trạng thái xe trước khi vào gara (migration 018); hủy phiếu thì trả xe về trạng thái này. */
+  previous_vehicle_status?: VehicleStatus | null;
   created_by?: string | null;
   started_at: string;
   completed_at?: string | null;

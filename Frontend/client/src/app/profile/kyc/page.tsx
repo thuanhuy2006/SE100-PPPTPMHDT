@@ -18,6 +18,7 @@ import { useAuth } from '@/context/auth-context';
 import { useToast } from '@/components/ToastProvider';
 import { useLanguage } from '@/i18n/LanguageContext';
 import DebtsPanel from '@/components/DebtsPanel';
+import { requiresLicenseExpiry } from '@/lib/kyc';
 import {
   extractDocumentOcr,
   fetchCustomerProfile,
@@ -380,11 +381,12 @@ export default function KycPage() {
     return e;
   };
 
-  // Bắt buộc đủ mọi ô + ảnh giấy tờ (mặt sau chỉ với CCCD) mới cho gửi hồ sơ
+  // Bắt buộc đủ mọi ô + ảnh giấy tờ (mặt sau chỉ với CCCD, ngày hết hạn chỉ với bằng quốc tế) mới cho gửi hồ sơ
   const allFilled =
-    [fullName, phone, email, address, dob, nationality, idNumber, licenseNumber, licenseClass, issueDate, expiryDate].every(
+    [fullName, phone, email, address, dob, nationality, idNumber, licenseNumber, licenseClass, issueDate].every(
       (v) => v.trim() !== '',
     ) &&
+    (!!expiryDate || !requiresLicenseExpiry(licenseClass)) &&
     !!imgs.front.url &&
     (idType !== 'CCCD' || !!imgs.back.url) &&
     !!imgs.license.url;

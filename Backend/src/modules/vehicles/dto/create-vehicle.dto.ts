@@ -28,6 +28,18 @@ export class CreateVehicleDto {
   @IsDateString()
   insurance_expiry_date?: string;
 
+  @ApiPropertyOptional({ description: 'Chu kỳ bảo dưỡng (km)', example: 2000, default: 2000 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  maintenance_interval_km?: number;
+
+  @ApiPropertyOptional({ description: 'ODO tại lần bảo dưỡng gần nhất (km)', example: 10000, default: 0 })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  last_maintenance_odo?: number;
+
   @ApiPropertyOptional({
     enum: ['AVAILABLE', 'RESERVED', 'RENTED', 'MAINTENANCE', 'IN_TRANSIT', 'CLEANING', 'DECOMMISSIONED'],
     default: 'AVAILABLE',

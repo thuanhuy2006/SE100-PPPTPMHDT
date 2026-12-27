@@ -546,6 +546,7 @@ describe('BE3-09 -> BE3-19 Regression Tests (SANG)', () => {
             capturedStatuses = vals;
             return chain;
           };
+          chain.eq = () => chain;
           chain.gte = () => chain;
           chain.lte = (_col: string, val: string) => {
             capturedLte = val;
@@ -588,6 +589,8 @@ describe('BE3-09 -> BE3-19 Regression Tests (SANG)', () => {
           gross_revenue: 500000,
           discount_amount: 50000,
           net_revenue: 450000,
+          refund_amount: 0,
+          collected_amount: 0,
         },
       ]);
     });

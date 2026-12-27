@@ -195,6 +195,14 @@ describe('rental-domain.engine', () => {
     assert.equal(check({ ...base, kyc_status: 'PENDING' }), false);
     assert.equal(check({ ...base, kyc_status: 'PRE_VERIFIED', license_image_url: null }), false);
     assert.equal(check({ ...base, kyc_status: 'PRE_VERIFIED' }), true);
+    // Bằng A1/A/A2 không thời hạn: bỏ trống ngày hết hạn vẫn đủ hồ sơ; bằng quốc tế thì không
+    for (const license_class of ['A1', 'A', 'A2']) {
+      assert.equal(check({ ...base, kyc_status: 'PRE_VERIFIED', license_class, license_expiry_date: null }), true);
+    }
+    assert.equal(
+      check({ ...base, kyc_status: 'PRE_VERIFIED', license_class: 'INTERNATIONAL', license_expiry_date: null }),
+      false,
+    );
     assert.equal(check({ ...base, kyc_status: 'ORIGINAL_VERIFIED', id_front_image_url: null }), true);
   });
 

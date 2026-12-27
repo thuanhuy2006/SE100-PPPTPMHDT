@@ -76,7 +76,14 @@ describe('CustomersService (UTC-01 to UTC-06 & Customer Eligibility)', () => {
           select: jest.fn().mockReturnValue({
             eq: jest.fn().mockReturnValue({
               single: jest.fn().mockResolvedValue({
-                data: { customer_id: 'c-1', is_restricted: false },
+                data: {
+                  customer_id: 'c-1',
+                  is_restricted: false,
+                  kyc_status: 'ORIGINAL_VERIFIED',
+                  date_of_birth: '2000-01-01',
+                  license_class: 'A1',
+                  license_expiry_date: '2099-01-01',
+                },
                 error: null,
               }),
             }),
@@ -106,7 +113,7 @@ describe('CustomersService (UTC-01 to UTC-06 & Customer Eligibility)', () => {
 
       const res = await service.checkEligibility('c-1');
       expect(res.eligible).toBe(false);
-      expect(res.reason).toContain('tạm khóa');
+      expect(res.reason).toContain('hạn chế');
     });
 
     it('Phải trả về danh sách khách hàng từ findAll', async () => {

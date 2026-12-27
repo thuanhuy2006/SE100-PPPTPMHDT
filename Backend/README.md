@@ -19,12 +19,14 @@ Backend/src/
 ├── core/
 │   ├── supabase/                        # Supabase Service Client (Service Role Key)
 │   │   ├── supabase.service.ts
+│   │   ├── storage.service.ts           # Cấp link tải lên / xem ảnh cho các module (inject)
+│   │   ├── storage.helper.ts            # Hàm xử lý đường dẫn và gọi Storage dùng chung
 │   │   └── supabase.module.ts
 │   └── auth/                            # Xác thực & Phân quyền RBAC
 │       ├── decorators/                  # @Roles(), @CurrentUser()
 │       ├── guards/                      # JwtAuthGuard, RolesGuard
 │       ├── auth.service.ts              # Xử lý Profile & phân loại Staff / Customer
-│       ├── auth.controller.ts           # Endpoint /auth/me
+│       ├── auth.controller.ts           # Endpoint /auth/* (giới hạn lượt gọi theo IP)
 │       └── auth.module.ts
 │
 ├── modules/
@@ -46,7 +48,7 @@ Backend/src/
 │
 ├── app.controller.ts
 ├── app.service.ts
-├── app.module.ts                        # Module gốc đăng ký toàn bộ 14 module con
+├── app.module.ts                        # Module gốc đăng ký toàn bộ module con
 └── main.ts                              # Điểm khởi chạy hệ thống, cấu hình CORS, ValidationPipe, Swagger
 ```
 
@@ -66,8 +68,8 @@ Khối lượng công việc đã được cân đối kỹ lưỡng giữa đ�
 
 ## ⚙️ 3. Quy chuẩn Code & Triển khai
 
-> [!IMPORTANT]
-> Tất cả các file Service đã được dọn sạch về chuẩn **Skeleton + `throw new NotImplementedException()`** kèm theo hướng dẫn từng bước (Step-by-step) bằng tiếng Anh. Mỗi bạn chỉ cần mở file được phân công, đọc chú thích đầu hàm và code theo đúng các bước.
+> [!NOTE]
+> Các service đã được cài đặt đầy đủ, không còn khung rỗng. Lỗi còn lại và người phụ trách nằm ở [docs/ke-hoach-hoan-thien.md](../docs/ke-hoach-hoan-thien.md).
 
 ### Nguyên tắc bắt buộc:
 1. **Kiểm tra tính hợp lệ dữ liệu (Validation)**:
@@ -92,6 +94,10 @@ npm run dev:backend
 
 # Kiểm tra biên dịch TypeScript
 npm --prefix Backend run build
+
+# Lint và test (GitHub Actions chạy các lệnh này trên mỗi PR)
+npm run lint --workspace=Backend
+npm run test --workspace=Backend
 ```
 
 Sau khi khởi chạy, truy cập tài liệu Swagger tại: **`http://localhost:5000/api/docs`** để kiểm thử các Endpoint trực tiếp.

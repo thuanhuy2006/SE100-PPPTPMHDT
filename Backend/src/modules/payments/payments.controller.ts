@@ -6,6 +6,8 @@ import {
   Param,
   Query,
   Req,
+  HttpCode,
+  HttpStatus,
   UseGuards,
   ParseUUIDPipe,
 } from '@nestjs/common';
@@ -15,6 +17,7 @@ import { PaymentsService } from './payments.service';
 import { CreatePaymentDto } from './dto/create-payment.dto';
 import { QueryPaymentDto } from './dto/query-payment.dto';
 import { ReversePaymentDto } from './dto/reverse-payment.dto';
+import { ConfirmRefundDto } from './dto/confirm-refund.dto';
 import { CurrentUser } from '../../core/auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../../core/auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../../core/auth/guards/roles.guard';
@@ -79,6 +82,23 @@ export class PaymentsController {
   @ApiOperation({ summary: 'Chi tiết giao dịch thanh toán' })
   async findOne(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: any) {
     return this.paymentsService.findOne(id, user);
+  }
+
+  @Post(':id/confirm-refund')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'MANAGER')
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Xác nhận đã chuyển khoản hoàn tiền (REFUND PENDING -> SUCCESS) kèm mã giao dịch ngân hàng (BE2-19)',
+  })
+  async confirmRefund(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ConfirmRefundDto,
+    @CurrentUser() user: any,
+  ) {
+    const staffId = user?.type === 'STAFF' ? user?.profile?.id : null;
+    return this.paymentsService.confirmRefund(id, dto, staffId, user);
   }
 
   @Post(':id/reverse')
