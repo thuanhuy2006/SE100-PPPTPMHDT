@@ -1109,6 +1109,11 @@ export type IncidentResolutionType =
   | 'VEHICLE_LOST';
 export type IncidentStatus = 'OPEN' | 'IN_PROGRESS' | 'RESOLVED' | 'CANCELLED';
 
+/** [BE1-13] Yêu cầu cấp link tải ảnh sự cố lên bucket `incident-photos`. */
+export interface CreateIncidentPhotoUploadUrlDto {
+  content_type?: 'image/jpeg' | 'image/png' | 'image/webp';
+}
+
 export interface IncidentReport {
   incident_id: string;
   agreement_id: string;
@@ -1118,7 +1123,10 @@ export interface IncidentReport {
   occurred_at: string;
   location?: string | null;
   description: string;
+  /** Đường dẫn Storage trong bucket `incident-photos` (hoặc URL cũ). */
   photos: string[];
+  /** [BE1-13] Link xem có thời hạn cho từng ảnh trong `photos` (null nếu không ký được). */
+  photo_urls?: Array<string | null>;
   severity: IncidentSeverity;
   fault_party: IncidentFaultParty;
   resolution_type?: IncidentResolutionType | null;

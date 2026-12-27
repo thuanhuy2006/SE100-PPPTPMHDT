@@ -2,9 +2,16 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
-import { IncidentReport } from '@shared/types';
+import { IncidentReport, SignedUploadUrlResponse } from '@shared/types';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+import { StorageService } from '../../core/supabase/storage.service';
+import {
+  buildStorageObjectPath,
+  normalizeAndValidatePhotoPaths,
+} from '../../core/supabase/storage.helper';
+import { CreateIncidentPhotoUploadUrlDto } from './dto/create-incident-photo-upload-url.dto';
 import { applyWritePlan, WritePlanOp } from '../../core/supabase/write-plan';
 import { RentalAgreementsService } from '../rental-agreements/rental-agreements.service';
 import { DebtsService } from '../debts/debts.service';
@@ -19,6 +26,9 @@ import {
 } from '../../core/auth/branch-scope.helper';
 
 const HOUR_MS = 3_600_000;
+/** [BE1-13] Kho ảnh sự cố (migration 015), dùng chung StorageService của BE3-11. */
+const INCIDENT_PHOTOS_BUCKET = 'incident-photos';
+const INCIDENT_PHOTO_URL_TTL_SECONDS = 900;
 const INCIDENT_BRANCH_DENIED = 'Bạn không có quyền xử lý biên bản sự cố thuộc chi nhánh khác';
 
 /** Chi nhánh liên quan tới biên bản: trạm nhận/trả của hợp đồng và trạm hiện tại của xe. */
@@ -36,7 +46,97 @@ export class IncidentsService {
     private readonly supabaseService: SupabaseService,
     private readonly rentalAgreementsService: RentalAgreementsService,
     private readonly debtsService: DebtsService,
+    @Optional() private readonly storageService?: StorageService,
   ) {}
+
+  /**
+   * [BE1-13] Cấp link tải ảnh sự cố trực tiếp lên kho `incident-photos`.
+   * Ảnh nằm dưới thư mục của hợp đồng, nên biên bản chỉ nhận ảnh của chính hợp đồng đó.
+   */
+  async createPhotoUploadUrl(
+    agreementId: string,
+    dto: CreateIncidentPhotoUploadUrlDto = {},
+    user?: BranchScopedUser,
+  ): Promise<SignedUploadUrlResponse> {
+    const { data: agreement, error } = await this.supabaseService
+      .getClient()
+      .from('rental_agreements')
+      .select('agreement_id, status, pickup_branch_id, return_branch_id')
+      .eq('agreement_id', agreementId)
+      .single();
+
+    if (error || !agreement) {
+      throw new NotFoundException(`Không tìm thấy hợp đồng thuê '${agreementId}'`);
+    }
+
+    assertBranchAccess(
+      user,
+      [agreement.pickup_branch_id, agreement.return_branch_id],
+      INCIDENT_BRANCH_DENIED,
+    );
+
+    if (!['CHECKED_OUT', 'INCIDENT_PROCESSING'].includes(agreement.status)) {
+      throw new BadRequestException(
+        `Chỉ tải ảnh sự cố cho hợp đồng đang thuê (trạng thái hiện tại: '${agreement.status}')`,
+      );
+    }
+
+    const objectPath = buildStorageObjectPath({
+      segments: [agreementId],
+      prefix: 'incident',
+      contentType: dto.content_type || 'image/jpeg',
+    });
+    return this.requireStorage().createSignedUploadUrl(INCIDENT_PHOTOS_BUCKET, objectPath);
+  }
+
+  private requireStorage(): StorageService {
+    if (!this.storageService) {
+      throw new BadRequestException('Kho lưu trữ ảnh chưa được cấu hình');
+    }
+    return this.storageService;
+  }
+
+  /**
+   * [BE1-13] Ảnh sự cố chỉ là đường dẫn trong kho `incident-photos` (hoặc URL cũ):
+   * không nhận ảnh base64 trong JSON, và đường dẫn phải thuộc thư mục của hợp đồng.
+   */
+  private normalizeIncidentPhotos(
+    photos: string[] | undefined,
+    agreementId: string,
+  ): string[] | undefined {
+    if (photos === undefined) return undefined;
+    const normalized = normalizeAndValidatePhotoPaths(photos, INCIDENT_PHOTOS_BUCKET, 'photos');
+    for (const path of normalized) {
+      if (!/^https?:\/\//i.test(path) && !path.startsWith(`${agreementId}/`)) {
+        throw new BadRequestException(
+          `Ảnh '${path}' không thuộc hợp đồng '${agreementId}'; vui lòng tải ảnh qua API cấp link tải ảnh sự cố`,
+        );
+      }
+    }
+    return normalized;
+  }
+
+  /** Link xem có thời hạn cho từng ảnh; ảnh nào không ký được thì để null, không làm hỏng cả biên bản. */
+  private async signIncidentPhotos(photos: string[] | null | undefined): Promise<Array<string | null>> {
+    const list = photos || [];
+    if (list.length === 0 || !this.storageService) {
+      return list.map((p) => (/^https?:\/\//i.test(p) ? p : null));
+    }
+    const storage = this.storageService;
+    return Promise.all(
+      list.map(async (p) => {
+        try {
+          return await storage.createSignedViewUrl(
+            INCIDENT_PHOTOS_BUCKET,
+            p,
+            INCIDENT_PHOTO_URL_TTL_SECONDS,
+          );
+        } catch {
+          return null;
+        }
+      }),
+    );
+  }
 
   async findAll(query: QueryIncidentDto = {}, user?: BranchScopedUser): Promise<IncidentReport[]> {
     const branchId = resolveScopedBranchId(user, query.branchId);
@@ -64,10 +164,21 @@ export class IncidentsService {
       rows = rows.filter((inc) => incidentBranchIds(inc).includes(branchId));
     }
 
-    return rows;
+    // [BE1-13] Ảnh nằm trong kho riêng tư: trả kèm link xem có thời hạn
+    return Promise.all(
+      rows.map(async (inc) =>
+        inc.photos?.length ? { ...inc, photo_urls: await this.signIncidentPhotos(inc.photos) } : inc,
+      ),
+    );
   }
 
+  /** Chi tiết biên bản kèm link xem ảnh có thời hạn ([BE1-13]). */
   async findOne(incidentId: string, user?: BranchScopedUser): Promise<IncidentReport> {
+    const incident = await this.loadIncident(incidentId, user);
+    return { ...incident, photo_urls: await this.signIncidentPhotos(incident.photos) };
+  }
+
+  private async loadIncident(incidentId: string, user?: BranchScopedUser): Promise<IncidentReport> {
     const client = this.supabaseService.getClient();
     const { data, error } = await client
       .from('incident_reports')
@@ -157,7 +268,7 @@ export class IncidentsService {
           occurred_at: dto.occurred_at || new Date().toISOString(),
           location: dto.location || null,
           description: dto.description,
-          photos: dto.photos || [],
+          photos: this.normalizeIncidentPhotos(dto.photos, dto.agreement_id) || [],
           severity: dto.severity || 'MEDIUM',
           fault_party: dto.fault_party,
           garage_quote_amount: dto.garage_quote_amount ?? 0,
@@ -178,7 +289,7 @@ export class IncidentsService {
     dto: UpdateIncidentDto,
     user?: BranchScopedUser,
   ): Promise<IncidentReport> {
-    const existing = await this.findOne(incidentId, user);
+    const existing = await this.loadIncident(incidentId, user);
 
     if (['RESOLVED', 'CANCELLED'].includes(existing.status)) {
       throw new BadRequestException(`Không thể cập nhật sự cố ở trạng thái '${existing.status}'`);
@@ -187,7 +298,9 @@ export class IncidentsService {
     const payload: Record<string, any> = {};
     if (dto.location !== undefined) payload.location = dto.location;
     if (dto.description !== undefined) payload.description = dto.description;
-    if (dto.photos !== undefined) payload.photos = dto.photos;
+    if (dto.photos !== undefined) {
+      payload.photos = this.normalizeIncidentPhotos(dto.photos, existing.agreement_id);
+    }
     if (dto.severity !== undefined) payload.severity = dto.severity;
     if (dto.fault_party !== undefined) payload.fault_party = dto.fault_party;
     if (dto.garage_quote_amount !== undefined) payload.garage_quote_amount = dto.garage_quote_amount;
@@ -213,7 +326,7 @@ export class IncidentsService {
     dto: ResolveIncidentDto,
     user?: BranchScopedUser,
   ): Promise<IncidentReport> {
-    const existing = await this.findOne(incidentId, user);
+    const existing = await this.loadIncident(incidentId, user);
     if (['RESOLVED', 'CANCELLED'].includes(existing.status)) {
       throw new BadRequestException(`Sự cố '${incidentId}' đã ở trạng thái '${existing.status}'`);
     }
@@ -463,7 +576,7 @@ export class IncidentsService {
     incidentId: string,
     user?: BranchScopedUser,
   ): Promise<{ success: boolean; message: string }> {
-    const existing = await this.findOne(incidentId, user);
+    const existing = await this.loadIncident(incidentId, user);
     if (existing.status === 'RESOLVED') {
       throw new BadRequestException('Không thể xóa báo cáo sự cố đã được xử lý');
     }

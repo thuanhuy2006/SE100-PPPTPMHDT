@@ -19,6 +19,7 @@ import { CreateIncidentDto } from './dto/create-incident.dto';
 import { UpdateIncidentDto } from './dto/update-incident.dto';
 import { ResolveIncidentDto } from './dto/resolve-incident.dto';
 import { QueryIncidentDto } from './dto/query-incident.dto';
+import { CreateIncidentPhotoUploadUrlDto } from './dto/create-incident-photo-upload-url.dto';
 
 @ApiTags('Incidents (Biên bản sự cố & Quyết toán)')
 @Controller('incidents')
@@ -32,6 +33,19 @@ export class IncidentsController {
   @ApiOperation({ summary: 'Danh sách biên bản sự cố (lọc theo hợp đồng, chi nhánh, trạng thái)' })
   async findAll(@Query() query: QueryIncidentDto, @CurrentUser() user: any) {
     return this.incidentsService.findAll(query, user);
+  }
+
+  @Post('agreements/:agreementId/photos/upload-url')
+  @Roles('ADMIN', 'MANAGER', 'STAFF')
+  @ApiOperation({
+    summary: 'Cấp Signed Upload URL tải ảnh sự cố lên kho incident-photos (BE1-13)',
+  })
+  async createPhotoUploadUrl(
+    @Param('agreementId') agreementId: string,
+    @Body() dto: CreateIncidentPhotoUploadUrlDto,
+    @CurrentUser() user: any,
+  ) {
+    return this.incidentsService.createPhotoUploadUrl(agreementId, dto, user);
   }
 
   @Get(':id')
