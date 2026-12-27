@@ -1324,6 +1324,10 @@ paths:
     put:
       tags: [Rental Agreements]
       summary: Modify booking before pickup date (branches, dates, models)
+      description: |
+        A booking whose deposit is already paid keeps that deposit. Any unpaid part of the new
+        price, including an increase, goes into `remaining_amount` and is collected at check-out;
+        `additional_deposit_required` is always 0 (BE1-15).
       operationId: modifyBooking
       security:
         - bearerAuth: []

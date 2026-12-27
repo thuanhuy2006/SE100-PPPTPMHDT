@@ -488,6 +488,10 @@ export interface ModifyBookingResponse {
   total_rental_amount: number;
   discount_amount: number;
   deposit_amount: number;
+  /**
+   * [BE1-15] Luôn bằng 0: không thu thêm cọc sau khi đổi đơn. Phần giá tăng nằm trong
+   * `remaining_amount` và thu khi giao xe. Giữ trường để tương thích.
+   */
   additional_deposit_required: number;
   remaining_amount: number;
 }

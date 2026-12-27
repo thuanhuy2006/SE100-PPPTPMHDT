@@ -243,14 +243,46 @@ describe('rental-domain.engine', () => {
     assert.equal(best.discount_amount, 100000);
 
     const modDecrease = computeModificationDeposit({
-      oldNetAmount: 500000,
       newNetAmount: 400000,
+      paidAmount: 150000,
       paidDeposit: 150000,
       depositRate: 0.3,
     });
     assert.equal(modDecrease.deposit_amount, 150000);
     assert.equal(modDecrease.additional_deposit_required, 0);
     assert.equal(modDecrease.remaining_amount, 250000);
+  });
+
+  it('BE1-15: a price increase on a paid booking goes into remaining_amount, collected at pickup', () => {
+    // Deposit 150k paid on a 500k booking, changed to 700k
+    const increase = computeModificationDeposit({
+      newNetAmount: 700000,
+      paidAmount: 150000,
+      paidDeposit: 150000,
+      depositRate: 0.3,
+    });
+    assert.equal(increase.deposit_amount, 150000);
+    assert.equal(increase.additional_deposit_required, 0);
+    assert.equal(150000 + increase.remaining_amount, 700000);
+
+    // Fully paid 500k booking changed to 700k: only the 200k difference is still owed
+    const fullyPaid = computeModificationDeposit({
+      newNetAmount: 700000,
+      paidAmount: 500000,
+      paidDeposit: 150000,
+      depositRate: 0.3,
+    });
+    assert.equal(fullyPaid.remaining_amount, 200000);
+
+    // Booking whose deposit is not paid yet: deposit is 30% of the new price as usual
+    const unpaid = computeModificationDeposit({
+      newNetAmount: 700000,
+      paidAmount: 0,
+      paidDeposit: 0,
+      depositRate: 0.3,
+    });
+    assert.equal(unpaid.deposit_amount, 210000);
+    assert.equal(unpaid.remaining_amount, 490000);
   });
 
   it('blocks vehicles reaching default 2000km maintenance ODO threshold when interval is unset (BE1-08)', () => {
