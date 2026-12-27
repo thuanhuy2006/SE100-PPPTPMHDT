@@ -1267,4 +1267,80 @@ describe('RentalAgreementsService', () => {
       );
     });
   });
+  describe('BE1-15: modifying a paid booking keeps paid + remaining equal to the new price', () => {
+    it('a longer booking after the deposit leaves the difference in remaining_amount', async () => {
+      const mock = createMockSupabase();
+      const service = new RentalAgreementsService(
+        mock.supabaseService as any,
+        mock.promotionsService as any,
+        mock.customersService as any,
+      );
+      const created = await service.createBooking({
+        customer_id: 'cust-1',
+        pickup_branch_id: 'bA',
+        return_branch_id: 'bA',
+        expected_pickup_at: '2027-01-10T01:00:00Z',
+        expected_return_at: '2027-01-12T01:00:00Z',
+        items: [{ model_id: 'm-vision' }],
+      });
+      await service.confirmDeposit(created.agreement_id);
+      const paidDeposit = created.deposit_amount;
+
+      const modified = await service.modifyBooking(created.agreement_id, {
+        expected_pickup_at: '2027-01-10T01:00:00Z',
+        expected_return_at: '2027-01-15T01:00:00Z',
+      });
+      const ag = mock.db.rental_agreements.find((a) => a.agreement_id === created.agreement_id)!;
+      const newNet = Number(ag.total_rental_amount) - Number(ag.discount_amount || 0);
+
+      assert.ok(newNet > Number(created.total_rental_amount) - Number(created.discount_amount));
+      assert.equal(modified.additional_deposit_required, 0);
+      assert.equal(ag.deposit_amount, paidDeposit);
+      assert.equal(paidDeposit + Number(ag.remaining_amount), newNet);
+      assert.equal(ag.payment_status, 'DEPOSITED');
+    });
+
+    it('a fully paid booking that becomes more expensive owes only the difference', async () => {
+      const mock = createMockSupabase({
+        rental_agreements: [
+          {
+            agreement_id: 'ag-full',
+            customer_id: 'cust-1',
+            pickup_branch_id: 'bA',
+            return_branch_id: 'bA',
+            expected_pickup_at: '2027-01-10T01:00:00Z',
+            expected_return_at: '2027-01-12T01:00:00Z',
+            total_rental_amount: 300000,
+            discount_amount: 0,
+            deposit_amount: 90000,
+            remaining_amount: 0,
+            payment_status: 'FULLY_PAID',
+            status: 'CONFIRMED',
+          },
+        ],
+        rental_agreement_items: [
+          { item_id: 'it-full', agreement_id: 'ag-full', model_id: 'm-vision', vehicle_id: null, daily_price: 150000, rental_days: 2, status: 'RESERVED' },
+        ],
+        payment_transactions: [
+          { transaction_id: 'tx-dep', agreement_id: 'ag-full', transaction_type: 'DEPOSIT', amount: 90000, status: 'SUCCESS' },
+          { transaction_id: 'tx-rent', agreement_id: 'ag-full', transaction_type: 'RENTAL_PAYMENT', amount: 210000, status: 'SUCCESS' },
+        ],
+        promotions: [],
+      });
+      const service = new RentalAgreementsService(
+        mock.supabaseService as any,
+        mock.promotionsService as any,
+        mock.customersService as any,
+      );
+
+      await service.modifyBooking('ag-full', {
+        expected_pickup_at: '2027-01-10T01:00:00Z',
+        expected_return_at: '2027-01-13T01:00:00Z',
+      });
+      const ag = mock.db.rental_agreements[0];
+      assert.equal(ag.total_rental_amount, 450000);
+      assert.equal(ag.remaining_amount, 150000);
+      assert.equal(ag.payment_status, 'DEPOSITED');
+    });
+  });
 });

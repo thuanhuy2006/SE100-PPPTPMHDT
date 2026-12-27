@@ -490,12 +490,15 @@ export function selectBestPromotion(params: {
 
 /**
  * [FR-08 / Section 6.6] Computes deposit and remaining balance when modifying a booking:
- * - If net rental increases: require additional deposit difference.
- * - If net rental decreases or stays equal: retain already-paid deposit to deduct at Check-out.
+ * - Booking not yet deposited: deposit is 30% of the new price.
+ * - Booking already deposited (BE1-15): keep the paid deposit; whatever is still unpaid,
+ *   including a price increase, goes into remaining_amount and is collected at check-out.
  */
 export function computeModificationDeposit(params: {
-  oldNetAmount: number;
   newNetAmount: number;
+  /** Số tiền khách đã thực trả cho đơn (cọc + tiền thuê, trừ phần đã hoàn). */
+  paidAmount: number;
+  /** Tiền cọc đã thu (deposit_amount) khi đơn đã cọc. */
   paidDeposit: number;
   depositRate?: number;
 }): {
@@ -504,22 +507,22 @@ export function computeModificationDeposit(params: {
   remaining_amount: number;
 } {
   const rate = params.depositRate ?? 0.3;
-  const standardNewDeposit = Math.round(params.newNetAmount * rate);
 
-  if (params.newNetAmount > params.oldNetAmount) {
-    const additional = Math.max(0, standardNewDeposit - params.paidDeposit);
-    const depositAmount = Math.max(params.paidDeposit, standardNewDeposit);
+  // Đơn chưa cọc: cọc vẫn là 30% của giá mới như lúc đặt
+  if (params.paidAmount <= 0) {
+    const deposit = Math.round(params.newNetAmount * rate);
     return {
-      deposit_amount: depositAmount,
-      additional_deposit_required: additional,
-      remaining_amount: Math.max(0, params.newNetAmount - depositAmount),
+      deposit_amount: deposit,
+      additional_deposit_required: 0,
+      remaining_amount: Math.max(0, params.newNetAmount - deposit),
     };
   }
 
-  const retainedDeposit = params.paidDeposit > 0 ? params.paidDeposit : standardNewDeposit;
+  // [BE1-15] Đơn đã cọc: không thu thêm cọc. Mọi phần chưa trả (kể cả phần giá tăng)
+  // nằm trong remaining_amount và được thu khi giao xe, nên đã trả + còn lại = giá mới.
   return {
-    deposit_amount: retainedDeposit,
+    deposit_amount: params.paidDeposit,
     additional_deposit_required: 0,
-    remaining_amount: Math.max(0, params.newNetAmount - retainedDeposit),
+    remaining_amount: Math.max(0, params.newNetAmount - params.paidAmount),
   };
 }

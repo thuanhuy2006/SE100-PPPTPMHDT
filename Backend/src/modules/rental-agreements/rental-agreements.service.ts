@@ -938,22 +938,25 @@ export class RentalAgreementsService {
       modelIds: requestedModelIds,
     });
 
-    const oldNetAmount = Math.max(
-      0,
-      Number(agreement.total_rental_amount) - Number(agreement.discount_amount || 0),
-    );
     const newNetAmount = Math.max(0, newTotalRentalAmount - promoResult.discount_amount);
-    const paidDeposit =
-      agreement.payment_status === 'DEPOSITED' || agreement.payment_status === 'FULLY_PAID'
-        ? Number(agreement.deposit_amount || 0)
-        : 0;
+    const isDeposited =
+      agreement.payment_status === 'DEPOSITED' || agreement.payment_status === 'FULLY_PAID';
+    const paidDeposit = isDeposited ? Number(agreement.deposit_amount || 0) : 0;
+    // [BE1-15] Tính theo số tiền khách thực trả (đơn đã trả đủ thì trả nhiều hơn tiền cọc)
+    const paidAmount = isDeposited ? await this.computeNetPaidAmount(agreement) : 0;
 
     const depositCalc = computeModificationDeposit({
-      oldNetAmount,
       newNetAmount,
+      paidAmount,
       paidDeposit,
       depositRate: 0.3,
     });
+    // Đơn đã trả đủ mà giá tăng thì quay lại "đã cọc" cho đến khi thu nốt lúc giao xe
+    const nextPaymentStatus = isDeposited
+      ? depositCalc.remaining_amount > 0
+        ? 'DEPOSITED'
+        : 'FULLY_PAID'
+      : agreement.payment_status;
 
     // [BE1-11] Mọi thay đổi ghi trong MỘT transaction. Bước đầu chặn: đơn phải còn
     // PENDING_DEPOSIT / CONFIRMED lúc ghi (không sửa đơn vừa bị huỷ tự động).
@@ -976,6 +979,7 @@ export class RentalAgreementsService {
           discount_amount: promoResult.discount_amount,
           deposit_amount: depositCalc.deposit_amount,
           remaining_amount: depositCalc.remaining_amount,
+          payment_status: nextPaymentStatus,
           note: dto.note ?? agreement.note,
         },
       },
