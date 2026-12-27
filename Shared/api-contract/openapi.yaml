@@ -1330,6 +1330,8 @@ paths:
         price, including an increase, goes into `remaining_amount` and is collected at check-out;
         `additional_deposit_required` is always 0 (BE1-15).
         A new expected_pickup_at in the past returns 400 (BE1-18).
+        If the new price is below what the customer already paid, the overpaid part is recorded as a
+        PENDING REFUND transaction and returned as `refund_amount`.
       operationId: modifyBooking
       security:
         - bearerAuth: []

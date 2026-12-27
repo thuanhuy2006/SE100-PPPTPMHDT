@@ -1469,6 +1469,49 @@ describe('RentalAgreementsService', () => {
       assert.equal(ag.remaining_amount, 150000);
       assert.equal(ag.payment_status, 'DEPOSITED');
     });
+
+    it('a fully paid booking that becomes cheaper records the overpaid part as a pending refund', async () => {
+      const mock = createMockSupabase({
+        rental_agreements: [
+          {
+            agreement_id: 'ag-down', customer_id: 'cust-1', pickup_branch_id: 'bA', return_branch_id: 'bA',
+            expected_pickup_at: '2027-01-10T01:00:00Z', expected_return_at: '2027-01-13T01:00:00Z',
+            total_rental_amount: 450000, discount_amount: 0, deposit_amount: 135000, remaining_amount: 0,
+            payment_status: 'FULLY_PAID', status: 'CONFIRMED',
+          },
+        ],
+        rental_agreement_items: [
+          { item_id: 'it-down', agreement_id: 'ag-down', model_id: 'm-vision', vehicle_id: null, daily_price: 150000, rental_days: 3, status: 'RESERVED' },
+        ],
+        payment_transactions: [
+          { transaction_id: 'tx-dep', agreement_id: 'ag-down', transaction_type: 'DEPOSIT', amount: 135000, status: 'SUCCESS' },
+          { transaction_id: 'tx-rent', agreement_id: 'ag-down', transaction_type: 'RENTAL_PAYMENT', amount: 315000, status: 'SUCCESS' },
+        ],
+        promotions: [],
+      });
+      const service = new RentalAgreementsService(
+        mock.supabaseService as any,
+        mock.promotionsService as any,
+        mock.customersService as any,
+      );
+
+      // 3 ngày -> 1 ngày: giá mới 150.000, khách đã trả 450.000
+      const res = await service.modifyBooking('ag-down', {
+        expected_pickup_at: '2027-01-10T01:00:00Z',
+        expected_return_at: '2027-01-11T01:00:00Z',
+      });
+      const refunds = mock.db.payment_transactions.filter((t: any) => t.transaction_type === 'REFUND');
+      assert.equal(refunds.length, 1);
+      assert.equal(refunds[0].amount, 300000);
+      assert.equal(refunds[0].status, 'PENDING');
+      assert.equal(res.refund_amount, 300000);
+      assert.equal(mock.db.rental_agreements[0].remaining_amount, 0);
+      assert.equal(mock.db.rental_agreements[0].payment_status, 'FULLY_PAID');
+
+      // Sửa lại lần nữa với cùng giá: không hoàn trùng vì khoản chờ hoàn đã được trừ
+      await service.modifyBooking('ag-down', { note: 'giữ nguyên' });
+      assert.equal(mock.db.payment_transactions.filter((t: any) => t.transaction_type === 'REFUND').length, 1);
+    });
   });
   describe('BE1-18: past pickup times, late cancellation and no-shows', () => {
     const svc = (mock: ReturnType<typeof createMockSupabase>) =>

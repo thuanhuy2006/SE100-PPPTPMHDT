@@ -1064,10 +1064,30 @@ export class RentalAgreementsService {
       }
     }
 
+    // Đổi đơn làm giá giảm dưới số khách đã trả: ghi phần trả dư là khoản chờ hoàn (như BE1-17),
+    // nhân viên chuyển khoản rồi xác nhận qua POST /payments/:id/confirm-refund.
+    const overpaidAmount = isDeposited ? Math.max(0, Math.round(paidAmount - newNetAmount)) : 0;
+    if (overpaidAmount > 0) {
+      ops.push({
+        op: 'insert',
+        table: 'payment_transactions',
+        values: {
+          agreement_id: agreementId,
+          branch_id: newPickupBranchId,
+          transaction_type: 'REFUND',
+          payment_method: 'BANK_TRANSFER',
+          amount: overpaidAmount,
+          status: 'PENDING',
+          reason: `REFUND_REQUIRED: Đổi đơn làm giá giảm, hoàn phần khách trả dư (${overpaidAmount} đ)`,
+        },
+      });
+    }
+
     await applyWritePlan(client, ops);
 
     return {
       message: 'Chỉnh sửa đơn đặt thành công',
+      refund_amount: overpaidAmount,
       agreement_id: agreementId,
       total_rental_amount: newTotalRentalAmount,
       discount_amount: promoResult.discount_amount,

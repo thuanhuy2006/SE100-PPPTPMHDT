@@ -494,6 +494,11 @@ export interface ModifyBookingResponse {
    */
   additional_deposit_required: number;
   remaining_amount: number;
+  /**
+   * Phần khách đã trả vượt giá mới (đổi đơn làm giá giảm). Được ghi là khoản REFUND chờ hoàn
+   * (PENDING), nhân viên xác nhận qua POST /payments/:id/confirm-refund. 0 nếu không trả dư.
+   */
+  refund_amount?: number;
 }
 
 export interface ExtendRentalResponse {
