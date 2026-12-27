@@ -666,7 +666,7 @@ describe('RentalAgreementsService', () => {
       ops.map((o: any) => `${o.table}:${JSON.stringify(o.values)}`),
       [
         'vehicles:{"status":"RENTED"}',
-        'rental_agreement_items:{"vehicle_id":"v-ab-1","model_id":"m-airblade"}',
+        'rental_agreement_items:{"vehicle_id":"v-ab-1","model_id":"m-airblade","checkout_odometer":2000}',
         'vehicles:{"status":"MAINTENANCE"}',
         'rental_agreements:{"status":"CHECKED_OUT"}',
       ],
@@ -698,6 +698,79 @@ describe('RentalAgreementsService', () => {
     await assert.rejects(() => applyWritePlan(mock.supabaseService.getClient(), ops), ConflictException);
     assert.equal(mock.db.rental_agreement_items[0].vehicle_id, 'v-vis-1');
     assert.equal(mock.db.vehicles.find((v) => v.vehicle_id === 'v-vis-1')?.status, 'AVAILABLE');
+  });
+
+  describe('BE1-16: swapping a vehicle mid-trip records the new odometer and checks the new vehicle', () => {
+    function outAgreement(mock: ReturnType<typeof createMockSupabase>) {
+      return new RentalAgreementsService(
+        mock.supabaseService as any,
+        mock.promotionsService as any,
+        mock.customersService as any,
+      );
+    }
+    const base = () =>
+      createMockSupabase({
+        rental_agreements: [
+          {
+            agreement_id: 'ag-trip',
+            customer_id: 'cust-1',
+            pickup_branch_id: 'bA',
+            return_branch_id: 'bA',
+            expected_pickup_at: '2027-01-10T01:00:00Z',
+            expected_return_at: '2027-01-12T01:00:00Z',
+            status: 'CHECKED_OUT',
+          },
+        ],
+        rental_agreement_items: [
+          { item_id: 'it-trip', agreement_id: 'ag-trip', model_id: 'm-vision', vehicle_id: 'v-vis-1', daily_price: 150000, rental_days: 2, checkout_odometer: 5000, status: 'CHECKED_OUT' },
+        ],
+      });
+
+    it('sets checkout_odometer to the replacement vehicle reading, so a lower-ODO vehicle can be returned', async () => {
+      const mock = base();
+      const veh = (id: string) => mock.db.vehicles.find((v) => v.vehicle_id === id)!;
+      veh('v-vis-1').status = 'RENTED';
+      veh('v-ab-1').odometer = 2000; // lower than the 5000 km the first vehicle left with
+
+      await outAgreement(mock).swapVehicle('ag-trip', { item_id: 'it-trip', new_vehicle_id: 'v-ab-1' });
+
+      const item = mock.db.rental_agreement_items[0];
+      assert.equal(item.vehicle_id, 'v-ab-1');
+      assert.equal(item.checkout_odometer, 2000);
+      // Check-in requires checkin_odometer >= checkout_odometer: a 2100 km reading now passes
+      assert.ok(2100 >= item.checkout_odometer);
+    });
+
+    it('refuses a replacement at another branch or whose insurance ends before the return date', async () => {
+      const mock = base();
+      const veh = (id: string) => mock.db.vehicles.find((v) => v.vehicle_id === id)!;
+      veh('v-vis-1').status = 'RENTED';
+      const service = outAgreement(mock);
+
+      // v-vis-bB sits at branch bB, not at the agreement's branches
+      await assert.rejects(
+        () => service.swapVehicle('ag-trip', { item_id: 'it-trip', new_vehicle_id: 'v-vis-bB' }),
+        BadRequestException,
+      );
+
+      veh('v-ab-1').insurance_expiry_date = '2027-01-11';
+      await assert.rejects(
+        () => service.swapVehicle('ag-trip', { item_id: 'it-trip', new_vehicle_id: 'v-ab-1' }),
+        BadRequestException,
+      );
+      assert.equal(mock.db.rental_agreement_items[0].vehicle_id, 'v-vis-1');
+      assert.equal(veh('v-ab-1').status, 'AVAILABLE');
+    });
+
+    it('does not set a checkout odometer when swapping before pickup', async () => {
+      const mock = base();
+      mock.db.rental_agreements[0].status = 'CONFIRMED';
+      Object.assign(mock.db.rental_agreement_items[0], { status: 'RESERVED', checkout_odometer: null });
+      mock.db.vehicles.find((v) => v.vehicle_id === 'v-vis-1')!.status = 'RESERVED';
+
+      await outAgreement(mock).swapVehicle('ag-trip', { item_id: 'it-trip', new_vehicle_id: 'v-ab-1' });
+      assert.equal(mock.db.rental_agreement_items[0].checkout_odometer, null);
+    });
   });
 
   it('enforces CUSTOMER ownership on findAll, findOne, and cancelBooking (BE1-08)', async () => {

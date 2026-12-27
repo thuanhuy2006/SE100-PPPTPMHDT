@@ -1235,6 +1235,31 @@ export class RentalAgreementsService {
       throw new BadRequestException(`Xe thay thế '${newVehicle.license_plate}' không ở trạng thái AVAILABLE`);
     }
 
+    // BE1-16: xe thay thế phải đang ở chi nhánh khách có thể nhận. Trước khi nhận xe chỉ chi nhánh
+    // nhận xe; đang thuê thì nhân viên đem xe từ chi nhánh nhận hoặc chi nhánh trả của hợp đồng.
+    const allowedBranches =
+      agreement.status === 'CONFIRMED'
+        ? [agreement.pickup_branch_id]
+        : [agreement.pickup_branch_id, agreement.return_branch_id];
+    if (!allowedBranches.includes(newVehicle.current_branch_id)) {
+      throw new BadRequestException(
+        agreement.status === 'CONFIRMED'
+          ? 'Xe thay thế không ở chi nhánh nhận xe của hợp đồng'
+          : 'Xe thay thế phải ở chi nhánh nhận xe hoặc chi nhánh trả xe của hợp đồng',
+      );
+    }
+
+    // BE1-16: bảo hiểm TNDS bắt buộc của xe thay thế phải còn hiệu lực đến hết ngày trả xe dự kiến
+    if (newVehicle.insurance_expiry_date && agreement.expected_return_at) {
+      const expiryMs = new Date(`${String(newVehicle.insurance_expiry_date).slice(0, 10)}T23:59:59Z`).getTime();
+      const returnMs = new Date(agreement.expected_return_at).getTime();
+      if (expiryMs <= returnMs) {
+        throw new BadRequestException(
+          `Bảo hiểm trách nhiệm dân sự bắt buộc của xe thay thế '${newVehicle.license_plate}' hết hạn trước ngày trả xe dự kiến`,
+        );
+      }
+    }
+
     const { data: newModel } = await client
       .from('vehicle_models')
       .select('*')
@@ -1268,7 +1293,13 @@ export class RentalAgreementsService {
         label: 'swap item vehicle',
         match: { item_id: dto.item_id, agreement_id: agreementId },
         min_rows: 1,
-        values: { vehicle_id: dto.new_vehicle_id, model_id: newVehicle.model_id },
+        values: {
+          vehicle_id: dto.new_vehicle_id,
+          model_id: newVehicle.model_id,
+          // BE1-16: xe đã giao cho khách thì mốc ODO lúc giao phải là ODO của xe thay thế,
+          // nếu không lúc trả xe sẽ bị so với ODO của xe cũ (có thể cao hơn) và bị từ chối.
+          ...(targetNewStatus === 'RENTED' ? { checkout_odometer: Number(newVehicle.odometer ?? 0) } : {}),
+        },
       },
     ];
 
