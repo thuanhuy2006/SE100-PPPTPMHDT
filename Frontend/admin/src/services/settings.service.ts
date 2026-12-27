@@ -9,11 +9,19 @@ import type {
   UpdateStaffDto,
 } from '@shared/types';
 
+/** Mọi biểu phí, kể cả đã tạm ngưng, để bật lại được. */
 export async function fetchSurchargePolicies(): Promise<SurchargePolicy[]> {
   if (IS_DEMO_MODE) {
     return loadDemoDb().surchargePolicies;
   }
-  return adminApiClient<SurchargePolicy[]>('/surcharge-policies');
+  return adminApiClient<SurchargePolicy[]>('/surcharge-policies?includeInactive=true');
+}
+
+/** Biểu phí đang áp dụng tại một trạm: mỗi mã một dòng, giá riêng của trạm thay giá chung. */
+export async function fetchBranchPolicies(branchId: string): Promise<SurchargePolicy[]> {
+  return adminApiClient<SurchargePolicy[]>(
+    `/surcharge-policies?branchId=${encodeURIComponent(branchId)}`,
+  );
 }
 
 export async function createSurchargePolicy(
@@ -30,6 +38,7 @@ export async function createSurchargePolicy(
       policy_id: makeDemoId('pol'),
       policy_code: code,
       policy_name: dto.policy_name.trim(),
+      category: dto.category || 'DAMAGE',
       charge_type: dto.charge_type || 'FIXED_AMOUNT',
       amount: Number(dto.amount) || 0,
       branch_id: dto.branch_id ?? null,
@@ -68,16 +77,6 @@ export async function updateSurchargePolicy(
     method: 'PUT',
     body: JSON.stringify(dto),
   });
-}
-
-export async function deleteSurchargePolicy(policyId: string): Promise<void> {
-  if (IS_DEMO_MODE) {
-    const db = loadDemoDb();
-    db.surchargePolicies = db.surchargePolicies.filter((p) => p.policy_id !== policyId);
-    saveDemoDb(db);
-    return;
-  }
-  await adminApiClient(`/surcharge-policies/${policyId}`, { method: 'DELETE' });
 }
 
 export async function fetchStaffs(): Promise<Staff[]> {

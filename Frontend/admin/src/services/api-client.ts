@@ -98,6 +98,16 @@ async function refreshAdminSession(): Promise<void> {
   setAdminToken(session.access_token, !!remembered, session.refresh_token || refreshToken);
 }
 
+/** Lỗi trả về từ backend, giữ mã HTTP để nơi gọi xử lý riêng (vd. 409: dữ liệu vừa đổi ở nơi khác). */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
 export async function adminApiClient<T>(
   endpoint: string,
   options: RequestInit = {},
@@ -150,8 +160,9 @@ export async function adminApiClient<T>(
 
     if (!response.ok) {
       const errorBody = await response.json().catch(() => null);
-      throw new Error(
+      throw new ApiError(
         errorBody?.message || `Lỗi API (${response.status}): ${response.statusText}`,
+        response.status,
       );
     }
 
