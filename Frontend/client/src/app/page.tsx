@@ -20,7 +20,7 @@ import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import DateTimeField from '@/components/DateTimeField';
 import { fetchBranches, fetchVehicleModels, Branch, VehicleModel } from '@/services/api';
-import { BLOG_POSTS } from '@/data/blogs';
+import { BLOG_POSTS, localizePost } from '@/data/blogs';
 import ModelImage from '@/components/ModelImage';
 import { useLanguage } from '@/i18n/LanguageContext';
 
@@ -35,7 +35,7 @@ const WHY_ICONS = [Wallet, Clock, Repeat, ShieldCheck];
 
 export default function HomePage() {
   const router = useRouter();
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const h = t.public.home;
   const [branches, setBranches] = useState<Branch[]>([]);
   const [models, setModels] = useState<VehicleModel[]>([])
@@ -797,7 +797,7 @@ export default function HomePage() {
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-              {BLOG_POSTS.slice(0, 3).map((post) => (
+              {BLOG_POSTS.slice(0, 3).map((p) => localizePost(p, lang)).map((post) => (
                 <Link
                   key={post.slug}
                   href={`/blog/${post.slug}`}
