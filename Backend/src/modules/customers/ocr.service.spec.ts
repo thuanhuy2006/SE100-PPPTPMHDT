@@ -1,4 +1,5 @@
 import { ConfigService } from '@nestjs/config';
+import { OcrDocumentType } from '@shared/types';
 import {
   downloadOcrImage,
   FptAiOcrProvider,
@@ -8,6 +9,7 @@ import {
   normalizeOcrDate,
   OcrProvider,
   OcrService,
+  parseRawOcrText,
   TesseractOcrProvider,
 } from './ocr.service';
 
@@ -32,6 +34,14 @@ describe('OcrService (BE3-06)', () => {
       expect(normalizeOcrDate('31/02/2020')).toBeNull();
       expect(normalizeOcrDate('99/99/1999')).toBeNull();
       expect(normalizeOcrDate('')).toBeNull();
+    });
+
+    it('reads the "ngày/date .. tháng/month .. năm/year" line and dates split by stray OCR spaces', () => {
+      expect(normalizeOcrDate('TP. Hồ Chí Minh, ngày/date 10 tháng/month 01 năm/year 2020')).toBe('2020-01-10');
+      expect(normalizeOcrDate('ngày 5 tháng 3 năm 2019')).toBe('2019-03-05');
+      expect(normalizeOcrDate('20/1 1/1999')).toBe('1999-11-20');
+      expect(normalizeOcrDate('20/11/1 999')).toBe('1999-11-20');
+      expect(normalizeOcrDate('Khong thoi han')).toBeNull();
     });
   });
 
@@ -114,6 +124,327 @@ describe('OcrService (BE3-06)', () => {
       expect(res.date_of_birth).toBe('1999-11-20');
       expect(res.issue_date).toBe('2025-01-10');
       expect(res.expiry_date).toBeNull();
+    });
+
+    // Nhãn lấy theo mẫu chính thức: GPLX trước 03/2025 (TT 35/2024/TT-BGTVT, mẫu 01), GPLX từ 03/2025
+    // (TT 12/2025/TT-BCA), CCCD gắn chip (TT 06/2021/TT-BCA), thẻ Căn cước (TT 16/2024/TT-BCA). Thông tin là bịa.
+    describe('bilingual labels on real card layouts', () => {
+      const extract = (document_type: OcrDocumentType, lines: string[]) =>
+        new OcrService(makeConfigService()).extractDocument({ document_type, raw_text: lines.join('\n') });
+
+      const GPLX = [
+        'BỘ GTVT CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM',
+        'MOT Độc lập - Tự do - Hạnh phúc',
+        "GIẤY PHÉP LÁI XE / DRIVER'S LICENSE",
+        'Số/No: 790123456789',
+        'Họ tên/Full name: NGUYỄN VĂN MẪU',
+        'Ngày sinh/Date of Birth: 20/11/1999',
+        'Quốc tịch/Nationality: VIỆT NAM',
+        'Nơi cư trú/Address: P. Linh Trung, Q. Thủ Đức',
+        'TP. Hồ Chí Minh',
+        'TP. Hồ Chí Minh, ngày/date 10 tháng/month 01 năm/year 2020',
+        'Hạng/Class: A1',
+        'Có giá trị đến/Expires: 10/01/2030',
+      ];
+      const GPLX_FIELDS = {
+        license_number: '790123456789',
+        date_of_birth: '1999-11-20',
+        address: 'P. Linh Trung, Q. Thủ Đức, TP. Hồ Chí Minh',
+        license_class: 'A1',
+        issue_date: '2020-01-10',
+      };
+
+      it('GPLX: reads issue date line, bilingual expiry and two-line address', async () => {
+        expect(await extract('DRIVER_LICENSE', GPLX)).toMatchObject({
+          ...GPLX_FIELDS,
+          success: true,
+          full_name: 'NGUYỄN VĂN MẪU',
+          nationality: 'VIỆT NAM',
+          expiry_date: '2030-01-10',
+          warning: null,
+        });
+      });
+
+      it('GPLX: "Không thời hạn" keeps expiry_date null without a warning', async () => {
+        const res = await extract('DRIVER_LICENSE', [...GPLX.slice(0, -1), 'Có giá trị đến/Expires: Không thời hạn']);
+        expect(res).toMatchObject({ ...GPLX_FIELDS, expiry_date: null, warning: null });
+      });
+
+      it('GPLX: tolerates labels Tesseract misreads (wrong accents, "| " prefix, missing colon, trailing noise)', async () => {
+        const phoneShot = await extract('DRIVER_LICENSE', [
+          'Só/No: 790123456789',
+          'Họ tên/Full name: NGUYEN VĂN MAU',
+          'Ngay sinh/Date of Birth: 20/11/1999',
+          'Quốc tich/Nationality: VIET NAM',
+          'Nơi cư trú/Address: P. Linh Trung, Q. Thủ Đức',
+          'TP. Hồ Chí Minh /',
+          'TP. Hồ Chí Minh, ngày/date 10 tháng/month 01 năm/year 2020',
+          'Hạng/Class: A1 KKK',
+          'Có giá trị dén/Expires: Không thời hạn “SE',
+        ]);
+        expect(phoneShot).toMatchObject({
+          ...GPLX_FIELDS,
+          full_name: 'NGUYEN VĂN MAU',
+          nationality: 'VIET NAM',
+          expiry_date: null,
+          warning: null,
+        });
+
+        const smallShot = await extract('DRIVER_LICENSE', [
+          'Sồ/No: 790123456789',
+          '| Ho lôn/Full name: NGUYEN VĂN MAU',
+          '| Ngày sinh/Date of Birth 20/11/1999',
+          '| Quốc tich/Nationality: VIỆT NAM',
+          '| Nơi cư trú/Address: P. Linh Trung, Q. Thủ Đức',
+          '| TP. Hồ Chí Minh',
+          '| TP. Hồ Chí Minh, ngay/date 10 tháng/month 01 năm/year 2020',
+          'Hạng/Class: A1',
+          'Có giá trị dén/Expires 10/01/2030 -',
+        ]);
+        expect(smallShot).toMatchObject({
+          ...GPLX_FIELDS,
+          full_name: 'NGUYEN VĂN MAU',
+          nationality: 'VIỆT NAM',
+          expiry_date: '2030-01-10',
+        });
+      });
+
+      it('GPLX issued by the police since 03/2025: labelled issue/expiration dates, space after "/"', async () => {
+        const res = await extract('DRIVER_LICENSE', [
+          "GIẤY PHÉP LÁI XE/ DRIVER'S LICENSE",
+          'Số/No: 790123456789',
+          'Họ tên/Full name: NGUYỄN VĂN MẪU',
+          'Ngày sinh/Date of birth: 20/11/1999',
+          'Quốc tịch/Nationality: Việt Nam',
+          'Ngày cấp/ Date of issue: 15/03/2025',
+          'Ngày hết hạn/ Expiration date: 15/03/2035',
+          'Cơ quan cấp/ Issuing authority: Phòng CSGT TP. Hồ Chí Minh',
+          'Nơi cư trú/Address: P. Linh Trung, TP. Thủ Đức',
+          'Hạng/Class: A',
+        ]);
+        expect(res).toMatchObject({
+          license_number: '790123456789',
+          full_name: 'NGUYỄN VĂN MẪU',
+          date_of_birth: '1999-11-20',
+          nationality: 'Việt Nam',
+          issue_date: '2025-03-15',
+          expiry_date: '2035-03-15',
+          address: 'P. Linh Trung, TP. Thủ Đức',
+          license_class: 'A',
+          warning: null,
+        });
+      });
+
+      it('GPLX: warns to type the issue date when it cannot be read', async () => {
+        const res = await extract('DRIVER_LICENSE', GPLX.filter((line) => !line.includes('ngày/date')));
+        expect(res.success).toBe(true);
+        expect(res.issue_date).toBeNull();
+        expect(res.warning).toContain('ngày cấp');
+      });
+
+      const CCCD = [
+        'CĂN CƯỚC CÔNG DÂN',
+        'Citizen Identity Card',
+        'Số / No.: 079099001234',
+        'Họ và tên / Full name:',
+        'NGUYỄN VĂN MẪU',
+        'Ngày sinh / Date of birth: 20/11/1999',
+        'Giới tính / Sex: Nam   Quốc tịch / Nationality: Việt Nam',
+        'Quê quán / Place of origin:',
+        'Bến Tre',
+        'Nơi thường trú / Place of residence: 12 Đường Số 1',
+      ];
+      const CCCD_FIELDS = {
+        success: true,
+        id_number: '079099001234',
+        full_name: 'NGUYỄN VĂN MẪU',
+        date_of_birth: '1999-11-20',
+        nationality: 'Việt Nam',
+        address: '12 Đường Số 1, Linh Trung, Thủ Đức, TP. Hồ Chí Minh',
+        expiry_date: '2039-11-20',
+        issue_date: null,
+        warning: null,
+      };
+
+      it('CCCD: reads values after or below bilingual labels, with a two-line address', async () => {
+        const res = await extract('CCCD', [
+          ...CCCD,
+          'Linh Trung, Thủ Đức, TP. Hồ Chí Minh',
+          'Có giá trị đến: 20/11/2039',
+          'Date of expiry',
+        ]);
+        expect(res).toMatchObject(CCCD_FIELDS);
+      });
+
+      it('CCCD: keeps the second address line when OCR merges it with the expiry date printed beside it', async () => {
+        const res = await extract('CCCD', [
+          ...CCCD,
+          'Có giá trị đến: 20/11/2039 Linh Trung, Thủ Đức, TP. Hồ Chí Minh',
+          'Date of expiry',
+        ]);
+        expect(res).toMatchObject(CCCD_FIELDS);
+      });
+
+      it('CCCD: returns null instead of a label when the value is missing', async () => {
+        const res = await extract('CCCD', [
+          'Số / No.: 079099001234',
+          'Họ và tên / Full name:',
+          'Ngày sinh / Date of birth: 20/11/1999',
+          'Nơi thường trú / Place of residence:',
+          'Có giá trị đến: 20/11/2039',
+          'Date of expiry',
+        ]);
+        expect(res).toMatchObject({ full_name: null, address: null, date_of_birth: '1999-11-20' });
+      });
+
+      it('drops a half-misread label instead of returning it as the value', async () => {
+        const res = await extract('CCCD', [
+          'Số / No.: 079099001234',
+          'Họ và tên / Fu11 narne:',
+          'NGUYỄN VĂN MẪU',
+          'Quốc tịch / Natlonallty: Việt Nam',
+          'Nơi thường trú / P1ace of res1dence: 12 Đường Số 1',
+          'C0 g1á tr1 đ3n / Date of expiry: 20/11/2039',
+        ]);
+        expect(res).toMatchObject({
+          full_name: 'NGUYỄN VĂN MẪU',
+          nationality: 'Việt Nam',
+          address: '12 Đường Số 1',
+          expiry_date: '2039-11-20',
+        });
+      });
+
+      it('CCCD: does not mistake a "Hàng ..." street for the licence class label', async () => {
+        const res = await extract('CCCD', [
+          'Số / No.: 001099001234',
+          'Nơi thường trú / Place of residence: 5 Hàng Bài',
+          'Hoàn Kiếm, Hà Nội',
+        ]);
+        expect(res.address).toBe('5 Hàng Bài, Hoàn Kiếm, Hà Nội');
+      });
+
+      it('CCCD back: reads the issue date', () => {
+        const parsed = parseRawOcrText('CCCD', 'Ngày, tháng, năm / Date, month, year: 25/04/2021');
+        expect(normalizeOcrDate(parsed.issue_date)).toBe('2021-04-25');
+      });
+
+      it('Căn cước 2024 front: values sit under the labels, sex and nationality share one row', async () => {
+        const res = await extract('CCCD', [
+          'CĂN CƯỚC',
+          'IDENTITY CARD',
+          'Số định danh cá nhân / Personal identification number',
+          '079099001234',
+          'Họ, chữ đệm và tên khai sinh / Full name',
+          'NGUYỄN VĂN MẪU',
+          'Ngày, tháng, năm sinh / Date of birth',
+          '20/11/1999',
+          'Giới tính / Sex Quốc tịch / Nationality',
+          'Nam Việt Nam',
+        ]);
+        expect(res).toMatchObject({
+          id_number: '079099001234',
+          full_name: 'NGUYỄN VĂN MẪU',
+          date_of_birth: '1999-11-20',
+          nationality: 'Việt Nam',
+        });
+      });
+
+      it('Căn cước 2024 back: reads residence, issue and expiry dates', () => {
+        const parsed = parseRawOcrText(
+          'CCCD',
+          [
+            'Nơi cư trú / Place of residence',
+            '12 Đường Số 1, Linh Trung',
+            'Thủ Đức, TP. Hồ Chí Minh',
+            'Nơi đăng ký khai sinh / Place of birth',
+            'Mỏ Cày Nam, Bến Tre',
+            'Ngày, tháng, năm cấp / Date of issue',
+            '01/08/2024',
+            'Ngày, tháng, năm hết hạn / Date of expiry',
+            '20/11/2039',
+          ].join('\n'),
+        );
+        expect(parsed.address).toBe('12 Đường Số 1, Linh Trung, Thủ Đức, TP. Hồ Chí Minh');
+        expect(normalizeOcrDate(parsed.issue_date)).toBe('2024-08-01');
+        expect(normalizeOcrDate(parsed.expiry_date)).toBe('2039-11-20');
+      });
+
+      const PASSPORT_TAIL = [
+        'Quốc tịch / Nationality',
+        'VIỆT NAM / VIETNAMESE',
+        'Ngày sinh / Date of birth Giới tính / Sex',
+        '20/11/1999 NAM / M',
+        'Nơi sinh / Place of birth Số ĐDCN, CMND / ID No.',
+        'BẾN TRE 079099001234',
+      ];
+      const PASSPORT_HEAD = [
+        'HỘ CHIẾU Loại / Type Mã số / Code Số hộ chiếu / Passport N°',
+        'PASSPORT P VNM P01234567',
+      ];
+      const PASSPORT_FIELDS = {
+        success: true,
+        full_name: 'NGUYỄN VĂN MẪU',
+        id_number: 'P01234567',
+        nationality: 'VIỆT NAM',
+        date_of_birth: '1999-11-20',
+      };
+
+      it('passport: matches two-column date labels with the dates below them', async () => {
+        const dates = ['Ngày cấp / Date of issue Ngày hết hạn / Date of expiry', '29/12/2022 29/12/2032'];
+        const expected = { ...PASSPORT_FIELDS, issue_date: '2022-12-29', expiry_date: '2032-12-29' };
+
+        expect(
+          await extract('PASSPORT', [
+            ...PASSPORT_HEAD,
+            'Họ và tên / Full name',
+            'NGUYỄN VĂN MẪU',
+            ...PASSPORT_TAIL,
+            ...dates,
+          ]),
+        ).toMatchObject(expected);
+        expect(
+          await extract('PASSPORT', [
+            ...PASSPORT_HEAD,
+            'Họ / Surname',
+            'NGUYỄN',
+            'Chữ đệm và tên / Given names',
+            'VĂN MẪU',
+            ...PASSPORT_TAIL,
+            ...dates,
+          ]),
+        ).toMatchObject(expected);
+      });
+
+      it('foreign passport: never returns the label of the next column as the nationality', async () => {
+        const res = await extract('PASSPORT', [
+          'Passeport n° / Passport No.',
+          '12AB34567',
+          'Nom / Surname',
+          'MARTIN',
+          'Prénoms / Given names',
+          'JEAN PAUL',
+          'Nationalité / Nationality Date de naissance / Date of birth',
+          'Française 13/07/1990',
+        ]);
+        expect(res).toMatchObject({
+          id_number: '12AB34567',
+          full_name: 'MARTIN JEAN PAUL',
+          nationality: null,
+          date_of_birth: '1990-07-13',
+        });
+      });
+
+      it('passport: leaves both dates empty when only one of two column dates is readable', async () => {
+        const res = await extract('PASSPORT', [
+          ...PASSPORT_HEAD,
+          'Họ và tên / Full name',
+          'NGUYỄN VĂN MẪU',
+          ...PASSPORT_TAIL,
+          'Ngày cấp / Date of issue Ngày hết hạn / Date of expiry',
+          '29/12/2O22 29/12/2032',
+        ]);
+        expect(res).toMatchObject({ issue_date: null, expiry_date: null });
+      });
     });
 
     it('returns warning for manual fallback (never throws 500) on blurry/unreadable image or tiny file', async () => {

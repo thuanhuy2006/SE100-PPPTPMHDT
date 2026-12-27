@@ -72,16 +72,36 @@ function formatYmd(year: number, month: number, day: number): string {
   return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
+/** Bỏ dấu tiếng Việt và viết thường nhưng giữ nguyên độ dài, để vị trí khớp dùng được trên chuỗi gốc. */
+function foldVietnamese(text: string): string {
+  return text
+    .replace(/[\u0080-\uffff]/g, (ch) => (ch === 'đ' || ch === 'Đ' ? 'd' : ch.normalize('NFD')[0]))
+    .toLowerCase();
+}
+
 /**
- * Normalizes common OCR date formats (DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY, YYYY-MM-DD, DD MMM YYYY)
- * into strict ISO date YYYY-MM-DD. Returns null on invalid or non-calendar dates.
+ * Normalizes common OCR date formats (DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY, YYYY-MM-DD, DD MMM YYYY,
+ * "ngày/date DD tháng/month MM năm/year YYYY") into strict ISO date YYYY-MM-DD.
+ * Returns null on invalid or non-calendar dates.
  */
 export function normalizeOcrDate(raw?: string | null): string | null {
   if (!raw) return null;
-  const cleaned = String(raw).trim();
-  if (!cleaned || /không\s*thời\s*hạn|no\s*expiry|unlimited/i.test(cleaned)) {
+  let cleaned = foldVietnamese(String(raw).normalize('NFC')).trim();
+  if (!cleaned || /khong\s*thoi\s*han|no\s*expiry|unlimited/.test(cleaned)) {
     return null;
   }
+
+  // Dòng "ngày/date 10 tháng/month 01 năm/year 2020" trên GPLX
+  const written = cleaned.match(
+    /(\d{1,2})\s*(?:thang|month)[^\d\n]{0,10}(\d{1,2})\s*(?:nam|year)[^\d\n]{0,8}(\d{4})/,
+  );
+  if (written) {
+    const [d, mo, y] = [Number(written[1]), Number(written[2]), Number(written[3])];
+    return isValidCalendarDate(y, mo, d) ? formatYmd(y, mo, d) : null;
+  }
+
+  // OCR hay chèn khoảng trắng vào giữa ngày: "20/1 1/1999"
+  if (/^[\d\s./-]+$/.test(cleaned)) cleaned = cleaned.replace(/\s+/g, '');
 
   // YYYY-MM-DD or YYYY/MM/DD
   let m = cleaned.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
@@ -129,62 +149,200 @@ export function normalizeLicenseClass(raw?: string | null): LicenseClass | null 
   return null;
 }
 
+type OcrLabelField =
+  | 'name'
+  | 'surname'
+  | 'given_names'
+  | 'number'
+  | 'passport_number'
+  | 'date_of_birth'
+  | 'issue_date'
+  | 'expiry_date'
+  | 'sex'
+  | 'nationality'
+  | 'address'
+  | 'license_class'
+  | 'other';
+
+// Nhãn in trên giấy tờ, viết không dấu để khớp cả khi OCR đọc sai dấu. Nhãn Việt và Anh dò riêng, nên hỏng
+// một nửa vẫn nhận ra trường. Nguồn: GPLX (TT 35/2024/TT-BGTVT mẫu 01, TT 12/2025/TT-BCA), CCCD gắn chip
+// (TT 06/2021/TT-BCA), thẻ Căn cước (TT 16/2024/TT-BCA), hộ chiếu Việt Nam.
+const OCR_LABELS: ReadonlyArray<readonly [OcrLabelField, RegExp]> = [
+  ['name', /\b(?:ho\W{1,3}chu ?dem ?va ?ten ?khai ?sinh|ho ?(?:va ?)?ten|full ?name|surname ?\/ ?given ?names?)\b/g],
+  ['surname', /\b(?:ho ?\/ ?)?surname\b/g],
+  ['given_names', /\b(?:chu ?dem ?va ?ten|given ?names?)\b/g],
+  [
+    'number',
+    /\b(?:s\S{0,2} ?\/ ?no\b|so ?(?:gplx|cccd)\b|so ?dinh ?danh ?ca ?nhan\b|personal ?identification ?number\b|(?:licen[cs]e|id) ?no\b|no ?\.? ?:)/g,
+  ],
+  ['passport_number', /\b(?:so ?ho ?chieu\b|passport ?n[o°º])/g],
+  ['date_of_birth', /\b(?:ngay ?sinh|ngay\W{1,3}thang\W{1,3}nam ?sinh|date ?of ?birth|dob)\b/g],
+  [
+    'issue_date',
+    /\b(?:ngay ?cap|ngay\W{1,3}thang\W{1,3}nam ?(?:cap|\/ ?date\W{1,3}month\W{1,3}year)|date ?of ?issue|issued(?! ?by))\b/g,
+  ],
+  [
+    'expiry_date',
+    /\b(?:co ?gia ?tri ?d\w{0,3}|ngay ?het ?han|ngay\W{1,3}thang\W{1,3}nam ?het ?han|date ?of ?expiry|expir(?:y|es?|ation)(?: ?date)?)\b/g,
+  ],
+  ['sex', /\b(?:gioi ?tinh|sex)\b/g],
+  ['nationality', /\b(?:quoc ?tich|nationality)\b/g],
+  ['address', /\b(?:noi ?(?:thuong|cu) ?tru|place ?of ?residence|address)\b/g],
+  // "hang" không dấu trùng tên phố "Hàng ...", nên chỉ nhận khi theo sau là dấu phân cách hoặc hạng bằng
+  ['license_class', /\b(?:hang(?= ?(?:[/:.|]|class|[a-d][1-4]?\b))|class\b)/g],
+  [
+    'other',
+    /\b(?:que ?quan|place ?of ?(?:origin|birth|issue)|noi ?(?:dang ?ky ?khai ?)?sinh|noi ?cap|co ?quan ?cap|issuing ?authority)\b/g,
+  ],
+];
+
+// Dòng ngày ký trên GPLX không có nhãn riêng: "TP. Hồ Chí Minh, ngày/date 10 tháng/month 01 năm/year 2020"
+const OCR_SIGNED_DATE_LINE = /^[^\n]*?\b(?:ngay ?\/ ?date\b(?! ?of)|(?:ngay|date) ?\d{1,2} ?(?:thang|month))[^\n]*/gm;
+
+const OCR_DATE_TOKEN =
+  /(?<!\d)(?:\d ?\d? ?[./-] ?\d ?\d? ?[./-] ?\d ?\d ?\d ?\d|\d{4}[./-]\d{1,2}[./-]\d{1,2}|\d{1,2} [a-z]{3} \d{4}|\d{1,2} ?(?:thang|month)[^\d\n]{0,10}\d{1,2} ?(?:nam|year)[^\d\n]{0,8}\d{4})(?!\d)/g;
+
+const OCR_DATE_FIELDS: readonly OcrLabelField[] = ['date_of_birth', 'issue_date', 'expiry_date'];
+
+// Chữ trên một thẻ chỉ vài trăm ký tự; chặn raw_text quá dài làm biểu thức dò chạy lâu
+const MAX_OCR_TEXT_LENGTH = 10_000;
+
+interface OcrLabelledValue {
+  /** Nhiều hơn một trường khi các nhãn đứng cùng một hàng và giá trị nằm ở hàng dưới (hộ chiếu, thẻ Căn cước). */
+  fields: OcrLabelField[];
+  lines: string[];
+  belowLabels: boolean;
+}
+
+/** Tìm mọi nhãn trước, rồi lấy phần chữ nằm giữa hai nhãn làm giá trị. */
+function readLabelledValues(text: string): OcrLabelledValue[] {
+  const folded = foldVietnamese(text);
+  const found: Array<{ field: OcrLabelField; start: number; end: number; valueStart: number }> = [];
+  for (const [field, pattern] of OCR_LABELS) {
+    for (const m of folded.matchAll(pattern)) {
+      const end = m.index + m[0].length;
+      found.push({ field, start: m.index, end, valueStart: end });
+    }
+  }
+  for (const m of folded.matchAll(OCR_SIGNED_DATE_LINE)) {
+    found.push({ field: 'issue_date', start: m.index, end: m.index + m[0].length, valueStart: m.index });
+  }
+  found.sort((a, b) => a.start - b.start || b.end - a.end);
+
+  const labels: typeof found = [];
+  for (const label of found) {
+    if (labels.length === 0 || label.start >= labels[labels.length - 1].end) labels.push(label);
+  }
+
+  const values: OcrLabelledValue[] = [];
+  let fields: OcrLabelField[] = [];
+  labels.forEach((label, i) => {
+    const next = labels[i + 1];
+    // Bỏ nửa nhãn tiếng Anh đọc sai ngay sau nhãn này: "Họ và tên / Fu11 narne:"
+    let value = text.slice(label.valueStart, next?.start).replace(/^ ?\/[^:\n]*:?/, '');
+    // Bỏ nửa nhãn không nhận ra ngay trước nhãn kế tiếp: "Ho lôn/Full name:", "Date de naissance / Date of birth"
+    if (next) value = value.replace(/\n[^\n]*\/ ?$|^[^\n\d]*\/ ?$/, '');
+    const rows = value.split('\n').map((row) => row.replace(/^[\s|:;.,_-]+|[\s|:;,_/-]+$/g, ''));
+    const lines = rows.filter(Boolean);
+
+    if (!fields.includes(label.field)) fields.push(label.field);
+    if (next && lines.length === 0 && rows.length === 1) return;
+    values.push({ fields, lines, belowLabels: !rows[0] });
+    fields = [];
+  });
+  return values;
+}
+
 /**
  * Parses unstructured OCR text lines from Vietnamese CCCD, Passport, or Driver License.
+ * Trường không đọc được trả null, không trả chữ của nhãn. Ngày đã ở dạng YYYY-MM-DD.
  */
 export function parseRawOcrText(documentType: OcrDocumentType, rawText: string): Partial<OcrRawResult> {
-  const text = rawText.replace(/\r/g, '\n');
-  const matchFirst = (patterns: RegExp[]): string | null => {
-    for (const re of patterns) {
-      const m = text.match(re);
-      if (m && m[1]) return m[1].trim();
+  const text = rawText
+    .slice(0, MAX_OCR_TEXT_LENGTH)
+    .normalize('NFC')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[^\S\n]+/g, ' ');
+  const values = readLabelledValues(text);
+  const valuesOf = (field: OcrLabelField) => values.filter((v) => v.fields.includes(field));
+
+  const readText = (field: OcrLabelField): string | null => {
+    for (const { fields, lines, belowLabels } of valuesOf(field)) {
+      let line = lines[0] ?? '';
+      if (fields.length > 1 && belowLabels) {
+        // Hàng giá trị dùng chung: chỉ tách chắc chắn được cặp "Giới tính | Quốc tịch" -> "Nam Việt Nam"
+        if (fields.length !== 2 || fields[0] !== 'sex') continue;
+        line = line.replace(/^(?:nam|nữ|nu)(?: ?\/ ?[mf])? (?=\S)/i, '');
+      } else if (fields[fields.length - 1] !== field) {
+        continue;
+      }
+      if (/\p{L}/u.test(line)) return line;
     }
     return null;
   };
 
-  const full_name = matchFirst([
-    /(?:Họ\s*và\s*tên|Full\s*name|Surname\s*\/\s*Given\s*names?)\s*[:-]?\s*([^\n]+)/i,
-  ]);
-  const date_of_birth = matchFirst([
-    /(?:Ngày\s*sinh|Date\s*of\s*birth|DOB)\s*[:-]?\s*([0-9./-]{8,10}|\d{1,2}\s+[A-Za-z]{3}\s+\d{4})/i,
-  ]);
-  const nationality = matchFirst([
-    /(?:Quốc\s*tịch|Nationality)\s*[:-]?\s*([^\n]+)/i,
-  ]);
-  const address = matchFirst([
-    /(?:Nơi\s*thường\s*trú|Place\s*of\s*residence|Address)\s*[:-]?\s*([^\n]+)/i,
-  ]);
-  const issue_date = matchFirst([
-    /(?:Ngày\s*cấp|Date\s*of\s*issue|Issued)\s*[:-]?\s*([0-9./-]{8,10}|\d{1,2}\s+[A-Za-z]{3}\s+\d{4})/i,
-  ]);
-  const expiry_date = matchFirst([
-    /(?:Có\s*giá\s*trị\s*đến|Ngày\s*hết\s*hạn|Date\s*of\s*expiry|Expiry)\s*[:-]?\s*([0-9./-]{8,10}|\d{1,2}\s+[A-Za-z]{3}\s+\d{4})/i,
-  ]);
+  const readDate = (field: OcrLabelField): string | null => {
+    for (const { fields, lines } of valuesOf(field)) {
+      const dates = (foldVietnamese(lines.slice(0, 3).join('\n')).match(OCR_DATE_TOKEN) ?? [])
+        .map((token) => normalizeOcrDate(token))
+        .filter(Boolean);
+      // Hai nhãn ngày cùng hàng mà chỉ đọc được một ngày thì không biết là ngày nào: để trống
+      const columns = fields.filter((f) => OCR_DATE_FIELDS.includes(f));
+      if (dates.length >= columns.length) return dates[columns.indexOf(field)];
+    }
+    return null;
+  };
+
+  const readCode = (field: OcrLabelField, pattern: RegExp, fallback: RegExp): string | null => {
+    for (const { lines } of valuesOf(field)) {
+      const m = lines.join('\n').match(pattern);
+      if (m) return m[0];
+    }
+    return text.match(fallback)?.[0] ?? null;
+  };
+
+  const readAddress = (): string | null => {
+    const at = values.findIndex((v) => v.fields.length === 1 && v.fields[0] === 'address' && v.lines.length > 0);
+    if (at < 0) return null;
+    const lines = values[at].lines.slice(0, 3);
+    // CCCD in "Có giá trị đến" ngang hàng với dòng địa chỉ thứ hai, OCR gộp thành một dòng
+    const next = values[at + 1];
+    if (documentType === 'CCCD' && next?.fields[0] === 'expiry_date' && !next.belowLabels) {
+      const beside = next.lines[0] ?? '';
+      const date = [...foldVietnamese(beside).matchAll(OCR_DATE_TOKEN)][0];
+      const rest = beside.slice(date ? date.index + date[0].length : 0).trim();
+      if (/\p{L}{2}/u.test(rest) && !/thoi ?han/.test(foldVietnamese(rest))) lines.push(rest);
+    }
+    return lines.map((line) => line.replace(/,$/, '')).join(', ');
+  };
+
+  const surname = readText('surname');
+  const givenNames = readText('given_names');
+  const full_name = readText('name') ?? (surname && givenNames ? `${surname} ${givenNames}` : null);
+  const date_of_birth = readDate('date_of_birth');
+  // Hộ chiếu in "VIỆT NAM / VIETNAMESE"
+  const nationality = readText('nationality')?.split('/')[0].trim() || null;
+  const address = readAddress();
+  const issue_date = readDate('issue_date');
+  const expiry_date = readDate('expiry_date');
 
   if (documentType === 'DRIVER_LICENSE') {
-    const license_number =
-      matchFirst([/(?:Số\s*GPLX|Số\s*\/\s*No\.?|No\.?|License\s*No\.?)\s*[:-]?\s*([A-Z0-9]{8,15})/i]) ||
-      matchFirst([/\b(\d{12})\b/]);
-    const license_class = matchFirst([/(?:Hạng|Class)\s*[:-]?\s*([A-Za-z0-9\s]+?)(?:\n|$|,)/i]);
     return {
       full_name,
       date_of_birth,
       nationality,
       address,
-      license_number,
-      license_class,
+      license_number: readCode('number', /\b(?=[A-Z]*\d)[A-Z0-9]{8,15}\b/i, /\b\d{12}\b/),
+      license_class: readText('license_class'),
       issue_date,
       expiry_date,
     };
   }
 
   if (documentType === 'PASSPORT') {
-    const id_number =
-      matchFirst([/(?:Số\s*hộ\s*chiếu|Passport\s*No\.?)\s*[:-]?\s*([A-Z0-9]{7,12})/i]) ||
-      matchFirst([/\b([A-Z]\d{7,8})\b/]);
     return {
       full_name,
-      id_number,
+      id_number: readCode('passport_number', /\b(?=[A-Z]*\d)[A-Z0-9]{7,12}\b/i, /\b[A-Z]\d{7,8}\b/),
       date_of_birth,
       nationality,
       issue_date,
@@ -193,9 +351,7 @@ export function parseRawOcrText(documentType: OcrDocumentType, rawText: string):
   }
 
   // CCCD
-  const id_number =
-    matchFirst([/(?:Số\s*CCCD|Số\s*\/\s*No\.?|ID\s*No\.?)\s*[:-]?\s*(\d{9,12})/i]) ||
-    matchFirst([/\b(\d{12})\b/]);
+  const id_number = readCode('number', /\b\d{9,12}\b/, /\b\d{12}\b/);
   return {
     full_name,
     id_number,
@@ -837,6 +993,11 @@ export class OcrService {
       } else if (confidence < LOW_CONFIDENCE_THRESHOLD && warnings.length === 0) {
         warnings.push(
           `Độ tin cậy OCR thấp (${Math.round(confidence * 100)}%). Vui lòng kiểm tra kỹ và chỉnh sửa tay các trường trước khi lưu.`,
+        );
+      }
+      if (input.document_type === 'DRIVER_LICENSE' && hasKeyData && !normalizedIssue) {
+        warnings.push(
+          'Không đọc được ngày cấp GPLX. Vui lòng nhập tay ngày cấp vì ngày này quyết định loại xe được thuê.',
         );
       }
 
