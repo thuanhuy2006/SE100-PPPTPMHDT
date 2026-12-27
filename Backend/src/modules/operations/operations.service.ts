@@ -16,6 +16,7 @@ import { SurchargePoliciesService } from '../surcharge-policies/surcharge-polici
 import { SignedUploadUrlResponse, SurchargeCalculationResult } from '@shared/types';
 import { assertBranchAccess, BranchScopedUser } from '../../core/auth/branch-scope.helper';
 import { applyWritePlan, WritePlanOp } from '../../core/supabase/write-plan';
+import { AUTO_OVERDUE_INCIDENT_DESCRIPTION } from '../incidents/incident.constants';
 import {
   INSPECTION_PHOTOS_BUCKET,
   buildStorageObjectPath,
@@ -628,12 +629,33 @@ export class OperationsService {
 
     // Thứ tự: giành item trước, rồi hợp đồng COMPLETED (trigger đặt mọi xe về CLEANING),
     // rồi mới đặt trạng thái từng xe để xe hư vẫn giữ MAINTENANCE, cuối cùng tạo công nợ và khóa khách.
+    // [BE1-20] Khách trả xe sau khi hệ thống tự tạo hồ sơ quá hạn: đóng hồ sơ tự động đó
+    // (chỉ hồ sơ OPEN có đúng mô tả tự tạo, không đụng biên bản do nhân viên lập).
+    const autoIncidentOps: WritePlanOp[] = requestedIds.map((itemId) => ({
+      op: 'update' as const,
+      table: 'incident_reports' as const,
+      match: {
+        agreement_id: dto.agreement_id,
+        item_id: itemId,
+        status: 'OPEN',
+        description: AUTO_OVERDUE_INCIDENT_DESCRIPTION,
+      },
+      values: {
+        status: 'RESOLVED',
+        resolution_type: 'CONTINUE',
+        resolution_note: 'Khách đã trả xe, đóng hồ sơ quá hạn tự động',
+        resolved_at: nowIso,
+        updated_at: nowIso,
+      },
+    }));
+
     await applyWritePlan(client, [
       ...itemOps,
       ...agreementOps,
       ...vehicleOps,
       ...debtOps,
       ...customerRestrictOps,
+      ...autoIncidentOps,
     ]);
 
     return {

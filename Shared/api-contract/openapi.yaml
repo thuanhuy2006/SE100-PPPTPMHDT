@@ -1416,6 +1416,11 @@ paths:
     post:
       tags: [Rental Agreements]
       summary: Evaluate overdue agreements (past 20:00 + grace) and >24h unrecovered incidents
+      description: >
+        More than 24 hours past the deadline, the agreement moves to INCIDENT_PROCESSING and an OPEN
+        incident report (fault_party CUSTOMER, severity HIGH) is created for each vehicle still out.
+        Vehicles are not marked LOST automatically; staff resolve the incident as VEHICLE_LOST to do that.
+        Checking the vehicle in later resolves the auto-created report (BE1-20).
       operationId: evaluateOverdueAndIncidents
       security:
         - bearerAuth: []

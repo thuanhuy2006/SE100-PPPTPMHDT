@@ -35,6 +35,7 @@ function createMockSupabase(initialState?: Partial<Record<string, any[]>>) {
     transfer_orders: [],
     transfer_order_items: [],
     receivable_debts: [],
+    incident_reports: [],
     payment_transactions: [],
     ...(initialState || {}),
   };
@@ -117,6 +118,7 @@ function createMockSupabase(initialState?: Partial<Record<string, any[]>>) {
                 rental_agreement_items: 'item_id',
                 payment_transactions: 'transaction_id',
                 receivable_debts: 'debt_id',
+                incident_reports: 'incident_id',
               };
               const pk = pkMap[table] || 'id';
               const record = {
@@ -669,13 +671,15 @@ describe('RentalAgreementsService', () => {
     assert.equal(mock.db.vehicles.find((v) => v.vehicle_id === 'v-vis-1')?.status, 'MAINTENANCE');
     assert.equal(mock.db.vehicles.find((v) => v.vehicle_id === 'v-ab-1')?.status, 'RENTED');
 
-    // Evaluate overdue at 2026-11-05 (>24h past 2026-11-02 20:00 + 2h grace) -> INCIDENT_PROCESSING & vehicle LOST
+    // Evaluate overdue at 2026-11-05 (>24h past 2026-11-02 20:00 + 2h grace) -> INCIDENT_PROCESSING
+    // + hồ sơ sự cố tự tạo; xe chưa bị đánh dấu LOST (BE1-20)
     const evalRes = await service.evaluateOverdueAndIncidents({
       nowIso: '2026-11-05T12:00:00Z',
     });
     assert.equal(evalRes.incidentAgreements.length, 1);
     assert.equal(mock.db.rental_agreements[0].status, 'INCIDENT_PROCESSING');
-    assert.equal(mock.db.vehicles.find((v) => v.vehicle_id === 'v-ab-1')?.status, 'LOST');
+    assert.equal(mock.db.vehicles.find((v) => v.vehicle_id === 'v-ab-1')?.status, 'RENTED');
+    assert.equal(mock.db.incident_reports.length, 1);
   });
 
   it('swapVehicle sends all writes as one plan with the replacement vehicle guarded first', async () => {
@@ -1260,14 +1264,27 @@ describe('RentalAgreementsService', () => {
       );
     });
 
-    it('moves >24h overdue to INCIDENT_PROCESSING without writing LATE_RETURN debt and only marks vehicles still out as LOST', async () => {
+    it('moves >24h overdue to INCIDENT_PROCESSING with an open incident report per vehicle still out, without LOST or LATE_RETURN debt (BE1-20)', async () => {
       const mock = checkedOut('2026-11-02T03:00:00Z');
+      mock.db.vehicles.find((v) => v.vehicle_id === 'v-vis-1')!.status = 'RENTED';
       const res = await serviceFor(mock).evaluateOverdueAndIncidents({ nowIso: '2026-11-04T03:00:00Z' });
 
       assert.deepEqual(res.incidentAgreements, ['ag-late']);
       assert.equal(mock.db.rental_agreements[0].status, 'INCIDENT_PROCESSING');
-      assert.equal(mock.db.vehicles.find((v) => v.vehicle_id === 'v-vis-1')?.status, 'LOST');
+      // Trang Sự cố có hồ sơ để xử lý: chỉ cho xe còn ở ngoài
+      assert.equal(mock.db.incident_reports.length, 1);
+      const report = mock.db.incident_reports[0];
+      assert.equal(report.agreement_id, 'ag-late');
+      assert.equal(report.item_id, 'it-out');
+      assert.equal(report.vehicle_id, 'v-vis-1');
+      assert.equal(report.status, 'OPEN');
+      assert.equal(report.fault_party, 'CUSTOMER');
+      // Chỉ thành LOST khi nhân viên xác nhận (xử lý sự cố VEHICLE_LOST)
+      assert.equal(mock.db.vehicles.find((v) => v.vehicle_id === 'v-vis-1')?.status, 'RENTED');
       assert.equal(mock.db.vehicles.find((v) => v.vehicle_id === 'v-ab-1')?.status, 'AVAILABLE');
+      // Quét lần nữa không tạo hồ sơ trùng (hợp đồng đã rời CHECKED_OUT)
+      await serviceFor(mock).evaluateOverdueAndIncidents({ nowIso: '2026-11-04T04:00:00Z' });
+      assert.equal(mock.db.incident_reports.length, 1);
       assert.equal(mock.db.customers[0].is_restricted, true);
       // Late-return debt is written once, at check-in (OperationsService), not here
       assert.equal(mock.db.receivable_debts.length, 0);

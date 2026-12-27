@@ -39,6 +39,7 @@ import {
   BranchScopedUser,
   getRestrictedBranchId,
 } from '../../core/auth/branch-scope.helper';
+import { AUTO_OVERDUE_INCIDENT_DESCRIPTION } from '../incidents/incident.constants';
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
@@ -1889,7 +1890,7 @@ export class RentalAgreementsService {
 
   /**
    * [FR-17 / Section 6.7 & 6.11 / Scenario 12] Evaluate Overdue Agreements (Past 20:00 + Grace)
-   * and Unrecovered Vehicles (>24h -> INCIDENT_PROCESSING & Vehicle LOST)
+   * and Unrecovered Vehicles (>24h -> INCIDENT_PROCESSING + hồ sơ sự cố tự tạo, BE1-20)
    *
    * [BE1-10]
    * - Mốc 20:00 tính theo giờ Việt Nam (UTC+7) của ngày trả dự kiến, không phải giờ UTC.
@@ -1897,7 +1898,7 @@ export class RentalAgreementsService {
    * - Hàm này KHÔNG ghi nợ LATE_RETURN. Nợ trễ hạn chỉ ghi một lần, lúc nhận xe trả
    *   (OperationsService.processCheckin), nên trễ rồi trả xe không bị ghi nợ hai lần.
    * - Chuyển sự cố ghi trong một transaction, chỉ khi hợp đồng vẫn còn CHECKED_OUT, và chỉ
-   *   đánh dấu LOST các xe còn ở ngoài (hạng mục CHECKED_OUT).
+   *   tạo hồ sơ sự cố cho các xe còn ở ngoài (hạng mục CHECKED_OUT). [BE1-20] Không tự đặt LOST.
    */
   async evaluateOverdueAndIncidents(options?: {
     nowIso?: string;
@@ -1939,7 +1940,9 @@ export class RentalAgreementsService {
         continue;
       }
 
-      // Transition to INCIDENT_PROCESSING and mark vehicles still out as LOST (Scenario 12)
+      // [BE1-20] Quy tắc nhóm (kế hoạch mục 3, câu 2): quá hạn 24 giờ thì chuyển INCIDENT_PROCESSING
+      // và tự tạo hồ sơ sự cố cho từng xe còn ở ngoài, để trang Sự cố có việc để xử lý.
+      // Không tự đánh dấu LOST: xe chỉ thành LOST khi nhân viên xử lý sự cố là VEHICLE_LOST.
       const ops: WritePlanOp[] = [
         {
           op: 'update',
@@ -1951,12 +1954,21 @@ export class RentalAgreementsService {
         },
       ];
       for (const it of ag.items || []) {
-        if (it.vehicle_id && it.status === 'CHECKED_OUT') {
+        if (it.status === 'CHECKED_OUT') {
           ops.push({
-            op: 'update',
-            table: 'vehicles',
-            match: { vehicle_id: it.vehicle_id },
-            values: { status: 'LOST' },
+            op: 'insert',
+            table: 'incident_reports',
+            values: {
+              agreement_id: ag.agreement_id,
+              item_id: it.item_id,
+              vehicle_id: it.vehicle_id || null,
+              occurred_at: new Date(deadlineMs + lostThresholdHours * HOUR_MS).toISOString(),
+              description: AUTO_OVERDUE_INCIDENT_DESCRIPTION,
+              photos: [],
+              severity: 'HIGH',
+              fault_party: 'CUSTOMER',
+              status: 'OPEN',
+            },
           });
         }
       }
