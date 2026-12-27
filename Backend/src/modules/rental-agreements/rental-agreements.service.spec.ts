@@ -518,6 +518,43 @@ describe('RentalAgreementsService', () => {
     assert.equal(r3.refund_amount, 100000);
   });
 
+  it('BE1-17: cancellation refund waits as PENDING until staff confirm the transfer, and counts against what was paid', async () => {
+    const mock = createMockSupabase({
+      rental_agreements: [
+        {
+          agreement_id: 'ag-pr', customer_id: 'cust-1', pickup_branch_id: 'bA', return_branch_id: 'bA',
+          expected_pickup_at: '2099-01-10T01:00:00Z', expected_return_at: '2099-01-12T01:00:00Z',
+          status: 'CONFIRMED', payment_status: 'DEPOSITED', total_rental_amount: 300000,
+          discount_amount: 0, deposit_amount: 100000, remaining_amount: 200000,
+        },
+      ],
+      rental_agreement_items: [
+        { item_id: 'it-pr', agreement_id: 'ag-pr', model_id: 'm-vision', vehicle_id: null, daily_price: 150000, status: 'RESERVED' },
+      ],
+      payment_transactions: [
+        { transaction_id: 't-dep', agreement_id: 'ag-pr', transaction_type: 'DEPOSIT', amount: 100000, status: 'SUCCESS' },
+        { transaction_id: 't-rent', agreement_id: 'ag-pr', transaction_type: 'RENTAL_PAYMENT', amount: 200000, status: 'SUCCESS' },
+        // Khoản hoàn 50.000 do khách trả dư qua VNPAY đang chờ nhân viên chuyển khoản
+        { transaction_id: 't-over', agreement_id: 'ag-pr', transaction_type: 'REFUND', amount: 50000, status: 'PENDING' },
+      ],
+    });
+    const service = new RentalAgreementsService(
+      mock.supabaseService as any,
+      mock.promotionsService as any,
+      mock.customersService as any,
+    );
+
+    const res = await service.cancelBooking('ag-pr', 'Đổi lịch', 'CUSTOMER_CANCELLED');
+
+    // 300.000 đã thu, 50.000 đã hứa hoàn: chỉ còn 250.000 để hoàn khi hủy
+    assert.equal(res.refund_amount, 250000);
+    const refund = mock.db.payment_transactions.find(
+      (t: any) => t.transaction_type === 'REFUND' && t.transaction_id !== 't-over',
+    );
+    assert.equal(refund.amount, 250000);
+    assert.equal(refund.status, 'PENDING');
+  });
+
   it('blocks cancelling an agreement after the vehicle was handed over (CHECKED_OUT / INCIDENT_PROCESSING)', async () => {
     for (const status of ['CHECKED_OUT', 'INCIDENT_PROCESSING']) {
       const mock = createMockSupabase({

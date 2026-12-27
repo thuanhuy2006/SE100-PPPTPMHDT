@@ -385,7 +385,9 @@ export class IncidentsService {
         transaction_type: 'REFUND',
         payment_method: 'BANK_TRANSFER',
         amount,
-        status: 'SUCCESS',
+        // BE1-17: khoản chờ hoàn, nhân viên chuyển khoản rồi xác nhận mới thành SUCCESS
+        status: 'PENDING',
+        reason: `REFUND_REQUIRED: Incident refund (${incidentId})`,
       },
     });
     const completeAgreementOp = (values: Record<string, any>): WritePlanOp => ({
