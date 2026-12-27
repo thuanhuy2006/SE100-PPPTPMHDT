@@ -29,6 +29,8 @@ const VN_OFFSET_MS = 7 * 60 * ONE_MINUTE;
 const DEFAULT_DAILY_HOUR_VN = 8; // 08:00 sáng giờ Việt Nam (UTC+7)
 const DEFAULT_VNPAY_TTL_MS = 15 * ONE_MINUTE;
 const VNPAY_EXPIRE_GRACE_MS = 2 * ONE_MINUTE;
+/** [NV-01] Trễ trong 2 giờ chưa tính phí nên chưa cảnh báo. */
+const RETURN_GRACE_MS = 2 * 60 * ONE_MINUTE;
 
 /** Trả về ngày hiện tại dạng YYYY-MM-DD theo múi giờ Việt Nam (UTC+7). */
 export function getVietnamDateKey(date = new Date()): string {
@@ -436,7 +438,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
     const effectiveBranchId = resolveScopedBranchId(callerUser, requestedBranchId);
     const client = this.supabaseService.getClient();
     const now = new Date();
-    const nowIso = now.toISOString();
+    const overdueBeforeIso = new Date(now.getTime() - RETURN_GRACE_MS).toISOString();
     const todayStr = getVietnamDateKey(now);
 
     let pendingRefundQuery = client
@@ -456,11 +458,11 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
         .from('rental_agreements')
         .select('agreement_id, customer_id, status, expected_return_at, pickup_branch_id, return_branch_id')
         .in('status', ['CHECKED_OUT', 'INCIDENT_PROCESSING'])
-        .lt('expected_return_at', nowIso),
+        .lt('expected_return_at', overdueBeforeIso),
       client
         .from('receivable_debts')
         .select(
-          'debt_id, customer_id, agreement_id, debt_type, amount, due_date, agreement:rental_agreements(pickup_branch_id, return_branch_id)',
+          'debt_id, customer_id, agreement_id, branch_id, debt_type, amount, due_date, agreement:rental_agreements(pickup_branch_id, return_branch_id)',
         )
         .eq('status', 'UNPAID')
         .lt('due_date', todayStr),
@@ -491,7 +493,8 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
 
     const overdueDebts = (debtsRes.data || []).filter((d: any) =>
       effectiveBranchId
-        ? d.agreement?.pickup_branch_id === effectiveBranchId ||
+        ? d.branch_id === effectiveBranchId ||
+          d.agreement?.pickup_branch_id === effectiveBranchId ||
           d.agreement?.return_branch_id === effectiveBranchId
         : true,
     );

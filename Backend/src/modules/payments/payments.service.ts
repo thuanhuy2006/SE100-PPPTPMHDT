@@ -803,15 +803,18 @@ export class PaymentsService {
       throw new ForbiddenException('Bạn chỉ được ghi nhận thanh toán cho chi nhánh mình phụ trách');
     }
 
+    // Chỉ thu nợ mới xét theo khoản nợ. Các loại khác ghi vào hợp đồng nên xét đúng hợp đồng đó.
     let agreementId = dto.agreement_id;
-    if (!agreementId && dto.debt_id) {
+    if (dto.debt_id && (dto.transaction_type === 'DEBT_PAYMENT' || !agreementId)) {
       const { data: debt } = await this.supabaseService
         .getClient()
         .from('receivable_debts')
-        .select('debt_id, agreement_id')
+        .select('debt_id, agreement_id, branch_id')
         .eq('debt_id', dto.debt_id)
         .single();
-      if (!debt) throw new NotFoundException(`Debt ${dto.debt_id} not found`);
+      if (!debt) throw new NotFoundException(`Không tìm thấy khoản nợ '${dto.debt_id}'`);
+      // [NV-01] Trạm phát sinh khoản nợ (nhận xe của hợp đồng trạm khác) cũng được thu
+      if (debt.branch_id === ownBranchId) return ownBranchId;
       agreementId = debt.agreement_id || undefined;
     }
 
@@ -859,7 +862,7 @@ export class PaymentsService {
    * Xác định số tiền, chi nhánh & hạn link hợp lệ cho thanh toán online (VNPAY):
    * - DEPOSIT: đúng bằng deposit_amount của hợp đồng đang PENDING_DEPOSIT và chưa quá hạn giữ chỗ.
    * - RENTAL_PAYMENT: không vượt quá remaining_amount của hợp đồng.
-   * - DEBT_PAYMENT: đúng bằng số tiền khoản nợ UNPAID, kèm branch_id từ hợp đồng liên quan (BE2-25).
+   * - DEBT_PAYMENT: đúng bằng số tiền khoản nợ UNPAID, kèm branch_id của khoản nợ hoặc hợp đồng (BE2-25).
    * CUSTOMER chỉ được thanh toán hợp đồng / công nợ của chính mình và không được tạo REFUND.
    */
   private async resolveOnlinePayment(
@@ -886,7 +889,7 @@ export class PaymentsService {
       const { data: debt } = await client
         .from('receivable_debts')
         .select(
-          'debt_id, customer_id, agreement_id, amount, status, agreement:rental_agreements(pickup_branch_id, return_branch_id)',
+          'debt_id, customer_id, agreement_id, branch_id, amount, status, agreement:rental_agreements(pickup_branch_id, return_branch_id)',
         )
         .eq('debt_id', dto.debt_id)
         .single();
@@ -900,7 +903,7 @@ export class PaymentsService {
         throw new BadRequestException(`Khoản nợ đang ở trạng thái '${debt.status}', không thể thanh toán`);
       }
 
-      // [BE2-25] Ghi branch_id cho khoản thu nợ VNPAY từ hợp đồng liên quan để báo cáo theo chi nhánh chính xác
+      // [BE2-25] + [NV-01] Khoản thu nợ VNPAY ghi cho trạm phát sinh nợ; nợ cũ chưa ghi trạm thì theo hợp đồng
       const joinedAgreement: {
         pickup_branch_id?: string | null;
         return_branch_id?: string | null;
@@ -908,7 +911,7 @@ export class PaymentsService {
         ? (debt.agreement[0] ?? null)
         : (debt.agreement ?? null);
       let resolvedBranchId: string | null =
-        joinedAgreement?.return_branch_id || joinedAgreement?.pickup_branch_id || null;
+        debt.branch_id || joinedAgreement?.return_branch_id || joinedAgreement?.pickup_branch_id || null;
       if (!resolvedBranchId && debt.agreement_id) {
         const { data: linkedAg } = await client
           .from('rental_agreements')

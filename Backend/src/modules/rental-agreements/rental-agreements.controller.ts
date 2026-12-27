@@ -114,6 +114,21 @@ export class RentalAgreementsController {
     return this.rentalAgreementsService.assignPhysicalVehicle(dto, user);
   }
 
+  @Get(':id/items/:itemId/replacement-vehicles')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'MANAGER', 'STAFF')
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Xe sẵn sàng thay được cho một xe của hợp đồng: đúng trạm, cùng dòng hoặc giá bằng / cao hơn',
+  })
+  async findReplacementVehicles(
+    @Param('id') id: string,
+    @Param('itemId') itemId: string,
+    @CurrentUser() user: any,
+  ) {
+    return this.rentalAgreementsService.findReplacementVehicles(id, itemId, user);
+  }
+
   @Post(':id/swap-vehicle')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('ADMIN', 'MANAGER', 'STAFF')
@@ -131,7 +146,7 @@ export class RentalAgreementsController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('ADMIN', 'MANAGER', 'STAFF')
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Quét đánh dấu hợp đồng Quá hạn (sau 20:00 + ân hạn) và chuyển Xử lý sự cố / Thất lạc sau 24h' })
+  @ApiOperation({ summary: 'Quét hợp đồng quá hạn (sau giờ trả đã hẹn 2 giờ) và mở hồ sơ sự cố khi quá thêm 24 giờ' })
   async evaluateOverdue() {
     return this.rentalAgreementsService.evaluateOverdueAndIncidents();
   }

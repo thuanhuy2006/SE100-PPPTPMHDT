@@ -3,6 +3,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  NotFoundException,
   NotImplementedException,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -675,7 +676,7 @@ describe('RentalAgreementsService', () => {
     assert.equal(mock.db.vehicles.find((v) => v.vehicle_id === 'v-vis-1')?.status, 'MAINTENANCE');
     assert.equal(mock.db.vehicles.find((v) => v.vehicle_id === 'v-ab-1')?.status, 'RENTED');
 
-    // Evaluate overdue at 2026-11-05 (>24h past 2026-11-02 20:00 + 2h grace) -> INCIDENT_PROCESSING
+    // Evaluate overdue at 2026-11-05 (>24h past the agreed return time + 2h grace) -> INCIDENT_PROCESSING
     // + hồ sơ sự cố tự tạo; xe chưa bị đánh dấu LOST (BE1-20)
     const evalRes = await service.evaluateOverdueAndIncidents({
       nowIso: '2026-11-05T12:00:00Z',
@@ -824,6 +825,16 @@ describe('RentalAgreementsService', () => {
       );
       assert.equal(mock.db.rental_agreement_items[0].vehicle_id, 'v-vis-1');
       assert.equal(veh('v-ab-1').status, 'AVAILABLE');
+    });
+
+    it('không đổi xe cho hạng mục đã trả của hợp đồng còn xe khác ở ngoài (NV-01)', async () => {
+      const mock = base();
+      mock.db.rental_agreement_items[0].status = 'CHECKED_IN';
+      await assert.rejects(
+        () => outAgreement(mock).swapVehicle('ag-trip', { item_id: 'it-trip', new_vehicle_id: 'v-ab-1' }),
+        /đã được trả/,
+      );
+      assert.equal(mock.db.vehicles.find((v) => v.vehicle_id === 'v-ab-1')!.status, 'AVAILABLE');
     });
 
     it('does not set a checkout odometer when swapping before pickup', async () => {
@@ -1248,15 +1259,26 @@ describe('RentalAgreementsService', () => {
     const serviceFor = (mock: ReturnType<typeof createMockSupabase>) =>
       new RentalAgreementsService(mock.supabaseService as any, mock.promotionsService as any, mock.customersService as any);
 
-    it('counts the 20:00 deadline in Vietnam time (UTC+7)', async () => {
-      // Due 10:00 VN on 02/11 -> deadline 20:00 VN + 2h grace = 22:00 VN = 15:00Z
+    it('hẹn trả 10:00 giờ VN: 11:59 chưa quá hạn, 12:01 quá hạn', async () => {
       const mock = checkedOut('2026-11-02T03:00:00Z');
       const service = serviceFor(mock);
-      assert.deepEqual((await service.evaluateOverdueAndIncidents({ nowIso: '2026-11-02T14:30:00Z' })).flaggedOverdue, []);
+      assert.deepEqual((await service.evaluateOverdueAndIncidents({ nowIso: '2026-11-02T04:59:00Z' })).flaggedOverdue, []);
       assert.deepEqual(
-        (await service.evaluateOverdueAndIncidents({ nowIso: '2026-11-02T15:30:00Z' })).flaggedOverdue,
+        (await service.evaluateOverdueAndIncidents({ nowIso: '2026-11-02T05:01:00Z' })).flaggedOverdue,
         ['ag-late'],
       );
+    });
+
+    it('hẹn trả 10:00: 12:01 hôm sau mở hồ sơ sự cố', async () => {
+      const mock = checkedOut('2026-11-02T03:00:00Z');
+      const service = serviceFor(mock);
+      const before = await service.evaluateOverdueAndIncidents({ nowIso: '2026-11-03T04:59:00Z' });
+      assert.deepEqual(before, { flaggedOverdue: ['ag-late'], incidentAgreements: [] });
+
+      const after = await service.evaluateOverdueAndIncidents({ nowIso: '2026-11-03T05:01:00Z' });
+      assert.deepEqual(after, { flaggedOverdue: [], incidentAgreements: ['ag-late'] });
+      assert.deepEqual(mock.db.incident_reports.map((r) => r.item_id), ['it-out']);
+      assert.equal(mock.db.incident_reports[0].occurred_at, '2026-11-03T05:00:00.000Z');
     });
 
     it('does not flag before an agreed return time later than 20:00', async () => {
@@ -1296,6 +1318,199 @@ describe('RentalAgreementsService', () => {
       assert.equal(mock.db.receivable_debts.length, 0);
     });
   });
+  describe('NV-01: gia hạn và lịch xe chỉ tính xe còn ở ngoài', () => {
+    const PICKUP = '2026-11-01T01:00:00Z';
+    const RETURN = '2026-11-05T01:00:00Z';
+
+    function threeVisions(itemStatuses: string[]) {
+      const vehicle = (n: number, status: string) => ({
+        vehicle_id: `v-${n}`,
+        model_id: 'm-vision',
+        current_branch_id: 'bA',
+        license_plate: `49-B1 00${n}.00`,
+        odometer: 1000,
+        last_maintenance_odo: 0,
+        maintenance_interval_km: 5000,
+        insurance_expiry_date: '2027-12-31',
+        status,
+      });
+      return createMockSupabase({
+        vehicles: itemStatuses.map((s, i) => vehicle(i + 1, s === 'CHECKED_OUT' ? 'RENTED' : 'AVAILABLE')),
+        rental_agreements: [
+          {
+            agreement_id: 'ag-3',
+            customer_id: 'cust-1',
+            pickup_branch_id: 'bA',
+            return_branch_id: 'bA',
+            expected_pickup_at: PICKUP,
+            expected_return_at: RETURN,
+            total_rental_amount: 3 * 4 * 150000,
+            discount_amount: 0,
+            remaining_amount: 0,
+            payment_status: 'FULLY_PAID',
+            status: 'CHECKED_OUT',
+            lock_version: 4,
+          },
+        ],
+        rental_agreement_items: itemStatuses.map((status, i) => ({
+          item_id: `it-${i + 1}`,
+          agreement_id: 'ag-3',
+          model_id: 'm-vision',
+          vehicle_id: `v-${i + 1}`,
+          daily_price: 150000,
+          rental_days: 4,
+          status,
+        })),
+      });
+    }
+    const serviceFor = (mock: ReturnType<typeof createMockSupabase>, client?: any) =>
+      new RentalAgreementsService(
+        (client ? { getClient: () => client } : mock.supabaseService) as any,
+        mock.promotionsService as any,
+        mock.customersService as any,
+      );
+
+    it('gia hạn 2 ngày khi 1 trong 3 xe đã trả: chỉ cộng tiền 2 xe còn ở ngoài', async () => {
+      const mock = threeVisions(['CHECKED_IN', 'CHECKED_OUT', 'CHECKED_OUT']);
+      const res = await serviceFor(mock).extendRental('ag-3', { new_expected_return_at: '2026-11-07T01:00:00Z' });
+
+      assert.equal(res.additional_rental_amount, 2 * 2 * 150000);
+      assert.equal(res.remaining_amount, 2 * 2 * 150000);
+      assert.deepEqual(mock.db.rental_agreement_items.map((it) => it.rental_days), [4, 6, 6]);
+      assert.equal(mock.db.rental_agreements[0].total_rental_amount, 3 * 4 * 150000 + 2 * 2 * 150000);
+    });
+
+    it('xe đã trả hết bảo hiểm không chặn gia hạn các xe còn ở ngoài', async () => {
+      const mock = threeVisions(['CHECKED_IN', 'CHECKED_OUT']);
+      mock.db.vehicles[0].insurance_expiry_date = '2026-11-02';
+      const res = await serviceFor(mock).extendRental('ag-3', { new_expected_return_at: '2026-11-06T01:00:00Z' });
+      assert.equal(res.additional_rental_amount, 150000);
+    });
+
+    it('gia hạn khi mọi xe đã trả: 400', async () => {
+      const mock = threeVisions(['CHECKED_IN', 'CHECKED_IN']);
+      await assert.rejects(
+        () => serviceFor(mock).extendRental('ag-3', { new_expected_return_at: '2026-11-07T01:00:00Z' }),
+        (err: any) => err instanceof BadRequestException && /đã trả/.test(err.message),
+      );
+      assert.equal(mock.db.rental_agreements[0].expected_return_at, RETURN);
+    });
+
+    it('một xe được trả trong lúc gia hạn: 409, không cộng tiền', async () => {
+      const mock = threeVisions(['CHECKED_OUT', 'CHECKED_OUT']);
+      const base = mock.supabaseService.getClient();
+      const rpcCalls: any[] = [];
+      const client = {
+        ...base,
+        rpc: async (_fn: string, args: any) => {
+          rpcCalls.push(args.p_ops);
+          return { data: null, error: { message: 'WRITE_PLAN_GUARD: extend rental' } };
+        },
+      };
+      await assert.rejects(
+        () => serviceFor(mock, client).extendRental('ag-3', { new_expected_return_at: '2026-11-07T01:00:00Z' }),
+        ConflictException,
+      );
+      const agreementOp = rpcCalls[0].find((op: any) => op.table === 'rental_agreements');
+      assert.deepEqual(agreementOp.match, { agreement_id: 'ag-3', status: 'CHECKED_OUT', lock_version: 4 });
+      const itemOp = rpcCalls[0].find((op: any) => op.table === 'rental_agreement_items');
+      assert.equal(itemOp.match.status, 'CHECKED_OUT');
+    });
+
+    it('xe đã trả sớm được tính là trống trong thời gian còn lại của hợp đồng', async () => {
+      const window = ['2026-11-03T01:00:00Z', '2026-11-04T01:00:00Z'] as const;
+      const allOut = await serviceFor(threeVisions(['CHECKED_OUT', 'CHECKED_OUT', 'CHECKED_OUT']))
+        .checkModelAvailability('bA', 'm-vision', ...window);
+      assert.equal(allOut.remainingSlots, 0);
+
+      const oneBack = await serviceFor(threeVisions(['CHECKED_IN', 'CHECKED_OUT', 'CHECKED_OUT']))
+        .checkModelAvailability('bA', 'm-vision', ...window);
+      assert.equal(oneBack.remainingSlots, 1);
+    });
+  });
+
+  describe('FE-ADMIN-16: danh sách xe thay thế cho đúng một hạng mục', () => {
+    const MODELS: Record<string, any> = {
+      'm-vision': { model_id: 'm-vision', daily_rent_price: 150000 },
+      'm-airblade': { model_id: 'm-airblade', daily_rent_price: 200000 },
+      'm-exciter': { model_id: 'm-exciter', daily_rent_price: 250000 },
+    };
+    const vehicle = (vehicle_id: string, model_id: string, current_branch_id: string, extra: any = {}) => ({
+      vehicle_id,
+      model_id,
+      current_branch_id,
+      license_plate: vehicle_id,
+      odometer: 100,
+      insurance_expiry_date: '2027-12-31',
+      status: 'AVAILABLE',
+      model: MODELS[model_id],
+      ...extra,
+    });
+
+    function setup(status: string, itemExtra: any = {}) {
+      const mock = createMockSupabase({
+        vehicles: [
+          vehicle('exciter-A', 'm-exciter', 'bA'),
+          vehicle('blade-A', 'm-airblade', 'bA'),
+          vehicle('blade-B', 'm-airblade', 'bB'),
+          vehicle('vision-A', 'm-vision', 'bA'),
+          vehicle('blade-C', 'm-airblade', 'bC'),
+          vehicle('blade-A-rented', 'm-airblade', 'bA', { status: 'RENTED' }),
+          vehicle('blade-A-expired', 'm-airblade', 'bA', { insurance_expiry_date: '2026-11-01' }),
+        ],
+        rental_agreements: [
+          {
+            agreement_id: 'ag-1',
+            customer_id: 'cust-1',
+            pickup_branch_id: 'bA',
+            return_branch_id: 'bB',
+            expected_return_at: '2026-11-05T01:00:00Z',
+            status,
+          },
+        ],
+        rental_agreement_items: [
+          { item_id: 'it-1', agreement_id: 'ag-1', model_id: 'm-airblade', vehicle_id: 'old', daily_price: 200000, status: 'CHECKED_OUT', ...itemExtra },
+        ],
+      });
+      return {
+        mock,
+        service: new RentalAgreementsService(mock.supabaseService as any, mock.promotionsService as any, mock.customersService as any),
+      };
+    }
+    const ids = (list: any[]) => list.map((v) => v.vehicle_id);
+
+    it('đơn đã giao xe: xe sẵn sàng ở trạm nhận và trạm trả, đủ giá và bảo hiểm, cùng dòng đứng trước', async () => {
+      const { service } = setup('INCIDENT_PROCESSING');
+      const list = await service.findReplacementVehicles('ag-1', 'it-1', { role: 'MANAGER', branch_id: 'bA' });
+      assert.deepEqual(ids(list), ['blade-A', 'blade-B', 'exciter-A']);
+    });
+
+    it('đơn chưa giao xe: chỉ xe ở trạm nhận', async () => {
+      const { service } = setup('CONFIRMED', { status: 'RESERVED' });
+      assert.deepEqual(ids(await service.findReplacementVehicles('ag-1', 'it-1')), ['blade-A', 'exciter-A']);
+    });
+
+    it('trạm không liên quan bị 403; xe đã trả thì 400; hạng mục lạ thì 404', async () => {
+      const { service } = setup('CHECKED_OUT');
+      await assert.rejects(
+        () => service.findReplacementVehicles('ag-1', 'it-1', { role: 'MANAGER', branch_id: 'bC' }),
+        ForbiddenException,
+      );
+      await assert.rejects(() => service.findReplacementVehicles('ag-1', 'it-x'), NotFoundException);
+      await assert.rejects(
+        () => setup('CHECKED_OUT', { status: 'CHECKED_IN' }).service.findReplacementVehicles('ag-1', 'it-1'),
+        BadRequestException,
+      );
+    });
+
+    it('xe cùng dòng vẫn đổi được khi giá niêm yết đã giảm sau lúc đặt', async () => {
+      const { service, mock } = setup('CHECKED_OUT', { daily_price: 220000 });
+      assert.deepEqual(ids(await service.findReplacementVehicles('ag-1', 'it-1')), ['blade-A', 'blade-B', 'exciter-A']);
+      await service.swapVehicle('ag-1', { item_id: 'it-1', new_vehicle_id: 'blade-B' });
+      assert.equal(mock.db.rental_agreement_items[0].vehicle_id, 'blade-B');
+    });
+  });
+
   describe('BE1-09: booking is written in one locked transaction', () => {
     const bookingDto = (extra: any = {}) => ({
       customer_id: 'cust-1',
