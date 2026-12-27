@@ -35,7 +35,7 @@ Hệ thống tích hợp sẵn các Triggers cấp Database để đảm bảo d
    * Tự động cập nhật cột `updated_at = CURRENT_TIMESTAMP` cho toàn bộ các bảng trước khi bản ghi được `UPDATE`.
 2. **`trg_auto_update_vehicle_location`** (Trigger trả xe):
    * Khi `rental_agreements.status` chuyển sang `COMPLETED`:
-   * Tự động dời vị trí của tất cả các xe trong hợp đồng sang trạm trả (`current_branch_id = return_branch_id`) và chuyển trạng thái xe sang `CLEANING` (Chờ vệ sinh/kiểm tra).
+   * Tự động dời các xe còn ở ngoài (hạng mục đang `CHECKED_OUT`) sang trạm trả (`current_branch_id = return_branch_id`) và chuyển trạng thái xe sang `CLEANING` (Chờ vệ sinh/kiểm tra). Xe đã trả trước đó không bị đụng tới.
 3. **`trg_auto_update_vehicle_transfer`** (Trigger điều chuyển xe):
    * Khi `transfer_orders.status` chuyển sang `COMPLETED`:
    * Tự động dời vị trí các xe điều chuyển sang trạm đích (`current_branch_id = to_branch_id`) và chuyển trạng thái xe về `AVAILABLE` để sẵn sàng cho thuê.
@@ -75,6 +75,7 @@ Toàn bộ 12 bảng dữ liệu đều đã được kích hoạt tính năng *
    * `017_security_advisor_hardening.sql` (*đã chạy trên Supabase chung ngày 24/12/2026*) (SANG — BE3-19): cố định `search_path = public` cho các hàm trigger, thu hồi quyền `EXECUTE` trên `public.rls_auto_enable()` khỏi `PUBLIC, anon, authenticated` và đảm bảo bật RLS toàn bộ bảng.
    * `018_maintenance_previous_vehicle_status.sql` (*đã chạy trên Supabase chung ngày 27/12/2026*) (SANG — BE3-24): lưu trạng thái xe trước khi vào gara để hủy phiếu bảo dưỡng thì trả xe về đúng trạng thái đó. Chạy sau `010_maintenance_vehicle_sync_trigger` và `017`.
    * `019_rental_item_vehicle_history.sql` (*đã chạy trên Supabase chung ngày 27/12/2026*) (THUẬN — BE1-24): bảng `rental_item_vehicle_history` lưu đoạn khách giữ từng xe khi đổi xe giữa chuyến (để tra phạt nguội của xe cũ), và cho `fn_apply_write_plan` ghi bảng này. Chạy sau `013`. Backend vẫn chạy khi chưa có 019 (bỏ qua bước ghi lịch sử).
+   * `020_per_vehicle_return.sql` (**chưa chạy** trên Supabase chung) (SINH — NV-01): trả xe từng chiếc ở trạm bất kỳ (`lock_version`, `actual_return_branch_id`, chữ ký theo xe), công nợ `UNPAID_RENTAL` và cột `source`, biểu phí theo loại và theo trạm, các cột cho hoàn tiền VNPAY; `fn_create_booking_locked` ghi được khoản chờ hoàn và không tính xe đã trả; trigger trả xe chỉ đụng tới xe còn ở ngoài; công nợ trả trễ có từ trước chuyển thành `source = RULE`. Chạy sau `019` và **trước khi** cập nhật backend có NV-01 (backend cũ vẫn chạy đúng khi đã có 020).
 5. **Kiểm tra Supabase chung đã chạy đủ migration chưa** (BE3-20):
    * Dán `Database/check_shared_db.sql` vào SQL Editor và nhấn **RUN**. Script chỉ đọc, dòng nào `ok = false` thì làm theo cột `can_lam`.
    * Chạy xong migration nào thì ghi ngày chạy vào danh sách ở mục 4, giống `013`, `014`, `016`.
