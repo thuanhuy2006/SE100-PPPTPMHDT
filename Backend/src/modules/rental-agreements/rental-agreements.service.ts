@@ -1653,8 +1653,10 @@ export class RentalAgreementsService {
           transaction_type: 'REFUND',
           payment_method: 'BANK_TRANSFER',
           amount: refundAmount,
-          status: 'SUCCESS',
-          reason: `Refund on cancellation (${effectiveCancelReason})`,
+          // BE1-17: chỉ ghi khoản chờ hoàn; nhân viên chuyển khoản tay rồi xác nhận
+          // (POST /payments/:id/confirm-refund) thì mới thành SUCCESS.
+          status: 'PENDING',
+          reason: `REFUND_REQUIRED: Refund on cancellation (${effectiveCancelReason})`,
         },
       });
     }
@@ -1676,7 +1678,7 @@ export class RentalAgreementsService {
 
   /**
    * Số tiền khách đã trả thực tế cho hợp đồng (DEPOSIT + RENTAL_PAYMENT thành công),
-   * trừ các giao dịch đã bị đảo (REVERSAL) và các khoản đã hoàn (REFUND).
+   * trừ các giao dịch đã bị đảo (REVERSAL) và các khoản hoàn (REFUND) đã chuyển hoặc đang chờ chuyển.
    * Dữ liệu cũ không có giao dịch: suy ra từ payment_status / remaining_amount.
    */
   private async computeNetPaidAmount(agreement: any): Promise<number> {
@@ -1685,9 +1687,12 @@ export class RentalAgreementsService {
       .from('payment_transactions')
       .select('transaction_id, transaction_type, amount, status, related_transaction_id')
       .eq('agreement_id', agreement.agreement_id)
-      .eq('status', 'SUCCESS');
+      .in('status', ['SUCCESS', 'PENDING']);
 
-    const list: any[] = Array.isArray(txs) ? txs : [];
+    // Khoản PENDING chỉ tính với REFUND (tiền đã hứa hoàn, BE1-17); các khoản thu đang chờ thì chưa tính
+    const list: any[] = (Array.isArray(txs) ? txs : []).filter(
+      (t: any) => t.status === 'SUCCESS' || t.transaction_type === 'REFUND',
+    );
     const typeById = new Map<string, string>(list.map((t) => [t.transaction_id, t.transaction_type]));
     let net = 0;
     let hasPayment = false;

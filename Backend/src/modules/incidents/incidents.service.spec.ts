@@ -545,7 +545,14 @@ describe('IncidentsService (BE1-06)', () => {
     expect(res.compensation_amount).toBe(0);
     expect(mockDebtsService.create).not.toHaveBeenCalled();
     expect(
-      paymentCalls.some((c) => c[0] === 'insert' && c[1].transaction_type === 'REFUND' && c[1].amount === 600000),
+      paymentCalls.some(
+        (c) =>
+          c[0] === 'insert' &&
+          c[1].transaction_type === 'REFUND' &&
+          c[1].amount === 600000 &&
+          // BE1-17: khoản hoàn chỉ chờ nhân viên chuyển khoản rồi xác nhận, chưa phải SUCCESS
+          c[1].status === 'PENDING',
+      ),
     ).toBe(true);
     expect(operationOrder).toEqual(['AGREEMENT_COMPLETED', 'VEHICLE_MAINTENANCE']);
   });

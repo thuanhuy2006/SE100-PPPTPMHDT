@@ -1295,7 +1295,7 @@ paths:
     put:
       tags: [Rental Agreements]
       summary: Cancel rental agreement
-      description: Releases any reserved physical vehicles back to AVAILABLE status and computes deposit refund/forfeiture.
+      description: Releases any reserved physical vehicles back to AVAILABLE status and computes deposit refund/forfeiture. A refund is recorded as a PENDING REFUND transaction (already-pending refunds are deducted); it becomes SUCCESS only via POST /payments/{id}/confirm-refund.
       operationId: cancelBooking
       security:
         - bearerAuth: []
@@ -4686,6 +4686,7 @@ components:
           type: number
         refund_amount:
           type: number
+          description: Recorded as a PENDING REFUND transaction; staff confirm it via POST /payments/{id}/confirm-refund
         resolution_note:
           type: string
       required: [resolution_type]
