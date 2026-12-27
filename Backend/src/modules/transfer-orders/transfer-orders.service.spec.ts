@@ -323,6 +323,38 @@ describe('TransferOrdersService', () => {
     assert.equal(v4After?.status, 'MAINTENANCE');
   });
 
+  it('xe đã trả sớm của hợp đồng chưa xong vẫn điều chuyển được và không bị báo thiếu xe (NV-01)', async () => {
+    const mock = createMockTransferSupabase({
+      rental_agreements: [
+        {
+          agreement_id: 'ag-open',
+          pickup_branch_id: 'bA',
+          return_branch_id: 'bA',
+          expected_pickup_at: new Date(Date.now() - 86_400_000).toISOString(),
+          expected_return_at: new Date(Date.now() + 5 * 86_400_000).toISOString(),
+          status: 'CHECKED_OUT',
+        },
+      ],
+      rental_agreement_items: ['v3', 'v4', 'v5'].map((vehicle_id) => ({
+        item_id: `it-${vehicle_id}`,
+        agreement_id: 'ag-open',
+        model_id: 'm-vision',
+        vehicle_id,
+        status: 'CHECKED_IN',
+      })),
+    });
+    const service = new TransferOrdersService(mock.supabaseService as any, mock.branchesService as any);
+
+    const alerts = await service.getBranchBalancingAlerts();
+    assert.ok(!alerts.some((a) => a.branch_id === 'bB' && a.alert_type === 'MODEL_SHORTAGE'));
+
+    const order = await service.createTransferOrder(
+      { from_branch_id: 'bB', to_branch_id: 'bA', vehicle_ids: ['v3', 'v4'] },
+      'staff-1',
+    );
+    assert.ok(order);
+  });
+
   it('returns NEAR_FULL and MODEL_SHORTAGE alerts in getBranchBalancingAlerts (FR-21)', async () => {
     const mock = createMockTransferSupabase();
     const service = new TransferOrdersService(

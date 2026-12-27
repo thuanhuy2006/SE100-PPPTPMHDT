@@ -32,9 +32,9 @@ import {
   updateIncident,
   resolveIncident,
   deleteIncident,
+  fetchReplacementVehicles,
 } from '@/services/incident.service';
 import { fetchRentalAgreements } from '@/services/rental.service';
-import { fetchVehicles } from '@/services/fleet.service';
 import { getAdminUser } from '@/services/api-client';
 import { compressImageToDataUrl } from '@/lib/image-upload';
 import { StatusBadge } from '@/lib/labels';
@@ -68,6 +68,37 @@ const RESOLUTION_LABEL: Record<IncidentResolutionType, string> = {
   SWAP_VEHICLE: 'Đổi xe tương đương',
   TERMINATE_TRIP: 'Dừng chuyến, thu hồi xe',
   VEHICLE_LOST: 'Xe thất lạc',
+};
+
+/** Hạng mục của xe gặp sự cố. Biên bản cũ không ghi hạng mục thì chỉ suy ra được ở hợp đồng một xe. */
+function incidentItem(inc: IncidentReport) {
+  const items = inc.agreement?.items || [];
+  if (inc.item_id) return items.find((it) => it.item_id === inc.item_id);
+  if (inc.vehicle_id) return items.find((it) => it.vehicle_id === inc.vehicle_id);
+  return items.length === 1 ? items[0] : undefined;
+}
+
+/** Xe của sự cố còn ở tay khách. Đã trả hoặc đã đổi sang xe khác thì chỉ còn chốt tiền và đóng hồ sơ. */
+function isVehicleOut(inc: IncidentReport): boolean {
+  const item = incidentItem(inc);
+  return (
+    item?.status === 'CHECKED_OUT' && (!inc.vehicle_id || inc.vehicle_id === item.vehicle_id)
+  );
+}
+
+/** Khách đã trả đúng xe này: lỗi kỹ thuật thì hoàn được tiền thuê chưa dùng. Xe đã đổi thì khách vẫn đi tiếp. */
+function isVehicleReturned(inc: IncidentReport): boolean {
+  const item = incidentItem(inc);
+  return item?.status === 'CHECKED_IN' && (!inc.vehicle_id || inc.vehicle_id === item.vehicle_id);
+}
+
+const vehiclesOut = (rental?: RentalAgreement) =>
+  (rental?.items || []).filter((it) => it.status === 'CHECKED_OUT');
+
+/** Hợp đồng một xe thì chọn sẵn; nhiều xe thì bắt buộc người lập biên bản chọn. */
+const onlyVehicleOut = (rental?: RentalAgreement) => {
+  const out = vehiclesOut(rental);
+  return out.length === 1 ? out[0].vehicle_id || '' : '';
 };
 
 const MAX_PHOTOS = 6;
@@ -107,9 +138,13 @@ export default function IncidentsPage() {
   const [newVehicleId, setNewVehicleId] = useState('');
   const [markOldMaintenance, setMarkOldMaintenance] = useState(true);
   const [compensation, setCompensation] = useState(0);
-  const [refund, setRefund] = useState(0);
+  // Xe đã trả: chỉ chốt tiền, hoặc đóng hồ sơ không thu
+  const [closeOnly, setCloseOnly] = useState(false);
   const [resolveNote, setResolveNote] = useState('');
-  const [availableVehicles, setAvailableVehicles] = useState<Vehicle[]>([]);
+  // [FE-ADMIN-16] Gắn với từng biên bản để danh sách tải chậm không lẫn sang biên bản khác
+  const [replacements, setReplacements] = useState<{ incidentId: string; vehicles?: Vehicle[]; error?: string }>({
+    incidentId: '',
+  });
   const [resolving, setResolving] = useState(false);
 
   const [deleteTarget, setDeleteTarget] = useState<IncidentReport | null>(null);
@@ -156,7 +191,7 @@ export default function IncidentsPage() {
       const list = await loadActiveRentals();
       const preset = list.find((a) => a.agreement_id === presetAgreementId) || list[0];
       setAgreementId(preset?.agreement_id || '');
-      setVehicleId(preset?.items?.[0]?.vehicle_id || '');
+      setVehicleId(onlyVehicleOut(preset));
     } catch (err: any) {
       toast.error('Không tải được hợp đồng đang thuê', err.message);
     }
@@ -228,6 +263,7 @@ export default function IncidentsPage() {
         toast.success('Đã cập nhật biên bản sự cố');
       } else {
         if (!agreementId) throw new Error('Vui lòng chọn hợp đồng đang thuê');
+        if (!vehicleId) throw new Error('Vui lòng chọn xe gặp sự cố');
         await createIncident({
           agreement_id: agreementId,
           vehicle_id: vehicleId || undefined,
@@ -257,31 +293,43 @@ export default function IncidentsPage() {
     setNewVehicleId('');
     setMarkOldMaintenance(true);
     setCompensation(inc.fault_party === 'CUSTOMER' ? Number(inc.garage_quote_amount) || 0 : 0);
-    setRefund(0);
+    setCloseOnly(false);
     setResolveNote('');
+
+    const incidentId = inc.incident_id;
+    const item = incidentItem(inc);
+    setReplacements({ incidentId });
+    if (!item || !isVehicleOut(inc)) return;
+    let loaded: { vehicles?: Vehicle[]; error?: string };
     try {
-      const branchId = inc.agreement?.pickup_branch_id;
-      setAvailableVehicles(await fetchVehicles({ status: 'AVAILABLE', branchId }));
-    } catch {
-      setAvailableVehicles([]);
+      loaded = { vehicles: await fetchReplacementVehicles(inc.agreement_id, item.item_id) };
+    } catch (err: any) {
+      loaded = { error: err.message };
     }
+    setReplacements((cur) => (cur.incidentId === incidentId ? { incidentId, ...loaded } : cur));
   };
 
   const handleResolve = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!resolveTarget) return;
+    // Xe đã trả mà lỗi do kỹ thuật: hoàn phần tiền thuê chưa dùng, tính tới lúc khách trả xe
+    const resolutionType: IncidentResolutionType = targetOut
+      ? resolution
+      : settles && technicalFault
+        ? 'TERMINATE_TRIP'
+        : 'CONTINUE';
     setResolving(true);
     try {
       await resolveIncident(resolveTarget.incident_id, {
-        resolution_type: resolution,
+        resolution_type: resolutionType,
         fault_party: resolveFault,
-        new_vehicle_id: resolution === 'SWAP_VEHICLE' ? newVehicleId || undefined : undefined,
-        mark_old_vehicle_maintenance: resolution === 'SWAP_VEHICLE' ? markOldMaintenance : undefined,
-        compensation_amount: Math.max(0, Number(compensation) || 0),
-        refund_amount: resolution === 'TERMINATE_TRIP' ? Math.max(0, Number(refund) || 0) : undefined,
+        new_vehicle_id: resolutionType === 'SWAP_VEHICLE' ? newVehicleId || undefined : undefined,
+        mark_old_vehicle_maintenance:
+          resolutionType === 'SWAP_VEHICLE' ? markOldMaintenance : undefined,
+        compensation_amount: showCompensation ? Math.max(0, Number(compensation) || 0) : 0,
         resolution_note: resolveNote.trim() || undefined,
       });
-      toast.success('Đã xử lý sự cố', RESOLUTION_LABEL[resolution]);
+      toast.success('Đã xử lý sự cố', targetOut ? RESOLUTION_LABEL[resolution] : 'Đã đóng hồ sơ');
       setResolveTarget(null);
       loadData();
     } catch (err: any) {
@@ -304,7 +352,17 @@ export default function IncidentsPage() {
     }
   };
 
-  const selectedRental = activeRentals.find((a) => a.agreement_id === agreementId);
+  const selectedOut = vehiclesOut(activeRentals.find((a) => a.agreement_id === agreementId));
+  const targetOut = !!resolveTarget && isVehicleOut(resolveTarget);
+  const technicalFault = resolveFault === 'VEHICLE_TECHNICAL';
+  // Hồ sơ của xe không còn ở tay khách: thu bồi thường, hoặc hoàn tiền thuê nếu xe đã trả vì lỗi kỹ thuật
+  const canSettle = !technicalFault || (!!resolveTarget && isVehicleReturned(resolveTarget));
+  const settles = canSettle && !closeOnly;
+  const compensationRequired = targetOut ? resolution === 'VEHICLE_LOST' : true;
+  // Lỗi kỹ thuật của xe thì không thu tiền khách
+  const showCompensation = targetOut
+    ? resolution === 'VEHICLE_LOST' || !technicalFault
+    : settles && !technicalFault;
   const inputCls = 'w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas';
 
   return (
@@ -442,13 +500,17 @@ export default function IncidentsPage() {
                             header={`Biên bản ${shortId(inc.incident_id)}`}
                             ariaLabel="Thao tác biên bản sự cố"
                             items={[
-                              {
-                                key: 'resolve',
-                                label: 'Xử lý sự cố',
-                                icon: <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />,
-                                variant: 'primary' as const,
-                                onClick: () => openResolve(inc),
-                              },
+                              ...(isManagerUp
+                                ? [
+                                    {
+                                      key: 'resolve',
+                                      label: 'Xử lý sự cố',
+                                      icon: <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />,
+                                      variant: 'primary' as const,
+                                      onClick: () => openResolve(inc),
+                                    },
+                                  ]
+                                : []),
                               {
                                 key: 'edit',
                                 label: 'Cập nhật biên bản',
@@ -507,7 +569,7 @@ export default function IncidentsPage() {
                 onChange={(e) => {
                   setAgreementId(e.target.value);
                   const ag = activeRentals.find((a) => a.agreement_id === e.target.value);
-                  setVehicleId(ag?.items?.[0]?.vehicle_id || '');
+                  setVehicleId(onlyVehicleOut(ag));
                 }}
                 className={inputCls}
               >
@@ -518,9 +580,16 @@ export default function IncidentsPage() {
                   </option>
                 ))}
               </select>
-              {(selectedRental?.items?.length || 0) > 1 && (
-                <select value={vehicleId} onChange={(e) => setVehicleId(e.target.value)} className={inputCls}>
-                  {selectedRental?.items?.map((it) => (
+              {selectedOut.length > 1 && (
+                <select
+                  required
+                  value={vehicleId}
+                  onChange={(e) => setVehicleId(e.target.value)}
+                  aria-label="Xe gặp sự cố"
+                  className={inputCls}
+                >
+                  <option value="">Chọn xe gặp sự cố *</option>
+                  {selectedOut.map((it) => (
                     <option key={it.item_id} value={it.vehicle_id || ''}>
                       {it.vehicle?.license_plate || it.vehicle_id?.slice(0, 8) || 'Chưa gán xe'}
                     </option>
@@ -670,17 +739,49 @@ export default function IncidentsPage() {
             className="bg-canvas border border-hairline rounded-lg w-full p-6 space-y-4 shadow-overlay text-xs"
           >
             <h3 className="text-base font-medium text-ink">Xử lý sự cố {shortId(resolveTarget.incident_id)}</h3>
+            {!targetOut && (
+              <p className="text-muted">
+                Xe của sự cố không còn ở tay khách, nên chỉ cần chốt tiền và đóng hồ sơ. Xe và hợp đồng giữ
+                nguyên trạng thái.
+              </p>
+            )}
             <div className="grid grid-cols-2 gap-2">
-              {(Object.keys(RESOLUTION_LABEL) as IncidentResolutionType[]).map((k) => (
+              {(targetOut
+                ? (Object.keys(RESOLUTION_LABEL) as IncidentResolutionType[]).map((k) => ({
+                    key: k as string,
+                    label: RESOLUTION_LABEL[k],
+                    active: resolution === k,
+                    select: () => setResolution(k),
+                  }))
+                : [
+                    ...(canSettle
+                      ? [
+                          {
+                            key: 'settle',
+                            label: technicalFault ? 'Hoàn tiền thuê chưa dùng' : 'Chốt tiền bồi thường',
+                            active: settles,
+                            select: () => setCloseOnly(false),
+                          },
+                        ]
+                      : []),
+                    {
+                      key: 'close',
+                      label: 'Đóng, không thu tiền',
+                      active: !settles,
+                      select: () => setCloseOnly(true),
+                    },
+                  ]
+              ).map((opt) => (
                 <button
-                  key={k}
+                  key={opt.key}
                   type="button"
-                  onClick={() => setResolution(k)}
+                  aria-pressed={opt.active}
+                  onClick={opt.select}
                   className={`h-9 px-2 rounded-sm border text-left ${
-                    resolution === k ? 'border-ink bg-surface-soft text-ink font-medium' : 'border-hairline text-muted'
+                    opt.active ? 'border-ink bg-surface-soft text-ink font-medium' : 'border-hairline text-muted'
                   }`}
                 >
-                  {RESOLUTION_LABEL[k]}
+                  {opt.label}
                 </button>
               ))}
             </div>
@@ -700,17 +801,28 @@ export default function IncidentsPage() {
               </select>
             </div>
 
-            {resolution === 'SWAP_VEHICLE' && (
+            {targetOut && resolution === 'SWAP_VEHICLE' && (
               <div className="space-y-1">
                 <label className="block font-medium text-muted">Xe thay thế (đang sẵn sàng) *</label>
                 <select required value={newVehicleId} onChange={(e) => setNewVehicleId(e.target.value)} className={inputCls}>
-                  <option value="">Chọn xe</option>
-                  {availableVehicles.map((v) => (
+                  <option value="">
+                    {!replacements.vehicles && !replacements.error ? 'Đang tải danh sách xe' : 'Chọn xe'}
+                  </option>
+                  {replacements.vehicles?.map((v) => (
                     <option key={v.vehicle_id} value={v.vehicle_id}>
-                      {v.license_plate} · {v.model?.model_name || ''}
+                      {v.license_plate} · {v.model?.model_name || ''} · {v.branch?.branch_name || ''}
                     </option>
                   ))}
                 </select>
+                {replacements.error && (
+                  <p className="text-danger">Không tải được xe thay thế: {replacements.error}</p>
+                )}
+                {replacements.vehicles?.length === 0 && (
+                  <p className="text-warning">
+                    Trạm nhận và trạm trả của hợp đồng không có xe sẵn sàng cùng dòng, hoặc giá bằng hay cao hơn,
+                    còn bảo hiểm đến ngày trả.
+                  </p>
+                )}
                 <label className="inline-flex items-center gap-2 text-body mt-1">
                   <input
                     type="checkbox"
@@ -722,38 +834,36 @@ export default function IncidentsPage() {
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-3">
+            {showCompensation && (
               <div className="space-y-1">
                 <label className="block font-medium text-muted">
-                  Bồi thường thu khách (đ){resolution === 'VEHICLE_LOST' ? ' *' : ''}
+                  Bồi thường thu khách (đ){compensationRequired ? ' *' : ''}
                 </label>
                 <input
                   type="number"
-                  min={0}
-                  step={1000}
-                  required={resolution === 'VEHICLE_LOST'}
+                  min={compensationRequired ? 1 : 0}
+                  step="any"
+                  required={compensationRequired}
                   value={compensation}
                   onChange={(e) => setCompensation(Number(e.target.value))}
                   className={`${inputCls} font-mono`}
                 />
+                <p className="text-[11px] text-subtle">
+                  Lớn hơn 0 thì ghi thành công nợ của khách và khóa quyền thuê đến khi trả hết.
+                </p>
               </div>
-              {resolution === 'TERMINATE_TRIP' && (
-                <div className="space-y-1">
-                  <label className="block font-medium text-muted">Hoàn tiền cho khách (đ)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    step={1000}
-                    value={refund}
-                    onChange={(e) => setRefund(Number(e.target.value))}
-                    className={`${inputCls} font-mono`}
-                  />
-                </div>
-              )}
-            </div>
-            <p className="text-[11px] text-subtle">
-              Khoản bồi thường lớn hơn 0 sẽ được ghi thành công nợ của khách và khóa quyền thuê đến khi tất toán.
-            </p>
+            )}
+            {targetOut && resolution === 'TERMINATE_TRIP' && !technicalFault && (
+              <p className="text-[11px] text-subtle">
+                Nếu lúc xảy ra sự cố xe đã quá giờ hẹn trả, hệ thống tự ghi thêm công nợ phí trả trễ.
+              </p>
+            )}
+            {technicalFault && (targetOut ? resolution === 'TERMINATE_TRIP' : settles) && (
+              <p className="text-[11px] text-subtle">
+                Hệ thống tự tính tiền thuê chưa dùng của xe này: trừ vào số hợp đồng còn thiếu trước, phần dư
+                thành khoản chờ hoàn cho khách.
+              </p>
+            )}
 
             <div className="space-y-1">
               <label className="block font-medium text-muted">Ghi chú xử lý</label>

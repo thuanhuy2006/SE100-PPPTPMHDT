@@ -21,6 +21,7 @@ export const commonVi = {
     LOST_ACCESSORY: 'Mất phụ kiện',
     LATE_RETURN: 'Trả xe trễ hạn',
     TRAFFIC_FINE: 'Phạt nguội CSGT',
+    UNPAID_RENTAL: 'Tiền thuê còn thiếu',
     OTHER: 'Phát sinh khác',
   },
   paymentStatus: {
@@ -73,6 +74,7 @@ export const commonEn: typeof commonVi = {
     LOST_ACCESSORY: 'Lost accessory',
     LATE_RETURN: 'Late return',
     TRAFFIC_FINE: 'Traffic fine',
+    UNPAID_RENTAL: 'Unpaid rental',
     OTHER: 'Other charge',
   },
   paymentStatus: {

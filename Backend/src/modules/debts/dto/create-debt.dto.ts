@@ -1,5 +1,9 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { EnteredDebtType } from '@shared/types';
 import { IsNotEmpty, IsUUID, IsIn, IsNumber, Min, IsOptional, IsString, IsDateString } from 'class-validator';
+
+/** [NV-01] LATE_RETURN, LOST_ACCESSORY và UNPAID_RENTAL chỉ do hệ thống tính lúc trả xe. */
+const ENTERED_DEBT_TYPES: EnteredDebtType[] = ['DAMAGE_COMPENSATION', 'TRAFFIC_FINE', 'OTHER'];
 
 export class CreateDebtDto {
   @ApiProperty({ description: 'ID khách hàng phải chịu nợ' })
@@ -18,12 +22,12 @@ export class CreateDebtDto {
   item_id?: string;
 
   @ApiProperty({
-    enum: ['DAMAGE_COMPENSATION', 'LOST_ACCESSORY', 'LATE_RETURN', 'TRAFFIC_FINE', 'OTHER'],
+    enum: ENTERED_DEBT_TYPES,
     example: 'DAMAGE_COMPENSATION',
   })
   @IsNotEmpty()
-  @IsIn(['DAMAGE_COMPENSATION', 'LOST_ACCESSORY', 'LATE_RETURN', 'TRAFFIC_FINE', 'OTHER'])
-  debt_type: 'DAMAGE_COMPENSATION' | 'LOST_ACCESSORY' | 'LATE_RETURN' | 'TRAFFIC_FINE' | 'OTHER';
+  @IsIn(ENTERED_DEBT_TYPES)
+  debt_type: EnteredDebtType;
 
   @ApiProperty({ description: 'Số tiền công nợ (VNĐ)', example: 1200000 })
   @IsNotEmpty()

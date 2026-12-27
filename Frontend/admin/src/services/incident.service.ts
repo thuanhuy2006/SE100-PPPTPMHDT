@@ -11,13 +11,15 @@ import type {
   ResolveIncidentDto,
   QueryIncidentDto,
   SignedUploadUrlResponse,
+  Vehicle,
 } from '@shared/types';
+import { putPhoto } from '@/lib/image-upload';
 
 /**
  * [BE1-13] Backend không nhận ảnh base64 trong JSON. Ảnh mới chọn (data URL) được tải thẳng lên
  * kho riêng tư `incident-photos` qua link backend cấp; ảnh đã lưu (đường dẫn hoặc URL cũ) giữ nguyên.
  */
-async function uploadIncidentPhotos(agreementId: string, photos: string[] = []): Promise<string[]> {
+export async function uploadIncidentPhotos(agreementId: string, photos: string[] = []): Promise<string[]> {
   return Promise.all(
     photos.map(async (photo) => {
       if (!photo.startsWith('data:')) return photo;
@@ -25,15 +27,7 @@ async function uploadIncidentPhotos(agreementId: string, photos: string[] = []):
         `/incidents/agreements/${encodeURIComponent(agreementId)}/photos/upload-url`,
         { method: 'POST', body: JSON.stringify({ content_type: 'image/jpeg' }) },
       );
-      const file = await (await fetch(photo)).blob();
-      const uploaded = await fetch(signedUrl, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'image/jpeg' },
-        body: file,
-      }).catch(() => null);
-      if (!uploaded?.ok) {
-        throw new Error('Không tải được ảnh sự cố lên kho lưu trữ. Kiểm tra kết nối mạng rồi thử lại.');
-      }
+      await putPhoto(signedUrl, photo);
       return path;
     }),
   );
@@ -156,81 +150,17 @@ export async function updateIncident(
 }
 
 export async function resolveIncident(incidentId: string, dto: ResolveIncidentDto): Promise<IncidentReport> {
-  if (IS_DEMO_MODE) {
-    const list = loadDemoIncidents();
-    const idx = list.findIndex((i) => i.incident_id === incidentId);
-    if (idx === -1) throw new Error('Không tìm thấy biên bản sự cố');
-    const inc = list[idx];
-    if (!['OPEN', 'IN_PROGRESS'].includes(inc.status)) {
-      throw new Error(`Biên bản đã ở trạng thái ${inc.status}`);
-    }
-    const db = loadDemoDb();
-    const ag = db.agreements.find((a) => a.agreement_id === inc.agreement_id);
-    if (!ag) throw new Error('Không tìm thấy hợp đồng');
-    const oldVeh = inc.vehicle_id ? db.vehicles.find((v) => v.vehicle_id === inc.vehicle_id) : undefined;
-    const nowIso = new Date().toISOString();
-    const compensation = Math.max(0, Number(dto.compensation_amount) || 0);
-
-    const addDebt = (amount: number, note: string) => {
-      db.debts.unshift({
-        debt_id: makeDemoId('debt'),
-        customer_id: ag.customer_id,
-        agreement_id: ag.agreement_id,
-        item_id: inc.item_id || null,
-        debt_type: 'DAMAGE_COMPENSATION',
-        amount,
-        due_date: new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10),
-        description: note,
-        status: 'UNPAID',
-        created_at: nowIso,
-      });
-      const cust = db.customers.find((c) => c.customer_id === ag.customer_id);
-      if (cust) cust.is_restricted = true;
-    };
-
-    if (dto.resolution_type === 'CONTINUE') {
-      if (compensation > 0) addDebt(compensation, dto.resolution_note || 'Bồi thường sự cố');
-      ag.status = 'CHECKED_OUT';
-    } else if (dto.resolution_type === 'SWAP_VEHICLE') {
-      if (!dto.new_vehicle_id) throw new Error('Vui lòng chọn xe thay thế');
-      const newVeh = db.vehicles.find((v) => v.vehicle_id === dto.new_vehicle_id);
-      if (!newVeh || newVeh.status !== 'AVAILABLE') throw new Error('Xe thay thế không sẵn sàng');
-      const item = ag.items?.find((it) => it.item_id === inc.item_id) || ag.items?.[0];
-      if (item) item.vehicle_id = newVeh.vehicle_id;
-      newVeh.status = 'RENTED';
-      if (oldVeh) oldVeh.status = dto.mark_old_vehicle_maintenance === false ? 'AVAILABLE' : 'MAINTENANCE';
-      if (compensation > 0) addDebt(compensation, dto.resolution_note || 'Bồi thường sự cố');
-      ag.status = 'CHECKED_OUT';
-    } else if (dto.resolution_type === 'TERMINATE_TRIP') {
-      if (oldVeh) oldVeh.status = 'MAINTENANCE';
-      if (compensation > 0) addDebt(compensation, dto.resolution_note || 'Bồi thường sự cố');
-      ag.status = 'COMPLETED';
-    } else if (dto.resolution_type === 'VEHICLE_LOST') {
-      const lostAmount = compensation || Number(inc.garage_quote_amount) || 0;
-      if (lostAmount <= 0) throw new Error('Cần nhập số tiền bồi thường khi xe thất lạc');
-      if (oldVeh) oldVeh.status = 'LOST';
-      addDebt(lostAmount, dto.resolution_note || 'Bồi thường xe thất lạc');
-    }
-    saveDemoDb(db);
-
-    list[idx] = {
-      ...inc,
-      resolution_type: dto.resolution_type,
-      fault_party: dto.fault_party || inc.fault_party,
-      compensation_amount: compensation,
-      refund_amount: Math.max(0, Number(dto.refund_amount) || 0),
-      resolution_note: dto.resolution_note || null,
-      status: 'RESOLVED',
-      resolved_at: nowIso,
-      updated_at: nowIso,
-    };
-    saveDemoIncidents(list);
-    return hydrateDemoIncident(list[idx]);
-  }
   return adminApiClient<IncidentReport>(`/incidents/${incidentId}/resolve`, {
     method: 'PUT',
     body: JSON.stringify(dto),
   });
+}
+
+/** [FE-ADMIN-16] Xe sẵn sàng thay được cho một xe của hợp đồng: backend lọc trạm, dòng xe, giá và bảo hiểm. */
+export async function fetchReplacementVehicles(agreementId: string, itemId: string): Promise<Vehicle[]> {
+  return adminApiClient<Vehicle[]>(
+    `/rental-agreements/${encodeURIComponent(agreementId)}/items/${encodeURIComponent(itemId)}/replacement-vehicles`,
+  );
 }
 
 export async function deleteIncident(incidentId: string): Promise<void> {

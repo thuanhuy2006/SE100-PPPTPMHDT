@@ -9,6 +9,7 @@ import type {
   PaymentMethod,
   TransactionStatus,
   KycStatus,
+  ReceivableDebt,
   UserRole,
 } from '@shared/types';
 
@@ -101,7 +102,30 @@ export const VEHICLE_TYPE_LABELS: Record<VehicleType, string> = {
   ELECTRIC: 'Xe máy điện',
 };
 
+export const DEBT_STATUS_META: Record<ReceivableDebt['status'], BadgeMeta> = {
+  UNPAID: {
+    label: 'Chưa thu',
+    className: 'bg-danger-bg text-danger border-danger-border',
+    dotClass: 'bg-danger',
+  },
+  PAID: {
+    label: 'Đã tất toán',
+    className: 'bg-success-bg text-success border-success-border',
+    dotClass: 'bg-success-border',
+  },
+  CANCELLED: {
+    label: 'Đã hủy',
+    className: 'bg-surface-soft text-muted border-hairline',
+    dotClass: 'bg-subtle',
+  },
+};
+
 export const DEBT_TYPE_META: Record<DebtType, BadgeMeta> = {
+  UNPAID_RENTAL: {
+    label: 'Tiền thuê còn thiếu',
+    className: 'bg-attention-bg text-attention border-attention-border',
+    dotClass: 'bg-attention',
+  },
   DAMAGE_COMPENSATION: {
     label: 'Bồi thường hư hại',
     className: 'bg-danger-bg text-danger border-danger-border',

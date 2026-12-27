@@ -1,13 +1,16 @@
 import { adminApiClient } from './api-client';
-import { IS_DEMO_MODE, loadDemoDb, saveDemoDb, makeDemoId } from './demo-store';
+import { IS_DEMO_MODE, loadDemoDb, saveDemoDb } from './demo-store';
+import { uploadIncidentPhotos } from './incident.service';
+import { putPhoto } from '@/lib/image-upload';
 import type {
   AgreementInspection,
   CheckoutAgreementDto,
   CheckinAgreementDto,
-  CalculateSurchargeDto,
-  DebtType,
+  CheckinResult,
+  ReturnableAgreement,
+  ReturnPreview,
+  ReturnPreviewDto,
   SignedUploadUrlResponse,
-  SurchargeCalculationResult,
 } from '@shared/types';
 
 /**
@@ -34,77 +37,23 @@ async function uploadInspectionPhotos(
           }),
         },
       );
-      const file = await (await fetch(photo)).blob();
-      const uploaded = await fetch(signedUrl, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'image/jpeg' },
-        body: file,
-      }).catch(() => null);
-      if (!uploaded?.ok) {
-        throw new Error('Không tải được ảnh xe lên kho lưu trữ. Kiểm tra kết nối mạng rồi thử lại.');
-      }
+      await putPhoto(signedUrl, photo);
       return path;
     }),
   );
 }
 
-export async function calculateCheckinSurcharge(
-  dto: CalculateSurchargeDto,
-  branchId?: string,
-): Promise<SurchargeCalculationResult> {
-  if (IS_DEMO_MODE) {
-    const db = loadDemoDb();
-    const dailyPrice = Math.max(0, Number(dto.dailyPrice) || 0);
-    const hoursLate = Math.max(0, Number(dto.hoursLate) || 0);
+/** Hợp đồng còn xe ở ngoài. Không có `q`: của trạm mình (ADMIN: mọi trạm); có `q`: tìm ở mọi trạm. */
+export async function fetchReturnableAgreements(q?: string): Promise<ReturnableAgreement[]> {
+  const query = q?.trim();
+  return adminApiClient<ReturnableAgreement[]>(
+    `/operations/returns${query ? `?q=${encodeURIComponent(query)}` : ''}`,
+  );
+}
 
-    let lateFee = 0;
-    if (hoursLate > 2) {
-      lateFee =
-        hoursLate <= 6
-          ? Math.round(dailyPrice * 0.5)
-          : Math.round(dailyPrice * Math.ceil(hoursLate / 24));
-    }
-
-    const activePolicies = db.surchargePolicies.filter(
-      (p) => p.is_active && (!p.branch_id || p.branch_id === branchId),
-    );
-    const rateOf = (code: string, fallback: number) =>
-      activePolicies.find((p) => p.policy_code === code)?.amount ?? fallback;
-
-    const missingHelmets = Math.max(0, Number(dto.missingHelmets) || 0);
-    const missingRaincoats = Math.max(0, Number(dto.missingRaincoats) || 0);
-    const missingPhoneHolders = Math.max(0, Number(dto.missingPhoneHolders) || 0);
-
-    const helmetFee = missingHelmets * rateOf('HELMET_LOST', 150000);
-    const raincoatFee = missingRaincoats * rateOf('RAINCOAT_LOST', 50000);
-    const phoneHolderFee = missingPhoneHolders * rateOf('PHONE_HOLDER_LOST', 100000);
-    const accessoryFee = helmetFee + raincoatFee + phoneHolderFee;
-    const cleaningFee = dto.isHeavyDirt ? rateOf('HEAVY_DIRT_CLEANING', 70000) : 0;
-    const damageFee = dto.hasNewDamage ? Math.max(0, Number(dto.garageRepairQuoteAmount) || 0) : 0;
-
-    return {
-      lateFee,
-      damageFee,
-      accessoryFee,
-      cleaningFee,
-      totalSurcharge: lateFee + damageFee + accessoryFee + cleaningFee,
-      breakdown: {
-        lateHours: Math.round(hoursLate * 10) / 10,
-        lateFee,
-        damageFee,
-        missingHelmets,
-        helmetFee,
-        missingRaincoats,
-        raincoatFee,
-        missingPhoneHolders,
-        phoneHolderFee,
-        cleaningFee,
-      },
-    };
-  }
-
-  const qs = branchId ? `?branchId=${branchId}` : '';
-  return adminApiClient<SurchargeCalculationResult>(`/operations/calculate-surcharge${qs}`, {
+/** Số tiền phụ thu do backend tính theo biểu phí của trạm nhận xe, không ghi gì. */
+export async function previewCheckin(dto: ReturnPreviewDto): Promise<ReturnPreview> {
+  return adminApiClient<ReturnPreview>('/operations/checkin/preview', {
     method: 'POST',
     body: JSON.stringify(dto),
   });
@@ -183,117 +132,22 @@ export async function checkoutRentalAgreement(dto: CheckoutAgreementDto): Promis
   });
 }
 
-export async function checkinRentalAgreement(dto: CheckinAgreementDto): Promise<any> {
-  if (IS_DEMO_MODE) {
-    const db = loadDemoDb();
-    const ag = db.agreements.find((a) => a.agreement_id === dto.agreement_id);
-    if (!ag) throw new Error('Không tìm thấy hợp đồng');
-    if (!['CHECKED_OUT', 'INCIDENT_PROCESSING'].includes(ag.status)) {
-      throw new Error('Hợp đồng phải ở trạng thái CHECKED_OUT mới có thể tiếp nhận trả xe');
-    }
-
-    const nowIso = new Date().toISOString();
-    const hoursLate = Math.max(
-      0,
-      (Date.now() - new Date(ag.expected_return_at).getTime()) / 3_600_000,
-    );
-    let totalPenalty = 0;
-
-    for (const item of dto.items) {
-      const dbItem = (ag.items || []).find((i) => i.item_id === item.item_id);
-      if (!dbItem) throw new Error('Không tìm thấy dòng xe trong hợp đồng');
-
-      const checkoutOdo = dbItem.checkout_odometer || 0;
-      if (item.checkin_odometer < checkoutOdo) {
-        throw new Error(
-          `ODO trả xe (${item.checkin_odometer}) không được nhỏ hơn ODO lúc nhận (${checkoutOdo})`,
-        );
-      }
-
-      // Giống backend: phí trễ tính theo từng xe, mỗi loại phí thành một công nợ riêng
-      const { lateFee } = await calculateCheckinSurcharge({
-        dailyPrice: Number(dbItem.daily_price) || 0,
-        hoursLate,
-      });
-      const damageFee = Math.max(0, Number(item.damage_penalty) || 0);
-      const accessoryFee = Math.max(0, Number(item.accessory_fee) || 0);
-      const cleaningFee = Math.max(0, Number(item.cleaning_fee) || 0);
-      const penalty = lateFee + damageFee + accessoryFee + cleaningFee;
-      totalPenalty += penalty;
-
-      dbItem.checkin_odometer = item.checkin_odometer;
-      dbItem.checkin_condition = item.checkin_condition || null;
-      dbItem.checkin_photos = item.checkin_photos || [];
-      dbItem.actual_return_at = nowIso;
-      dbItem.penalty_amount = penalty;
-      dbItem.status = 'CHECKED_IN';
-
-      if (dbItem.vehicle_id) {
-        const vehicle = db.vehicles.find((v) => v.vehicle_id === dbItem.vehicle_id);
-        if (vehicle) {
-          vehicle.current_branch_id = ag.return_branch_id;
-          // Only route physically damaged vehicles to MAINTENANCE; late return or lost helmet goes to CLEANING
-          vehicle.status = damageFee > 0 ? 'MAINTENANCE' : 'CLEANING';
-          vehicle.odometer = item.checkin_odometer;
-        }
-      }
-
-      // Giống backend: phụ thu luôn ghi thành công nợ UNPAID, nhân viên xác nhận thu từng khoản sau
-      const fees: [DebtType, number, string][] = [
-        ['DAMAGE_COMPENSATION', damageFee, item.penalty_reason || 'Bồi thường hư hại khi trả xe'],
-        ['LOST_ACCESSORY', accessoryFee, item.accessory_reason || 'Thiếu phụ kiện khi trả xe'],
-        ['OTHER', cleaningFee, item.cleaning_reason || 'Phí vệ sinh xe bẩn nặng'],
-        ['LATE_RETURN', lateFee, `Trả xe trễ ${hoursLate.toFixed(1)} giờ`],
-      ];
-      for (const [debt_type, amount, description] of fees) {
-        if (amount <= 0) continue;
-        db.debts.unshift({
-          debt_id: makeDemoId('debt'),
-          customer_id: ag.customer_id,
-          agreement_id: ag.agreement_id,
-          item_id: dbItem.item_id,
-          debt_type,
-          amount,
-          due_date: new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10),
-          description,
-          status: 'UNPAID',
-          created_at: nowIso,
-        });
-      }
-      if (penalty > 0) {
-        const cust = db.customers.find((c) => c.customer_id === ag.customer_id);
-        if (cust) cust.is_restricted = true;
-      }
-    }
-
-    ag.checkin_customer_signature = dto.customer_signature || null;
-    ag.checkin_staff_signature = dto.staff_signature || null;
-    ag.status = 'COMPLETED';
-    saveDemoDb(db);
-
-    return {
-      success: true,
-      message: 'Tiếp nhận trả xe hoàn tất',
-      agreement_id: ag.agreement_id,
-      status: ag.status,
-      totalPenalty,
-    };
-  }
-
-  // Backend tự tính phí trễ hạn và ghi từng loại phụ thu thành công nợ UNPAID. Trang check-in cho
-  // nhân viên xác nhận thu từng khoản sau khi nhận xe thành công, không tự gạch nợ.
+/** Ảnh trong `dto` là data URL; hàm này tải ảnh lên kho rồi gửi đường dẫn. */
+export async function checkinRentalAgreement(dto: CheckinAgreementDto): Promise<CheckinResult> {
   const items = await Promise.all(
-    dto.items.map(async (item) => ({
-      ...item,
-      checkin_photos: await uploadInspectionPhotos(
-        dto.agreement_id,
-        'checkin',
-        item.item_id,
-        item.checkin_photos,
-      ),
-    })),
+    dto.items.map(async (item) => {
+      const [checkin_photos, damagePhotos] = await Promise.all([
+        uploadInspectionPhotos(dto.agreement_id, 'checkin', item.item_id, item.checkin_photos),
+        uploadIncidentPhotos(dto.agreement_id, item.heavy_damage?.photos),
+      ]);
+      return {
+        ...item,
+        checkin_photos,
+        heavy_damage: item.heavy_damage && { ...item.heavy_damage, photos: damagePhotos },
+      };
+    }),
   );
-  return adminApiClient<Record<string, unknown>>('/operations/checkin', {
+  return adminApiClient<CheckinResult>('/operations/checkin', {
     method: 'POST',
     body: JSON.stringify({ ...dto, items }),
   });

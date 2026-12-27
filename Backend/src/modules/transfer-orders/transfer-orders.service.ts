@@ -177,7 +177,8 @@ export class TransferOrdersService {
         continue;
       }
       for (const it of ag.items || []) {
-        if (it.status === 'CANCELLED') continue;
+        // [NV-01] Xe đã trả thì trống ngay, dù hợp đồng còn xe khác ở ngoài
+        if (it.status === 'CANCELLED' || it.status === 'CHECKED_IN') continue;
         if (it.vehicle_id) {
           intervals.push({
             vehicle_id: it.vehicle_id,
@@ -272,7 +273,8 @@ export class TransferOrdersService {
 
     for (const ag of agreements) {
       for (const it of ag.items || []) {
-        if (it.status === 'CANCELLED') continue;
+        // [NV-01] Xe đã trả thì trống ngay, dù hợp đồng còn xe khác ở ngoài
+        if (it.status === 'CANCELLED' || it.status === 'CHECKED_IN') continue;
         if (it.vehicle_id) {
           intervals.push({
             vehicle_id: it.vehicle_id,

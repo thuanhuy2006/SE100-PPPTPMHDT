@@ -18,6 +18,7 @@ import {
   updateBranch,
   deleteBranch,
 } from '@/services/branch.service';
+import { getAdminUser } from '@/services/api-client';
 import Modal from '@/components/Modal';
 import ConfirmModal from '@/components/ConfirmModal';
 import { useToast } from '@/components/ToastProvider';
@@ -32,6 +33,8 @@ export default function FleetBranchesPage() {
   const [branches, setBranches] = useState<BranchWithCapacity[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  // Thêm, sửa, dừng, xóa chi nhánh là quyền của ADMIN
+  const [isAdmin, setIsAdmin] = useState(false);
 
   // Create / Edit modal
   const [modalOpen, setModalOpen] = useState(false);
@@ -83,6 +86,7 @@ export default function FleetBranchesPage() {
   };
 
   useEffect(() => {
+    setIsAdmin(getAdminUser()?.role === 'ADMIN');
     loadBranches();
   }, []);
 
@@ -190,13 +194,15 @@ export default function FleetBranchesPage() {
             <RefreshCw className={`w-4 h-4 text-muted ${loading ? 'animate-spin' : ''}`} />
             <span>Làm mới</span>
           </button>
-          <button
-            onClick={openCreateModal}
-            className="h-10 px-4 rounded-md bg-primary hover:bg-primary-active text-on-primary text-sm font-medium inline-flex items-center gap-1.5 shadow-sm"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Thêm chi nhánh</span>
-          </button>
+          {isAdmin && (
+            <button
+              onClick={openCreateModal}
+              className="h-10 px-4 rounded-md bg-primary hover:bg-primary-active text-on-primary text-sm font-medium inline-flex items-center gap-1.5 shadow-sm"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Thêm chi nhánh</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -274,32 +280,34 @@ export default function FleetBranchesPage() {
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-end gap-1.5 pt-2 border-t border-hairline/70">
-                    <button
-                      type="button"
-                      onClick={() => openEditModal(b)}
-                      className="px-2.5 py-1 rounded-sm border border-hairline bg-canvas hover:bg-surface-soft text-xs font-medium text-ink inline-flex items-center gap-1"
-                    >
-                      <Pencil className="w-3 h-3" />
-                      Sửa
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleToggleStatus(b)}
-                      className="px-2.5 py-1 rounded-sm border border-hairline bg-canvas hover:bg-surface-soft text-xs font-medium text-muted hover:text-ink inline-flex items-center gap-1"
-                    >
-                      <Power className="w-3 h-3" />
-                      {b.status === 'ACTIVE' ? 'Tạm dừng' : 'Kích hoạt'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDeleteTarget(b)}
-                      aria-label={`Xóa chi nhánh ${b.branch_name}`}
-                      className="p-1.5 rounded-sm border border-hairline text-muted hover:text-danger hover:border-danger-border hover:bg-danger-bg/50 transition-colors"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                  {isAdmin && (
+                    <div className="flex items-center justify-end gap-1.5 pt-2 border-t border-hairline/70">
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(b)}
+                        className="px-2.5 py-1 rounded-sm border border-hairline bg-canvas hover:bg-surface-soft text-xs font-medium text-ink inline-flex items-center gap-1"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        Sửa
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleStatus(b)}
+                        className="px-2.5 py-1 rounded-sm border border-hairline bg-canvas hover:bg-surface-soft text-xs font-medium text-muted hover:text-ink inline-flex items-center gap-1"
+                      >
+                        <Power className="w-3 h-3" />
+                        {b.status === 'ACTIVE' ? 'Tạm dừng' : 'Kích hoạt'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(b)}
+                        aria-label={`Xóa chi nhánh ${b.branch_name}`}
+                        className="p-1.5 rounded-sm border border-hairline text-muted hover:text-danger hover:border-danger-border hover:bg-danger-bg/50 transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             );

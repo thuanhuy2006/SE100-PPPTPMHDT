@@ -31,6 +31,10 @@ export class SurchargePoliciesController {
     @Query('branchId') branchId?: string,
     @Query('includeInactive') includeInactive?: string,
   ) {
+    // [NV-01] Hỏi theo trạm thì trả biểu phí đang áp dụng: mỗi mã một dòng, giá riêng thắng giá chung
+    if (branchId && includeInactive !== 'true') {
+      return this.surchargePoliciesService.getEffectivePolicies(branchId);
+    }
     return this.surchargePoliciesService.findAll(branchId, includeInactive === 'true');
   }
 

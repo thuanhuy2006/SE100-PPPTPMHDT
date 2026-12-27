@@ -1,33 +1,42 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { RefreshCw, Plus, Pencil, Trash2, Power, X, Save } from 'lucide-react';
+import { RefreshCw, Plus, Pencil, Power, X, Save } from 'lucide-react';
 import {
   fetchSurchargePolicies,
   createSurchargePolicy,
   updateSurchargePolicy,
-  deleteSurchargePolicy,
 } from '@/services/settings.service';
+import { fetchBranches } from '@/services/branch.service';
+import { getAdminUser } from '@/services/api-client';
 import { StatusBadge } from '@/lib/labels';
 import Modal from '@/components/Modal';
-import ConfirmModal from '@/components/ConfirmModal';
 import RowActionMenu from '@/components/RowActionMenu';
 import { useToast } from '@/components/ToastProvider';
-import type { SurchargePolicy } from '@shared/types';
+import type { Branch, SurchargeCategory, SurchargePolicy } from '@shared/types';
+
+const CATEGORY_LABELS: Record<SurchargeCategory, string> = {
+  ACCESSORY: 'Phụ kiện',
+  CLEANING: 'Vệ sinh',
+  DAMAGE: 'Hư hỏng',
+};
 
 export default function SurchargesSettingsPage() {
   const toast = useToast();
   const [policies, setPolicies] = useState<SurchargePolicy[]>([]);
+  const [branches, setBranches] = useState<Branch[]>([]);
   const [amounts, setAmounts] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<SurchargePolicy | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<SurchargePolicy | null>(null);
 
   const [policyCode, setPolicyCode] = useState('');
   const [policyName, setPolicyName] = useState('');
+  const [category, setCategory] = useState<SurchargeCategory>('DAMAGE');
+  const [branchId, setBranchId] = useState('');
   const [chargeType, setChargeType] = useState<'FIXED_AMOUNT' | 'PERCENT_DAILY_PRICE'>('FIXED_AMOUNT');
   const [amount, setAmount] = useState(50000);
   const [description, setDescription] = useState('');
@@ -35,8 +44,9 @@ export default function SurchargesSettingsPage() {
   const loadData = async () => {
     setLoading(true);
     try {
-      const list = (await fetchSurchargePolicies()) || [];
+      const [list, branchList] = await Promise.all([fetchSurchargePolicies(), fetchBranches()]);
       setPolicies(list);
+      setBranches(branchList);
       const map: Record<string, number> = {};
       list.forEach((p) => (map[p.policy_id] = p.amount));
       setAmounts(map);
@@ -48,6 +58,7 @@ export default function SurchargesSettingsPage() {
   };
 
   useEffect(() => {
+    setIsAdmin(getAdminUser()?.role === 'ADMIN');
     loadData();
   }, []);
 
@@ -55,6 +66,8 @@ export default function SurchargesSettingsPage() {
     setEditing(null);
     setPolicyCode('');
     setPolicyName('');
+    setCategory('DAMAGE');
+    setBranchId('');
     setChargeType('FIXED_AMOUNT');
     setAmount(50000);
     setDescription('');
@@ -65,6 +78,8 @@ export default function SurchargesSettingsPage() {
     setEditing(p);
     setPolicyCode(p.policy_code);
     setPolicyName(p.policy_name);
+    setCategory(p.category);
+    setBranchId(p.branch_id || '');
     setChargeType(p.charge_type);
     setAmount(p.amount);
     setDescription(p.description || '');
@@ -94,6 +109,7 @@ export default function SurchargesSettingsPage() {
       if (editing) {
         await updateSurchargePolicy(editing.policy_id, {
           policy_name: policyName.trim(),
+          category,
           charge_type: chargeType,
           amount: Math.max(0, Number(amount)),
           description: description.trim() || undefined,
@@ -103,8 +119,10 @@ export default function SurchargesSettingsPage() {
         await createSurchargePolicy({
           policy_code: policyCode.trim().toUpperCase(),
           policy_name: policyName.trim(),
+          category,
           charge_type: chargeType,
           amount: Math.max(0, Number(amount)),
+          branch_id: branchId || null,
           description: description.trim() || undefined,
           is_active: true,
         });
@@ -132,18 +150,8 @@ export default function SurchargesSettingsPage() {
     }
   };
 
-  const handleConfirmDelete = async () => {
-    if (!deleteTarget) return;
-    try {
-      await deleteSurchargePolicy(deleteTarget.policy_id);
-      toast.success('Đã xóa chính sách phụ thu', deleteTarget.policy_code);
-      setDeleteTarget(null);
-      loadData();
-    } catch (err: any) {
-      toast.error('Không thể xóa chính sách', err.message);
-      setDeleteTarget(null);
-    }
-  };
+  const branchLabel = (id?: string | null) =>
+    id ? branches.find((b) => b.branch_id === id)?.branch_name || 'Một trạm' : 'Mọi trạm';
 
   return (
     <div className="space-y-6 font-sans">
@@ -153,7 +161,7 @@ export default function SurchargesSettingsPage() {
             Cấu hình biểu phí phụ thu Check-in
           </h1>
           <p className="text-sm text-muted mt-0.5">
-            Thiết lập đơn giá phạt mất phụ kiện và vệ sinh xe chuyên sâu áp dụng tại quầy trả xe
+            Đơn giá phụ kiện, vệ sinh và hư hỏng nhẹ áp dụng tại quầy trả xe. Giá riêng của trạm thay cho giá chung
           </p>
         </div>
         <div className="flex items-center gap-2.5">
@@ -164,13 +172,15 @@ export default function SurchargesSettingsPage() {
             <RefreshCw className={`w-4 h-4 text-muted ${loading ? 'animate-spin' : ''}`} />
             <span>Làm mới</span>
           </button>
-          <button
-            onClick={openCreateModal}
-            className="h-10 px-4 rounded-md bg-primary hover:bg-primary-active text-on-primary text-sm font-medium inline-flex items-center gap-1.5 shadow-sm"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Thêm biểu phí</span>
-          </button>
+          {isAdmin && (
+            <button
+              onClick={openCreateModal}
+              className="h-10 px-4 rounded-md bg-primary hover:bg-primary-active text-on-primary text-sm font-medium inline-flex items-center gap-1.5 shadow-sm"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Thêm biểu phí</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -181,7 +191,9 @@ export default function SurchargesSettingsPage() {
               <tr>
                 <th className="px-3 py-3 text-left whitespace-nowrap">Mã chính sách</th>
                 <th className="px-3 py-3 text-left">Tên khoản phụ thu</th>
-                <th className="px-3 py-3 text-right whitespace-nowrap">Đơn giá (VNĐ)</th>
+                <th className="px-3 py-3 text-left whitespace-nowrap">Loại</th>
+                <th className="px-3 py-3 text-left whitespace-nowrap">Áp dụng tại</th>
+                <th className="px-3 py-3 text-right whitespace-nowrap">Đơn giá</th>
                 <th className="px-3 py-3 text-center whitespace-nowrap">Trạng thái</th>
                 <th className="px-3 py-3 text-right whitespace-nowrap">Thao tác</th>
               </tr>
@@ -198,6 +210,8 @@ export default function SurchargesSettingsPage() {
                     <div className="font-medium text-ink">{p.policy_name}</div>
                     <div className="text-[11px] text-subtle mt-0.5">{p.description || '--'}</div>
                   </td>
+                  <td className="px-3 py-3 text-xs text-ink whitespace-nowrap">{CATEGORY_LABELS[p.category]}</td>
+                  <td className="px-3 py-3 text-xs text-ink">{branchLabel(p.branch_id)}</td>
                   <td className="px-3 py-3 text-xs text-right whitespace-nowrap">
                     <input
                       type="number"
@@ -208,6 +222,9 @@ export default function SurchargesSettingsPage() {
                       }
                       className="w-28 h-8 px-2 border border-hairline rounded-xs text-right font-mono tabular-nums text-ink bg-canvas"
                     />
+                    <span className="ml-1.5 text-subtle">
+                      {p.charge_type === 'PERCENT_DAILY_PRICE' ? '% ngày' : 'đ'}
+                    </span>
                   </td>
                   <td className="px-3 py-3 text-xs text-center whitespace-nowrap">
                     <StatusBadge
@@ -250,14 +267,6 @@ export default function SurchargesSettingsPage() {
                           icon: <Power className="w-3.5 h-3.5 shrink-0" />,
                           variant: p.is_active ? 'warning' : 'success',
                           onClick: () => handleToggleActive(p),
-                        },
-                        {
-                          key: 'delete',
-                          label: 'Xóa chính sách',
-                          icon: <Trash2 className="w-3.5 h-3.5 shrink-0" />,
-                          variant: 'danger',
-                          dividerBefore: true,
-                          onClick: () => setDeleteTarget(p),
                         },
                       ]}
                     />
@@ -306,7 +315,39 @@ export default function SurchargesSettingsPage() {
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block font-medium text-muted mb-1">Loại tính phí</label>
+                <label className="block font-medium text-muted mb-1">Loại biểu phí *</label>
+                <select
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value as SurchargeCategory)}
+                  className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
+                >
+                  {(Object.keys(CATEGORY_LABELS) as SurchargeCategory[]).map((key) => (
+                    <option key={key} value={key}>
+                      {CATEGORY_LABELS[key]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-muted mb-1">Áp dụng tại</label>
+                <select
+                  value={branchId}
+                  disabled={!!editing}
+                  onChange={(e) => setBranchId(e.target.value)}
+                  className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas disabled:opacity-60"
+                >
+                  <option value="">Mọi trạm</option>
+                  {branches.map((b) => (
+                    <option key={b.branch_id} value={b.branch_id}>
+                      {b.branch_name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-medium text-muted mb-1">Cách tính phí</label>
                 <select
                   value={chargeType}
                   onChange={(e) =>
@@ -358,16 +399,6 @@ export default function SurchargesSettingsPage() {
           </div>
         </form>
       </Modal>
-
-      <ConfirmModal
-        open={!!deleteTarget}
-        variant="danger"
-        title={`Xóa chính sách ${deleteTarget?.policy_code}?`}
-        description="Chính sách phụ thu này sẽ bị xóa khỏi hệ thống."
-        confirmLabel="Xác nhận xóa"
-        onCancel={() => setDeleteTarget(null)}
-        onConfirm={handleConfirmDelete}
-      />
     </div>
   );
 }

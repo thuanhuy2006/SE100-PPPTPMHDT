@@ -31,3 +31,16 @@ export async function compressImageToDataUrl(
     URL.revokeObjectURL(sourceUrl);
   }
 }
+
+/** Đưa ảnh (data URL) lên kho riêng tư qua link tải lên do backend cấp. */
+export async function putPhoto(signedUrl: string, photo: string): Promise<void> {
+  const file = await (await fetch(photo)).blob();
+  const uploaded = await fetch(signedUrl, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'image/jpeg' },
+    body: file,
+  }).catch(() => null);
+  if (!uploaded?.ok) {
+    throw new Error('Không tải được ảnh lên kho lưu trữ. Kiểm tra kết nối mạng rồi thử lại.');
+  }
+}

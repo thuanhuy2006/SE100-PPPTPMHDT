@@ -44,12 +44,6 @@ export class ResolveIncidentDto {
   @Min(0)
   compensation_amount?: number;
 
-  @ApiPropertyOptional({ description: 'Số tiền hoàn trả khách hàng (VNĐ)' })
-  @IsOptional()
-  @IsNumber()
-  @Min(0)
-  refund_amount?: number;
-
   @ApiPropertyOptional({ description: 'Ghi chú kết luận quyết toán sự cố' })
   @IsOptional()
   @IsString()

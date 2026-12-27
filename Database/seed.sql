@@ -2,7 +2,7 @@
 -- SE100 - DỮ LIỆU MẪU BAN ĐẦU (SEED DATA IDEMPOTENT - VALID RFC 4122 UUIDs)
 -- ============================================================================
 -- Phạm vi: Chuỗi 3 trạm tại TP. Đà Lạt (Lâm Đồng), 5 dòng xe, 11 xe vật lý,
--- 2 khách hàng KYC chuẩn 2025, 2 khuyến mãi, 4 chính sách phụ thu và 11 bản ghi GPS.
+-- 2 khách hàng KYC chuẩn 2025, 2 khuyến mãi, 8 chính sách phụ thu và 11 bản ghi GPS.
 -- ============================================================================
 
 -- 1. CHI NHÁNH / ĐIỂM THUÊ XE (3 trạm TP. Đà Lạt)
@@ -118,15 +118,20 @@ ON CONFLICT ("promotion_id") DO UPDATE SET
   "status" = EXCLUDED."status";
 
 -- 6. CHÍNH SÁCH PHỤ THU (SURCHARGE POLICIES)
-INSERT INTO "surcharge_policies" ("policy_id", "policy_code", "policy_name", "charge_type", "amount", "branch_id", "is_active", "description")
+INSERT INTO "surcharge_policies" ("policy_id", "policy_code", "policy_name", "category", "charge_type", "amount", "branch_id", "is_active", "description")
 VALUES
-  ('60000000-0000-4000-8000-000000000001', 'HELMET_LOST', 'Mất / Hư hỏng Mũ bảo hiểm đạt chuẩn CR', 'FIXED_AMOUNT', 150000.00, NULL, true, 'Áp dụng cho mỗi chiếc mũ bảo hiểm bị mất hoặc nứt vỡ khi trả xe.'),
-  ('60000000-0000-4000-8000-000000000002', 'RAINCOAT_LOST', 'Mất Áo mưa thương hiệu MotoRental', 'FIXED_AMOUNT', 50000.00, NULL, true, 'Phí bồi thường áo mưa cánh dơi.'),
-  ('60000000-0000-4000-8000-000000000003', 'PHONE_HOLDER_LOST', 'Mất / Gãy Giá đỡ điện thoại hợp kim', 'FIXED_AMOUNT', 100000.00, NULL, true, 'Phí bồi thường giá đỡ điện thoại gắn chân gương.'),
-  ('60000000-0000-4000-8000-000000000004', 'HEAVY_DIRT_CLEANING', 'Phí vệ sinh chuyên sâu (bùn đất nặng / đi đèo)', 'FIXED_AMOUNT', 70000.00, NULL, true, 'Áp dụng khi xe bám bùn đất dày cần rửa gầm & xích chuyên sâu.')
+  ('60000000-0000-4000-8000-000000000001', 'HELMET_LOST', 'Mất / Hư hỏng Mũ bảo hiểm đạt chuẩn CR', 'ACCESSORY', 'FIXED_AMOUNT', 150000.00, NULL, true, 'Áp dụng cho mỗi chiếc mũ bảo hiểm bị mất hoặc nứt vỡ khi trả xe.'),
+  ('60000000-0000-4000-8000-000000000002', 'RAINCOAT_LOST', 'Mất Áo mưa thương hiệu MotoRental', 'ACCESSORY', 'FIXED_AMOUNT', 50000.00, NULL, true, 'Phí bồi thường áo mưa cánh dơi.'),
+  ('60000000-0000-4000-8000-000000000003', 'PHONE_HOLDER_LOST', 'Mất / Gãy Giá đỡ điện thoại hợp kim', 'ACCESSORY', 'FIXED_AMOUNT', 100000.00, NULL, true, 'Phí bồi thường giá đỡ điện thoại gắn chân gương.'),
+  ('60000000-0000-4000-8000-000000000004', 'HEAVY_DIRT_CLEANING', 'Phí vệ sinh chuyên sâu (bùn đất nặng / đi đèo)', 'CLEANING', 'FIXED_AMOUNT', 70000.00, NULL, true, 'Áp dụng khi xe bám bùn đất dày cần rửa gầm & xích chuyên sâu.'),
+  ('60000000-0000-4000-8000-000000000005', 'KEY_LOST', 'Mất chìa khóa xe', 'DAMAGE', 'FIXED_AMOUNT', 300000.00, NULL, true, 'Giá tạm, ADMIN chỉnh lại. Làm lại chìa khóa hoặc remote cho một xe.'),
+  ('60000000-0000-4000-8000-000000000006', 'VEHICLE_PAPER_LOST', 'Mất giấy tờ xe', 'DAMAGE', 'FIXED_AMOUNT', 500000.00, NULL, true, 'Giá tạm, ADMIN chỉnh lại. Chi phí làm lại giấy tờ của một xe.'),
+  ('60000000-0000-4000-8000-000000000007', 'MIRROR_BROKEN', 'Gãy / vỡ gương chiếu hậu', 'DAMAGE', 'FIXED_AMOUNT', 100000.00, NULL, true, 'Giá tạm, ADMIN chỉnh lại. Tính cho mỗi chiếc gương.'),
+  ('60000000-0000-4000-8000-000000000008', 'LIGHT_SCRATCH', 'Trầy xước nhẹ', 'DAMAGE', 'FIXED_AMOUNT', 100000.00, NULL, true, 'Giá tạm, ADMIN chỉnh lại. Tính cho mỗi vết trầy nhẹ trên dàn áo.')
 ON CONFLICT ("policy_id") DO UPDATE SET
   "policy_code" = EXCLUDED."policy_code",
   "policy_name" = EXCLUDED."policy_name",
+  "category" = EXCLUDED."category",
   "charge_type" = EXCLUDED."charge_type",
   "amount" = EXCLUDED."amount",
   "is_active" = EXCLUDED."is_active",

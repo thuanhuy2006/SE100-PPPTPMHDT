@@ -122,11 +122,11 @@ export async function deleteVehicle(vehicleId: string): Promise<void> {
   await adminApiClient(`/vehicles/${vehicleId}`, { method: 'DELETE' });
 }
 
-export async function fetchVehicleModels(): Promise<VehicleModel[]> {
+export async function fetchVehicleModels(includeInactive = false): Promise<VehicleModel[]> {
   if (IS_DEMO_MODE) {
     return loadDemoDb().vehicleModels;
   }
-  return adminApiClient<VehicleModel[]>('/vehicle-models');
+  return adminApiClient<VehicleModel[]>(`/vehicle-models${includeInactive ? '?includeInactive=true' : ''}`);
 }
 
 export async function createVehicleModel(dto: CreateVehicleModelDto): Promise<VehicleModel> {

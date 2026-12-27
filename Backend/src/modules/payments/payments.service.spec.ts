@@ -412,6 +412,74 @@ describe('PaymentsService (Cash, Transfer, VNPAY & Hardening – BE2-13, 14, 19,
       expect(insertedRows).toHaveLength(0);
     });
 
+    it('trạm nhận xe thực tế xem và thu được khoản nợ có branch_id của mình', async () => {
+      const pay = (branch_id: string, extra: any = {}) =>
+        service.createPayment(
+          { debt_id: 'debt-1', amount: 500000, payment_method: 'CASH', transaction_type: 'DEBT_PAYMENT', ...extra },
+          { role: 'STAFF', branch_id },
+        );
+      debtRow.branch_id = 'b-7';
+
+      await pay('b-7');
+      expect(insertedRows[0]).toMatchObject({ transaction_type: 'DEBT_PAYMENT', branch_id: 'b-7' });
+      // Trạm nhận / trạm trả của hợp đồng vẫn thu được, tiền ghi cho trạm đã thu
+      await pay('b-1');
+      expect(insertedRows[1]).toMatchObject({ transaction_type: 'DEBT_PAYMENT', branch_id: 'b-1' });
+      await expect(pay('b-9')).rejects.toThrow(ForbiddenException);
+    });
+
+    it('thu nợ luôn xét quyền theo khoản nợ, không theo agreement_id gửi kèm', async () => {
+      const agreements: Record<string, any> = {
+        'agr-1': agreementRow,
+        'agr-own': { ...agreementRow, agreement_id: 'agr-own', pickup_branch_id: 'b-9', return_branch_id: 'b-9' },
+      };
+      const base = mockSupabaseService.getClient();
+      mockSupabaseService.getClient.mockReturnValue({
+        ...base,
+        from: (table: string) => {
+          if (table !== 'rental_agreements') return base.from(table);
+          let id = '';
+          const chain: any = {
+            select: () => chain,
+            eq: (_col: string, val: string) => {
+              id = val;
+              return chain;
+            },
+            single: async () => ({ data: agreements[id], error: null }),
+          };
+          return chain;
+        },
+      });
+      await expect(
+        service.createPayment(
+          {
+            debt_id: 'debt-1',
+            agreement_id: 'agr-own',
+            amount: 500000,
+            payment_method: 'CASH',
+            transaction_type: 'DEBT_PAYMENT',
+          },
+          { role: 'STAFF', branch_id: 'b-9' },
+        ),
+      ).rejects.toThrow(ForbiddenException);
+      expect(insertedRows).toHaveLength(0);
+    });
+
+    it.each(['RENTAL_PAYMENT', 'SURCHARGE', 'REFUND'] as const)(
+      '%s cho hợp đồng trạm khác bị chặn dù gửi kèm khoản nợ của trạm mình',
+      async (transaction_type) => {
+        debtRow.branch_id = 'b-9';
+        agreementRow.remaining_amount = 500000;
+        await expect(
+          service.createPayment(
+            { debt_id: 'debt-1', agreement_id: 'agr-1', amount: 1000, payment_method: 'CASH', transaction_type },
+            { role: 'STAFF', branch_id: 'b-9' },
+          ),
+        ).rejects.toThrow(ForbiddenException);
+        expect(insertedRows).toHaveLength(0);
+      },
+    );
+
     it('Tiền mặt do nhân viên ghi nhận luôn mang chi nhánh của nhân viên', async () => {
       await service.createPayment(
         { agreement_id: 'agr-1', amount: 150000, payment_method: 'CASH', transaction_type: 'DEPOSIT' },
@@ -470,6 +538,15 @@ describe('PaymentsService (Cash, Transfer, VNPAY & Hardening – BE2-13, 14, 19,
 
       expect(insertedRows[0].amount).toBe(500000);
       expect(insertedRows[0].branch_id).toBe('b-2');
+    });
+
+    it('trả nợ qua VNPAY ghi branch_id của công nợ', async () => {
+      debtRow.branch_id = 'b-7';
+      await service.createPayment(
+        { debt_id: 'debt-1', amount: 500000, payment_method: 'VNPAY', transaction_type: 'DEBT_PAYMENT' },
+        { role: 'CUSTOMER', profile: { id: 'c-1' } },
+      );
+      expect(insertedRows[0]).toMatchObject({ amount: 500000, branch_id: 'b-7' });
     });
 
     it('[BE2-21] Khách trả thừa tiền thuê qua VNPAY: trừ hết remaining_amount và tạo khoản hoàn PENDING cho phần thừa', async () => {

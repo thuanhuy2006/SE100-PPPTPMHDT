@@ -95,7 +95,7 @@ describe('BE3-07: Branch Isolation & Master Data CRUD', () => {
             }),
         }),
       };
-      const service = new OperationsService(mockSupa as any, {} as any, {} as any, {} as any);
+      const service = new OperationsService(mockSupa as any, {} as any, {} as any);
 
       await expect(
         service.checkoutAgreement(

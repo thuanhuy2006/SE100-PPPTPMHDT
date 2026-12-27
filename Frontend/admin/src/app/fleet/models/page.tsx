@@ -42,7 +42,7 @@ export default function FleetModelsPage() {
   const loadData = async () => {
     setLoading(true);
     try {
-      setModels((await fetchVehicleModels()) || []);
+      setModels((await fetchVehicleModels(true)) || []);
     } catch (err: any) {
       toast.error('Lỗi tải danh mục dòng xe', err.message);
     } finally {

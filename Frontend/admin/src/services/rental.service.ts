@@ -399,7 +399,7 @@ export async function extendRentalAgreement(
  */
 export async function markAgreementOverdue(agreementId: string): Promise<StandardActionResponse> {
   if (!IS_DEMO_MODE) {
-    // Backend danh gia qua han cho toan bo hop dong theo moc 20:00 + an han
+    // Backend danh gia qua han cho toan bo hop dong theo gio tra da hen + 2 gio
     const res = await adminApiClient<{ flaggedOverdue: string[]; incidentAgreements: string[] }>(
       '/rental-agreements/evaluate-overdue',
       { method: 'POST' },
@@ -415,7 +415,7 @@ export async function markAgreementOverdue(agreementId: string): Promise<Standar
   const db = loadDemoDb();
   const ag = db.agreements.find((a) => a.agreement_id === agreementId);
   if (!ag) throw new Error('Không tìm thấy hợp đồng');
-  ag.note = `[QUÁ HẠN] ${ag.note || 'Khách quá mốc trả 20:00 chưa liên hệ gia hạn'}`;
+  ag.note = `[QUÁ HẠN] ${ag.note || 'Khách quá giờ trả đã hẹn chưa liên hệ gia hạn'}`;
   saveDemoDb(db);
   return { success: true, message: 'Đã đặt cờ Quá hạn & gửi cảnh báo Quản lý chi nhánh' };
 }

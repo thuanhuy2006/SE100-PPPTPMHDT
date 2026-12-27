@@ -19,7 +19,9 @@ function makeQueryChain(result: any, calls: any[] = []) {
     });
   });
   chain.single = jest.fn(() => Promise.resolve(result));
-  chain.then = (ok: any, fail: any) => Promise.resolve(result).then(ok, fail);
+  // Không gọi single() thì PostgREST luôn trả về mảng
+  const many = { ...result, data: result.data && !Array.isArray(result.data) ? [result.data] : result.data };
+  chain.then = (ok: any, fail: any) => Promise.resolve(many).then(ok, fail);
   return chain;
 }
 
@@ -94,7 +96,7 @@ describe('IncidentsService (BE1-06)', () => {
                 data: {
                   agreement_id: 'ag-1',
                   status: 'CHECKED_OUT',
-                  items: [{ item_id: 'item-1', vehicle_id: 'veh-1' }],
+                  items: [{ item_id: 'item-1', vehicle_id: 'veh-1', status: 'CHECKED_OUT' }],
                 },
                 error: null,
               },
@@ -146,7 +148,7 @@ describe('IncidentsService (BE1-06)', () => {
           agreementFetchCount++;
           if (agreementFetchCount === 1) {
             return makeQueryChain({
-              data: { agreement_id: 'ag-1', status: 'CHECKED_OUT', items: [{ item_id: 'item-1', vehicle_id: 'veh-1' }] },
+              data: { agreement_id: 'ag-1', status: 'CHECKED_OUT', items: [{ item_id: 'item-1', vehicle_id: 'veh-1', status: 'CHECKED_OUT' }] },
               error: null,
             });
           }
@@ -234,7 +236,7 @@ describe('IncidentsService (BE1-06)', () => {
                 agreement_id: 'ag-1',
                 customer_id: 'cust-1',
                 status: 'INCIDENT_PROCESSING',
-                items: [{ item_id: 'item-1', vehicle_id: 'veh-1' }],
+                items: [{ item_id: 'item-1', vehicle_id: 'veh-1', status: 'CHECKED_OUT' }],
               },
               error: null,
             },
@@ -278,7 +280,7 @@ describe('IncidentsService (BE1-06)', () => {
           return makeQueryChain({ data: { incident_id: 'inc-1', status: 'RESOLVED' }, error: null });
         }
         return makeQueryChain({
-          data: { agreement_id: 'ag-1', customer_id: 'cust-1', items: [{ item_id: 'item-1', vehicle_id: 'veh-1' }] },
+          data: { agreement_id: 'ag-1', customer_id: 'cust-1', status: 'INCIDENT_PROCESSING', items: [{ item_id: 'item-1', vehicle_id: 'veh-1', status: 'CHECKED_OUT' }] },
           error: null,
         });
       },
@@ -297,11 +299,11 @@ describe('IncidentsService (BE1-06)', () => {
     );
     expect(ops.map((o: any) => o.table)).toEqual([
       'incident_reports',
-      'rental_agreements',
       'rental_agreement_items',
+      'rental_agreements',
       'vehicles',
-      'customers',
       'receivable_debts',
+      'customers',
     ]);
 
     incCall = 0;
@@ -340,7 +342,7 @@ describe('IncidentsService (BE1-06)', () => {
           data: {
             agreement_id: 'ag-1',
             customer_id: 'cust-1',
-            items: [{ item_id: 'item-1', vehicle_id: 'veh-old' }],
+            items: [{ item_id: 'item-1', vehicle_id: 'veh-old', status: 'CHECKED_OUT' }],
           },
           error: null,
         });
@@ -362,6 +364,7 @@ describe('IncidentsService (BE1-06)', () => {
         mark_old_vehicle_maintenance: true,
       },
       undefined,
+      { keepAgreementStatus: true },
     );
   });
 
@@ -404,7 +407,7 @@ describe('IncidentsService (BE1-06)', () => {
           );
         }
         return makeQueryChain(
-          { data: { agreement_id: 'ag-1', customer_id: 'cust-1', items: [{ item_id: 'item-1', vehicle_id: 'veh-old' }] }, error: null },
+          { data: { agreement_id: 'ag-1', customer_id: 'cust-1', status: 'INCIDENT_PROCESSING', items: [{ item_id: 'item-1', vehicle_id: 'veh-old', status: 'CHECKED_OUT' }] }, error: null },
           writes,
         );
       },
@@ -420,13 +423,15 @@ describe('IncidentsService (BE1-06)', () => {
     const ops = rpc.mock.calls[0][1].p_ops;
     expect(ops.map((o: any) => o.table)).toEqual([
       'incident_reports',
+      // NV-01: trạng thái hợp đồng do bước xử lý sự cố ghi, sau khi xét sự cố của các xe khác
+      'rental_agreements',
       'vehicles',
       'rental_agreement_items',
       'receivable_debts',
       // BE1-22: có công nợ thì khóa khách trong cùng kế hoạch
       'customers',
     ]);
-    expect(ops[1].match).toEqual({ vehicle_id: 'veh-new', status: 'AVAILABLE' });
+    expect(ops[2].match).toEqual({ vehicle_id: 'veh-new', status: 'AVAILABLE' });
     // Không có lệnh ghi nào chạy ngoài kế hoạch
     expect(writes.some((c) => ['update', 'insert', 'delete'].includes(c[0]))).toBe(false);
   });
@@ -443,7 +448,7 @@ describe('IncidentsService (BE1-06)', () => {
         makeQueryChain(
           table === 'incident_reports'
             ? { data: { incident_id: 'inc-1', agreement_id: 'ag-1', item_id: 'item-1', status: 'OPEN' }, error: null }
-            : { data: { agreement_id: 'ag-1', customer_id: 'cust-1', items: [{ item_id: 'item-1', vehicle_id: 'veh-old' }] }, error: null },
+            : { data: { agreement_id: 'ag-1', customer_id: 'cust-1', status: 'INCIDENT_PROCESSING', items: [{ item_id: 'item-1', vehicle_id: 'veh-old', status: 'CHECKED_OUT' }] }, error: null },
           writes,
         ),
     });
@@ -534,7 +539,8 @@ describe('IncidentsService (BE1-06)', () => {
           });
           return chain;
         }
-        return makeQueryChain({ data: null, error: null });
+        // Mỗi lệnh ghi còn lại khớp một dòng
+        return makeQueryChain({ data: [{}], error: null });
       },
     });
 
@@ -615,7 +621,8 @@ describe('IncidentsService (BE1-06)', () => {
             paymentCalls,
           );
         }
-        return makeQueryChain({ data: null, error: null });
+        // Mỗi lệnh ghi còn lại khớp một dòng
+        return makeQueryChain({ data: [{}], error: null });
       },
     });
 
@@ -670,7 +677,8 @@ describe('IncidentsService (BE1-06)', () => {
             error: null,
           });
         }
-        return makeQueryChain({ data: null, error: null });
+        // Mỗi lệnh ghi còn lại khớp một dòng
+        return makeQueryChain({ data: [{}], error: null });
       },
     });
 
@@ -731,7 +739,8 @@ describe('IncidentsService (BE1-06)', () => {
             paymentCalls,
           );
         }
-        return makeQueryChain({ data: null, error: null });
+        // Mỗi lệnh ghi còn lại khớp một dòng
+        return makeQueryChain({ data: [{}], error: null });
       },
     });
 
@@ -777,7 +786,8 @@ describe('IncidentsService (BE1-06)', () => {
             data: {
               agreement_id: 'ag-1',
               customer_id: 'cust-1',
-              items: [{ item_id: 'item-1', vehicle_id: 'veh-1' }],
+              status: 'INCIDENT_PROCESSING',
+              items: [{ item_id: 'item-1', vehicle_id: 'veh-1', status: 'CHECKED_OUT' }],
             },
             error: null,
           });
@@ -800,7 +810,8 @@ describe('IncidentsService (BE1-06)', () => {
         if (table === 'customers') {
           return makeQueryChain({ data: null, error: null }, custCalls);
         }
-        return makeQueryChain({ data: null, error: null });
+        // Mỗi lệnh ghi còn lại khớp một dòng
+        return makeQueryChain({ data: [{}], error: null });
       },
     });
 
@@ -828,7 +839,12 @@ describe('IncidentsService (BE1-06)', () => {
           incCall++;
           if (incCall === 1) {
             return makeQueryChain({
-              data: { incident_id: 'inc-1', agreement_id: 'ag-1', status: 'OPEN' },
+              data: {
+                incident_id: 'inc-1',
+                agreement_id: 'ag-1',
+                status: 'OPEN',
+                agreement: { items: [{ item_id: 'item-1', status: 'CHECKED_OUT' }] },
+              },
               error: null,
             });
           }
@@ -855,7 +871,12 @@ describe('IncidentsService (BE1-06)', () => {
           incCall++;
           if (incCall === 1) {
             return makeQueryChain({
-              data: { incident_id: 'inc-1', agreement_id: 'ag-1', status: 'OPEN' },
+              data: {
+                incident_id: 'inc-1',
+                agreement_id: 'ag-1',
+                status: 'OPEN',
+                agreement: { items: [{ item_id: 'item-1', status: 'CHECKED_OUT' }] },
+              },
               error: null,
             });
           }
@@ -941,7 +962,7 @@ describe('IncidentsService (BE1-06)', () => {
                 status: 'CHECKED_OUT',
                 pickup_branch_id: 'bB',
                 return_branch_id: 'bB',
-                items: [{ item_id: 'item-b', vehicle_id: 'veh-b' }],
+                items: [{ item_id: 'item-b', vehicle_id: 'veh-b', status: 'CHECKED_OUT' }],
               },
               error: null,
             },
@@ -985,7 +1006,7 @@ describe('IncidentsService (BE1-06)', () => {
               customer_id: 'cust-1',
               pickup_branch_id: 'bA',
               return_branch_id: 'bA',
-              items: [{ item_id: 'item-b', vehicle_id: 'veh-b' }],
+              items: [{ item_id: 'item-b', vehicle_id: 'veh-b', status: 'CHECKED_OUT' }],
             },
             error: null,
           });
@@ -1001,6 +1022,7 @@ describe('IncidentsService (BE1-06)', () => {
         'ag-a',
         expect.objectContaining({ new_vehicle_id: 'veh-new' }),
         staffA,
+        { keepAgreementStatus: true },
       );
     });
   });

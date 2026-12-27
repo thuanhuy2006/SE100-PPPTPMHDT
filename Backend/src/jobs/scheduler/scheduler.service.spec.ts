@@ -335,6 +335,21 @@ describe('SchedulerService (Cron Job 15m Expiration, Daily VN Schedule & Scoped 
       expect(txUpdates[0].payload.status).toBe('CANCELLED');
     });
 
+    it('cảnh báo quá hạn trên trang chủ chỉ gồm đơn trễ hơn 2 giờ', async () => {
+      jest.useFakeTimers({ now: new Date('2026-12-23T10:00:00Z') });
+      try {
+        const agreementCalls: any[] = [];
+        mockSupabaseService.getClient.mockReturnValue({
+          from: (table: string) =>
+            chainResolving({ data: [], error: null }, table === 'rental_agreements' ? agreementCalls : []),
+        });
+        await service.getAlertsSummary({ role: 'ADMIN' });
+        expect(agreementCalls).toContainEqual(['lt', 'expected_return_at', '2026-12-23T08:00:00.000Z']);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it('[BE2-18] GET /scheduler/alerts mở cho MANAGER và chỉ trả cảnh báo của đúng chi nhánh đó', async () => {
       const vehicleCalls: any[] = [];
       const refundCalls: any[] = [];
@@ -373,6 +388,8 @@ describe('SchedulerService (Cron Job 15m Expiration, Daily VN Schedule & Scoped 
               data: [
                 { debt_id: 'd-b1', agreement: { pickup_branch_id: 'br-1', return_branch_id: 'br-1' } },
                 { debt_id: 'd-b2', agreement: { pickup_branch_id: 'br-2', return_branch_id: 'br-2' } },
+                // [NV-01] Trạm nhận xe thực tế cũng thấy khoản nợ phát sinh ở trạm mình
+                { debt_id: 'd-b1-return', branch_id: 'br-1', agreement: { pickup_branch_id: 'br-2', return_branch_id: 'br-2' } },
               ],
               error: null,
             });
@@ -392,7 +409,7 @@ describe('SchedulerService (Cron Job 15m Expiration, Daily VN Schedule & Scoped 
       expect(vehicleCalls).toContainEqual(['eq', 'current_branch_id', 'br-1']);
       expect(refundCalls).toContainEqual(['eq', 'branch_id', 'br-1']);
       expect(alerts.overdueAgreements.map((a) => a.agreement_id)).toEqual(['ag-b1']);
-      expect(alerts.overdueDebts.map((d) => d.debt_id)).toEqual(['d-b1']);
+      expect(alerts.overdueDebts.map((d) => d.debt_id)).toEqual(['d-b1', 'd-b1-return']);
       expect(alerts.pendingRefunds).toHaveLength(1);
 
       await expect(

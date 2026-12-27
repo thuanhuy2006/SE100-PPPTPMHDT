@@ -74,10 +74,10 @@ export class IncidentsController {
   }
 
   @Put(':id/resolve')
-  @Roles('ADMIN', 'MANAGER', 'STAFF')
+  @Roles('ADMIN', 'MANAGER')
   @ApiOperation({
     summary:
-      'Quyết toán sự cố (CONTINUE / SWAP_VEHICLE / TERMINATE_TRIP / VEHICLE_LOST)',
+      'Quyết toán sự cố của một xe (CONTINUE / SWAP_VEHICLE / TERMINATE_TRIP / VEHICLE_LOST) (Admin / Quản lý)',
   })
   async resolve(
     @Param('id') id: string,
