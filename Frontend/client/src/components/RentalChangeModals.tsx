@@ -6,7 +6,6 @@ import type {
   ExtendRentalResponse,
   ModifyBookingResponse,
   RentalAgreement,
-  TransactionType,
   VehicleModel,
 } from '@shared/types';
 import DateTimeField from '@/components/DateTimeField';
@@ -20,8 +19,6 @@ import {
 import { formatMoney } from '@/lib/rental-format';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { localized } from '@/lib/localized';
-
-type PayFn = (type: Extract<TransactionType, 'DEPOSIT' | 'RENTAL_PAYMENT'>, amount: number) => Promise<void>;
 
 const pad = (n: number) => String(n).padStart(2, '0');
 /** ISO -> "YYYY-MM-DDTHH:mm" (local) for DateTimeField */
@@ -66,23 +63,20 @@ interface Props {
   ag: RentalAgreement;
   onClose: () => void;
   onChanged: () => void;
-  onPay: PayFn;
 }
 
-export function ModifyBookingModal({ ag, onClose, onChanged, onPay }: Props) {
+export function ModifyBookingModal({ ag, onClose, onChanged }: Props) {
   const { t, lang } = useLanguage();
   const tm = t.account.modals;
-  const items = ag.items ?? [];
-  // Only a single-vehicle booking can switch model here; multi-item bookings keep their items.
-  const singleItem = items.length === 1 ? items[0] : null;
+  const items = (ag.items ?? []).filter((it) => it.status !== 'CANCELLED');
   const [branches, setBranches] = useState<Branch[]>([]);
   const [models, setModels] = useState<VehicleModel[]>([]);
   const [pickupAt, setPickupAt] = useState(toLocal(ag.expected_pickup_at));
   const [returnAt, setReturnAt] = useState(toLocal(ag.expected_return_at));
   const [pickupBranch, setPickupBranch] = useState(ag.pickup_branch_id);
   const [returnBranch, setReturnBranch] = useState(ag.return_branch_id);
-  const [modelId, setModelId] = useState(singleItem?.model_id ?? '');
-  const [avail, setAvail] = useState<string | null>(null);
+  const [modelIds, setModelIds] = useState(items.map((it) => it.model_id));
+  const [avail, setAvail] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<ModifyBookingResponse | null>(null);
@@ -92,17 +86,23 @@ export function ModifyBookingModal({ ag, onClose, onChanged, onPay }: Props) {
     fetchVehicleModels().then(setModels).catch(() => {});
   }, []);
 
+  const deposited = ag.payment_status !== 'UNPAID';
   const invalidRange = new Date(returnAt) <= new Date(pickupAt);
-  const modelChanged = !!singleItem && modelId !== singleItem.model_id;
+  const modelChanged = items.some((it, i) => it.model_id !== modelIds[i]);
 
   const handleAvailability = async () => {
-    setAvail(null);
-    try {
-      const r = await checkAvailability(pickupBranch, modelId, toIso(pickupAt), toIso(returnAt));
-      setAvail(r.available ? tm.availYes(r.remainingSlots) : tm.availNo);
-    } catch (e) {
-      setAvail(e instanceof Error ? e.message : tm.availFailed);
-    }
+    setAvail([]);
+    const lines = await Promise.all(
+      Array.from(new Set(modelIds)).map(async (id) => {
+        const quantity = modelIds.filter((m) => m === id).length;
+        const text = await checkAvailability(pickupBranch, id, toIso(pickupAt), toIso(returnAt), quantity).then(
+          (r) => (r.available ? tm.availYes(r.remainingSlots) : tm.availNo),
+          (e) => (e instanceof Error ? e.message : tm.availFailed),
+        );
+        return `${models.find((m) => m.model_id === id)?.model_name ?? tm.model}: ${text}`;
+      }),
+    );
+    setAvail(lines);
   };
 
   const handleSubmit = async () => {
@@ -114,7 +114,10 @@ export function ModifyBookingModal({ ag, onClose, onChanged, onPay }: Props) {
         return_branch_id: returnBranch,
         expected_pickup_at: toIso(pickupAt),
         expected_return_at: toIso(returnAt),
-        ...(modelChanged ? { items: [{ model_id: modelId }] } : {}),
+        // Backend thay cả danh sách xe, nên gửi đủ mọi xe kèm phụ kiện đang có.
+        ...(modelChanged
+          ? { items: items.map((it, i) => ({ model_id: modelIds[i], accessories: it.accessories })) }
+          : {}),
       });
       setResult(r);
       onChanged();
@@ -126,19 +129,26 @@ export function ModifyBookingModal({ ag, onClose, onChanged, onPay }: Props) {
   };
 
   if (result) {
+    const refund = result.refund_amount ?? 0;
+    const net = result.total_rental_amount - result.discount_amount;
     return (
       <Modal title={tm.updatedTitle} onClose={onClose}>
         <dl className="space-y-2 text-sm">
           <Row label={tm.newTotal} value={formatMoney(result.total_rental_amount)} />
           {result.discount_amount > 0 && <Row label={tm.discount} value={`−${formatMoney(result.discount_amount)}`} />}
-          <Row label={tm.deposit30} value={formatMoney(result.deposit_amount)} />
-          <Row label={tm.remaining} value={formatMoney(result.remaining_amount)} />
+          {deposited ? (
+            // Backend trả còn lại = giá mới − đã trả; phần đã trả vượt giá mới nằm trong refund_amount.
+            <Row label={tm.paid} value={formatMoney(net - result.remaining_amount + refund)} />
+          ) : (
+            <Row label={tm.deposit30} value={formatMoney(result.deposit_amount)} />
+          )}
+          {result.remaining_amount > 0 && (
+            <Row label={tm.remainingAtPickup} value={formatMoney(result.remaining_amount)} />
+          )}
+          {refund > 0 && <Row label={tm.refundPending} value={formatMoney(refund)} />}
         </dl>
-        {result.additional_deposit_required > 0 && (
-          <div className="rounded-xl bg-[#ffc709]/15 border border-[#ffc709] p-4 space-y-3 text-sm">
-            <p className="font-bold">{tm.extraDepositNeeded(formatMoney(result.additional_deposit_required))}</p>
-            <PayButton onPay={() => onPay('DEPOSIT', result.additional_deposit_required)} label={tm.payExtraDeposit} />
-          </div>
+        {refund > 0 && (
+          <p className="rounded-xl bg-[#ffc709]/15 border border-[#ffc709] p-4 text-sm">{tm.refundNote}</p>
         )}
         <button type="button" onClick={onClose} className={ghost}>
           {tm.close}
@@ -174,10 +184,17 @@ export function ModifyBookingModal({ ag, onClose, onChanged, onPay }: Props) {
             ))}
           </select>
         </div>
-        {singleItem && (
-          <div>
-            <label className="block text-xs font-bold mb-1">{tm.model}</label>
-            <select value={modelId} onChange={(e) => setModelId(e.target.value)} className={field}>
+        {items.map((it, i) => (
+          <div key={it.item_id}>
+            <label className="block text-xs font-bold mb-1">{items.length > 1 ? tm.modelOf(i + 1) : tm.model}</label>
+            <select
+              value={modelIds[i]}
+              onChange={(e) => {
+                setModelIds((prev) => prev.map((id, idx) => (idx === i ? e.target.value : id)));
+                setAvail([]);
+              }}
+              className={field}
+            >
               {models.map((m) => (
                 <option key={m.model_id} value={m.model_id}>
                   {m.model_name} – {formatMoney(m.daily_rent_price)}{tm.perDay}
@@ -185,15 +202,21 @@ export function ModifyBookingModal({ ag, onClose, onChanged, onPay }: Props) {
               ))}
             </select>
           </div>
-        )}
-        {singleItem && (
-          <div className="flex items-center gap-3">
-            <button type="button" onClick={handleAvailability} disabled={invalidRange} className={ghost}>
-              {tm.checkAvail}
-            </button>
-            {avail && <span className="text-xs font-bold">{avail}</span>}
-          </div>
-        )}
+        ))}
+        <div className="flex items-start gap-3">
+          <button type="button" onClick={handleAvailability} disabled={invalidRange} className={`${ghost} shrink-0`}>
+            {tm.checkAvail}
+          </button>
+          {avail.length > 0 && (
+            <div className="text-xs space-y-1">
+              {avail.map((line) => (
+                <p key={line} className="font-bold">{line}</p>
+              ))}
+              <p className="text-[#6a6a74]">{tm.availOwnNote}</p>
+            </div>
+          )}
+        </div>
+        {deposited && <p className="text-xs text-[#6a6a74]">{tm.priceChangeNote}</p>}
         {invalidRange && <p className="text-xs text-rose-700 font-bold">{tm.returnAfterPickup}</p>}
         {error && <p className="text-xs text-rose-700 font-bold bg-rose-50 border border-rose-200 rounded-xl p-3">{error}</p>}
       </div>
@@ -207,7 +230,12 @@ export function ModifyBookingModal({ ag, onClose, onChanged, onPay }: Props) {
   );
 }
 
-export function ExtendRentalModal({ ag, onClose, onChanged, onPay }: Props) {
+export function ExtendRentalModal({
+  ag,
+  onClose,
+  onChanged,
+  onPay,
+}: Props & { onPay: (amount: number) => Promise<void> }) {
   const { t } = useLanguage();
   const tm = t.account.modals;
   const current = toLocal(ag.expected_return_at);
@@ -248,7 +276,7 @@ export function ExtendRentalModal({ ag, onClose, onChanged, onPay }: Props) {
         )}
         {result.additional_rental_amount > 0 && (
           <PayButton
-            onPay={() => onPay('RENTAL_PAYMENT', result.additional_rental_amount)}
+            onPay={() => onPay(result.additional_rental_amount)}
             label={tm.payExtra}
           />
         )}
