@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo, useRef, Suspense } from 'react';
+import { useState, useEffect, useMemo, Suspense } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -33,8 +33,9 @@ import {
   Branch,
   VehicleModel,
 } from '@/services/api';
-import type { ApplyPromotionDto, AvailabilityCheckResponse, CreateBookingDto, Customer, Promotion } from '@shared/types';
-import { isKycReady } from '@/lib/kyc';
+import type { AvailabilityCheckResponse, CreateBookingDto, Customer, Promotion } from '@shared/types';
+import { isA1IssuedBefore2025, isKycReady, licenseAllowsModel, missingKycFields } from '@/lib/kyc';
+import { pickBestPromotion } from '@/lib/promotion';
 import { ApiError } from '@/services/api-client';
 import { SoldOutDialog } from '@/components/AvailabilityResult';
 import { localized } from '@/lib/localized';
@@ -105,11 +106,12 @@ function BookingContent() {
   const [phoneHolder, setPhoneHolder] = useState<boolean>(true);
 
   // Voucher
-  const [voucherCode, setVoucherCode] = useState<string>('');
+  // null = khách chưa tự nhập / chọn mã, web tự chọn mã giảm nhiều nhất.
+  const [typedCode, setTypedCode] = useState<string | null>(null);
+  const [rejectedCodes, setRejectedCodes] = useState<string[]>([]);
   const [discountAmount, setDiscountAmount] = useState<number>(0);
   const [voucherStatus, setVoucherStatus] = useState<string>('');
   const [promotions, setPromotions] = useState<Promotion[]>([]);
-  const codeTouched = useRef<boolean>(false);
 
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
@@ -135,6 +137,11 @@ function BookingContent() {
   const kycReady = isKycReady(profile);
   const idNumber = profile?.id_number ?? '';
   const driverLicense = profile?.license_class ?? '';
+  const missingFields = profile ? missingKycFields(profile) : [];
+  const kycMsg =
+    missingFields.length > 0 && profile?.kyc_status !== 'PENDING'
+      ? tb.kycMissing(missingFields.map((f) => tb.kycFields[f]).join(', '))
+      : tb.kycRequired;
 
   useEffect(() => {
     fetchBranches()
@@ -164,13 +171,12 @@ function BookingContent() {
     [resolvedLines],
   );
 
-  const hasOver125cc = useMemo(
-    () =>
-      resolvedLines.some(
-        (l) => l.model.vehicle_type !== 'ELECTRIC' && (l.model.displacement ?? 0) > 125,
-      ),
-    [resolvedLines],
-  );
+  // Backend xét bằng lái của người đặt cho mọi dòng xe trong đơn, nên báo ngay khi chọn xe.
+  const blockedModels = profile ? resolvedLines.filter((l) => !licenseAllowsModel(profile, l.model)) : [];
+  const licenseMsg =
+    profile && blockedModels.length > 0
+      ? tb.a1Msg(isA1IssuedBefore2025(profile), blockedModels.map((l) => l.model.model_name).join(', '))
+      : '';
 
   const handleAddModel = () => {
     if (!addModelId) return;
@@ -229,34 +235,24 @@ function BookingContent() {
   const totalRentalAmount = hasValidSchedule ? dailySubtotal * rentalDays : 0;
 
   const modelIdsKey = resolvedLines.map((l) => l.modelId).join(',');
-  const promoDto = (code: string): ApplyPromotionDto => ({
-    code,
-    total_rental_amount: totalRentalAmount,
-    rental_days: rentalDays,
-    branch_id: pickupBranchId || undefined,
-    model_ids: modelIdsKey ? modelIdsKey.split(',') : undefined,
-  });
-
-  // Auto-apply: preselect the promotion with the highest discount (unless the user typed/picked a code)
-  useEffect(() => {
-    if (codeTouched.current || !hasValidSchedule || totalRentalAmount <= 0 || promotions.length === 0) return;
-    let cancelled = false;
-    Promise.all(
-      promotions.map((p) =>
-        validatePromotion(promoDto(p.code)).catch(() => null),
-      ),
-    ).then((results) => {
-      if (cancelled || codeTouched.current) return;
-      const best = results
-        .filter((r): r is NonNullable<typeof r> => !!r && r.discount_amount > 0)
-        .sort((x, y) => y.discount_amount - x.discount_amount)[0];
-      setVoucherCode(best ? best.code : '');
-    });
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [promotions, totalRentalAmount, rentalDays, hasValidSchedule, pickupBranchId, modelIdsKey]);
+  const promoOrder = useMemo(
+    () => ({
+      total_rental_amount: totalRentalAmount,
+      rental_days: rentalDays,
+      branch_id: pickupBranchId || undefined,
+      model_ids: modelIdsKey ? modelIdsKey.split(',') : undefined,
+    }),
+    [totalRentalAmount, rentalDays, pickupBranchId, modelIdsKey],
+  );
+  const canUsePromo = hasValidSchedule && totalRentalAmount > 0;
+  const autoCode = useMemo(
+    () =>
+      (canUsePromo &&
+        pickBestPromotion(promotions.filter((p) => !rejectedCodes.includes(p.code)), promoOrder)?.code) ||
+      '',
+    [canUsePromo, promotions, rejectedCodes, promoOrder],
+  );
+  const voucherCode = typedCode ?? autoCode;
 
   useEffect(() => {
     const code = voucherCode.trim().toUpperCase();
@@ -265,28 +261,36 @@ function BookingContent() {
       setVoucherStatus('');
       return;
     }
-    if (!hasValidSchedule || totalRentalAmount <= 0) {
+    if (!canUsePromo) {
       setDiscountAmount(0);
       setVoucherStatus(tb.voucherNeedSchedule);
       return;
     }
     let cancelled = false;
-    validatePromotion(promoDto(code))
-      .then((res) => {
-        if (cancelled) return;
-        setDiscountAmount(res.discount_amount);
-        setVoucherStatus(tb.voucherApplied(res.code, res.discount_amount.toLocaleString('vi-VN')));
-      })
-      .catch((err: Error) => {
-        if (cancelled) return;
-        setDiscountAmount(0);
-        setVoucherStatus(err.message || tb.voucherInvalid);
-      });
+    // Chờ khách ngừng gõ / đổi số lượng rồi mới hỏi backend, và chỉ hỏi mã đang dùng.
+    const timer = setTimeout(() => {
+      validatePromotion({ code, ...promoOrder })
+        .then((res) => {
+          if (cancelled) return;
+          setDiscountAmount(res.discount_amount);
+          setVoucherStatus(tb.voucherApplied(res.code, res.discount_amount.toLocaleString('vi-VN')));
+        })
+        .catch((err: Error) => {
+          if (cancelled) return;
+          setDiscountAmount(0);
+          // Mã web tự chọn bị backend từ chối (vd. vừa hết lượt) thì chuyển sang mã tốt kế tiếp.
+          if (typedCode === null && err instanceof ApiError && err.status >= 400 && err.status < 500) {
+            setRejectedCodes((prev) => [...prev, autoCode]);
+            return;
+          }
+          setVoucherStatus(err.message || tb.voucherInvalid);
+        });
+    }, 300);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [voucherCode, totalRentalAmount, rentalDays, hasValidSchedule, pickupBranchId, modelIdsKey]);
+  }, [voucherCode, typedCode, autoCode, canUsePromo, promoOrder, tb]);
 
   const netAmount = Math.max(0, totalRentalAmount - discountAmount);
   const depositAmount = Math.round(netAmount * 0.3);
@@ -342,17 +346,15 @@ function BookingContent() {
       return;
     }
     if (!kycReady) {
-      const msg = tb.kycRequired;
-      setErrorMsg(msg);
+      setErrorMsg(kycMsg);
       setProfileIssue(true);
-      toast.warning(tb.kycRequiredToast, msg);
+      toast.warning(tb.kycRequiredToast, kycMsg);
       return;
     }
-    if (hasOver125cc && driverLicense === 'A1') {
-      const msg = tb.a1Msg;
-      setErrorMsg(msg);
+    if (licenseMsg) {
+      setErrorMsg(licenseMsg);
       setProfileIssue(true);
-      toast.warning(tb.a1Toast, msg);
+      toast.warning(tb.a1Toast, licenseMsg);
       return;
     }
 
@@ -378,7 +380,7 @@ function BookingContent() {
       expected_return_at: new Date(returnAt).toISOString(),
       promotion_code: voucherCode.trim() ? voucherCode.trim().toUpperCase() : undefined,
       items,
-      note: `Khách hàng: ${fullName} - SĐT: ${phone} - CCCD: ${idNumber} - GPLX: ${driverLicense} (${totalBikes} xe)`,
+      note: `Khách hàng: ${fullName} - SĐT: ${phone} (${totalBikes} xe)`,
     };
 
     try {
@@ -598,7 +600,9 @@ function BookingContent() {
                 <div className="space-y-3">
                   {resolvedLines.map(({ model, quantity }) => {
                     const needsA =
-                      model.vehicle_type !== 'ELECTRIC' && (model.displacement ?? 0) > 125;
+                      model.vehicle_type !== 'ELECTRIC' &&
+                      (model.displacement ?? 0) > 125 &&
+                      !(profile && driverLicense === 'A1' && licenseAllowsModel(profile, model));
                     return (
                       <div
                         key={model.model_id}
@@ -810,7 +814,7 @@ function BookingContent() {
 
               {profileLoaded && !kycReady && (
                 <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-sm text-rose-800 flex flex-wrap items-center justify-between gap-3">
-                  <span className="font-semibold">{tb.kycRequired}</span>
+                  <span className="font-semibold">{kycMsg}</span>
                   <Link href="/profile/kyc" className="text-xs font-bold underline hover:text-rose-950">
                     {tb.updateProfileLink}
                   </Link>
@@ -867,15 +871,12 @@ function BookingContent() {
                 </div>
               </div>
 
-              {/* Soft Warning when A1 selects >125cc */}
-              {hasOver125cc && driverLicense === 'A1' && (
+              {licenseMsg && (
                 <div className="p-4 rounded-2xl bg-[#ffc709]/15 border border-[#ffc709] flex items-start gap-3 text-xs sm:text-sm text-[#141419]">
                   <AlertTriangle className="w-5 h-5 text-[#ff8800] shrink-0 mt-0.5" />
                   <div className="space-y-1">
-                    <p className="font-bold">{tb.licenseNoteTitle}</p>
-                    <p className="text-xs text-[#6a6a74] leading-relaxed">
-                      {tb.licenseNotePre}<strong>{tb.licenseNoteStrong}</strong>{tb.licenseNotePost}
-                    </p>
+                    <p className="font-bold">{tb.a1Toast}</p>
+                    <p className="text-xs text-[#6a6a74] leading-relaxed">{licenseMsg}</p>
                   </div>
                 </div>
               )}
@@ -1016,8 +1017,7 @@ function BookingContent() {
                       type="text"
                       value={voucherCode}
                       onChange={(e) => {
-                        codeTouched.current = true;
-                        setVoucherCode(e.target.value);
+                        setTypedCode(e.target.value);
                       }}
                       placeholder={tb.promoPlaceholder}
                       className="w-full p-2.5 rounded-xl border border-[#ced4da] text-xs font-bold uppercase bg-[#fafafa] focus:bg-white focus:outline-none focus:border-[#ffc709]"
@@ -1027,10 +1027,7 @@ function BookingContent() {
                         <button
                           key={promo.promotion_id}
                           type="button"
-                          onClick={() => {
-                            codeTouched.current = true;
-                            setVoucherCode(promo.code);
-                          }}
+                          onClick={() => setTypedCode(promo.code)}
                           className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border transition ${
                             voucherCode.trim().toUpperCase() === promo.code
                               ? 'bg-[#141419] text-[#ffc709] border-[#141419]'
