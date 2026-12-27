@@ -1,5 +1,10 @@
 import type { Customer } from '@shared/types';
 
+/** A1 / A / A2 không thời hạn nên được bỏ trống ngày hết hạn; chỉ bằng quốc tế (IDP) bắt buộc. */
+export function requiresLicenseExpiry(licenseClass?: string | null): boolean {
+  return licenseClass === 'INTERNATIONAL';
+}
+
 /** Mirror of Backend `isKycComplete` + eligibility rule in rental-domain.engine.ts (backend still enforces). */
 export function isKycReady(c?: Customer | null): boolean {
   if (!c) return false;
@@ -13,7 +18,7 @@ export function isKycReady(c?: Customer | null): boolean {
     c.date_of_birth &&
     c.license_number &&
     c.license_class &&
-    c.license_expiry_date &&
+    (c.license_expiry_date || !requiresLicenseExpiry(c.license_class)) &&
     c.license_image_url
   );
 }

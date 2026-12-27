@@ -184,6 +184,14 @@ export function calculateModelSlotAvailability(params: {
   };
 }
 
+/**
+ * GPLX mô tô trong nước (A1, A, A2) không thời hạn, nên bỏ trống ngày hết hạn là hợp lệ.
+ * Chỉ bằng quốc tế (IDP) bắt buộc khai ngày hết hạn. Đã khai ngày thì vẫn xét như thường.
+ */
+export function isLicenseExpiryMissing(c: any): boolean {
+  return !c.license_expiry_date && String(c.license_class || '').toUpperCase() === 'INTERNATIONAL';
+}
+
 /** Hồ sơ KYC online đủ giấy tờ (số + ảnh CCCD/Hộ chiếu, GPLX, ngày sinh) để tự xác minh sơ bộ. */
 export function isKycComplete(c: any): boolean {
   if (!c) return false;
@@ -195,7 +203,7 @@ export function isKycComplete(c: any): boolean {
     c.date_of_birth &&
     c.license_number &&
     c.license_class &&
-    c.license_expiry_date &&
+    !isLicenseExpiryMissing(c) &&
     c.license_image_url
   );
 }
@@ -247,7 +255,7 @@ export function validateCustomerLegalAndLicenseEligibility(params: {
   const missing = [
     !customer.date_of_birth && 'ngày sinh',
     !customer.license_class && 'hạng GPLX',
-    !customer.license_expiry_date && 'ngày hết hạn GPLX',
+    isLicenseExpiryMissing(customer) && 'ngày hết hạn GPLX',
   ].filter(Boolean);
   if (missing.length > 0) {
     return {
