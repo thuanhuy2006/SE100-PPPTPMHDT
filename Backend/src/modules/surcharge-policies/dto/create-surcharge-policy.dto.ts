@@ -1,6 +1,6 @@
 import { IsString, IsNotEmpty, IsNumber, IsOptional, IsEnum, IsBoolean, Min } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { CreateSurchargePolicyDto as ICreateSurchargePolicyDto } from '@shared/types';
+import { CreateSurchargePolicyDto as ICreateSurchargePolicyDto, SurchargeCategory } from '@shared/types';
 
 export class CreateSurchargePolicyDto implements ICreateSurchargePolicyDto {
   @ApiProperty({ description: 'Mã định danh chính sách phụ thu', example: 'HELMET_LOST' })
@@ -12,6 +12,15 @@ export class CreateSurchargePolicyDto implements ICreateSurchargePolicyDto {
   @IsString()
   @IsNotEmpty()
   policy_name: string;
+
+  @ApiPropertyOptional({
+    description: 'Loại biểu phí: phụ kiện, vệ sinh, hư hỏng',
+    enum: ['ACCESSORY', 'CLEANING', 'DAMAGE'],
+    default: 'DAMAGE',
+  })
+  @IsOptional()
+  @IsEnum(['ACCESSORY', 'CLEANING', 'DAMAGE'])
+  category?: SurchargeCategory;
 
   @ApiPropertyOptional({
     description: 'Cách tính phụ thu',

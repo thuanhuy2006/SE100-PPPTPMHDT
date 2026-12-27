@@ -1,10 +1,7 @@
-import { ApiPropertyOptional, PartialType } from '@nestjs/swagger';
+import { PickType, PartialType } from '@nestjs/swagger';
 import { CreateDebtDto } from './create-debt.dto';
-import { IsOptional, IsIn } from 'class-validator';
 
-export class UpdateDebtDto extends PartialType(CreateDebtDto) {
-  @ApiPropertyOptional({ enum: ['UNPAID', 'PAID', 'CANCELLED'] })
-  @IsOptional()
-  @IsIn(['UNPAID', 'PAID', 'CANCELLED'])
-  status?: 'UNPAID' | 'PAID' | 'CANCELLED';
-}
+/** [NV-01] Chỉ sửa được mô tả và ảnh bằng chứng. */
+export class UpdateDebtDto extends PartialType(
+  PickType(CreateDebtDto, ['description', 'evidence_url'] as const),
+) {}

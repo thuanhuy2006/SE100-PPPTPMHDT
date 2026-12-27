@@ -67,6 +67,18 @@ describe('IncidentsService incident photos (BE1-13)', () => {
     expect(res.path).toBe(path);
   });
 
+  it('trạm nào nhận xe cũng xin được link ảnh sự cố khi xe còn ở ngoài', async () => {
+    const service = serviceWith(() =>
+      chain({
+        data: { agreement_id: agreementId, status: 'CHECKED_OUT', pickup_branch_id: 'b1', return_branch_id: 'b1' },
+        error: null,
+      }),
+    );
+    await expect(
+      service.createPhotoUploadUrl(agreementId, {}, { role: 'STAFF', branch_id: 'b9' }),
+    ).resolves.toBeDefined();
+  });
+
   it('refuses upload URLs for another branch or an agreement that is not out', async () => {
     const service = serviceWith(() =>
       chain({
@@ -90,7 +102,7 @@ describe('IncidentsService incident photos (BE1-13)', () => {
         agreementReads++;
         if (agreementReads === 1) {
           return chain({
-            data: { agreement_id: agreementId, status: 'CHECKED_OUT', items: [{ item_id: 'it-1', vehicle_id: 'v-1' }] },
+            data: { agreement_id: agreementId, status: 'CHECKED_OUT', items: [{ item_id: 'it-1', vehicle_id: 'v-1', status: 'CHECKED_OUT' }] },
             error: null,
           });
         }

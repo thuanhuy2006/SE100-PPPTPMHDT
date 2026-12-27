@@ -1,9 +1,24 @@
-import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  ForbiddenException,
+  Optional,
+} from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { CreateDebtDto } from './dto/create-debt.dto';
 import { UpdateDebtDto } from './dto/update-debt.dto';
-import { ReceivableDebt } from '@shared/types';
-import { applyWritePlan } from '../../core/supabase/write-plan';
+import { CancelDebtDto } from './dto/cancel-debt.dto';
+import { DebtEvidenceUploadUrlDto } from './dto/debt-evidence-upload-url.dto';
+import { ReceivableDebt, SignedUploadUrlResponse } from '@shared/types';
+import { StorageService } from '../../core/supabase/storage.service';
+import { buildStorageObjectPath } from '../../core/supabase/storage.helper';
+import {
+  INCIDENT_PHOTOS_BUCKET,
+  normalizeIncidentPhotos,
+  signIncidentPhoto,
+} from '../incidents/incident-photos';
+import { applyWritePlan, WritePlanOp } from '../../core/supabase/write-plan';
 import {
   assertBranchAccess,
   BranchScopedUser,
@@ -29,12 +44,16 @@ function computeDefaultDueDate(baseDate = new Date(), days = DEFAULT_DEBT_DUE_DA
  */
 @Injectable()
 export class DebtsService {
-  constructor(private supabaseService: SupabaseService) {}
+  constructor(
+    private supabaseService: SupabaseService,
+    @Optional() private storageService?: StorageService,
+  ) {}
 
   /**
    * TODO [DEBT-01] Query Debts with Filters
    * Assigned to: TRẠNG
-   * [BE2-22] Cô lập theo chi nhánh cho MANAGER / STAFF (chỉ xem công nợ gắn hợp đồng thuộc chi nhánh mình).
+   * [BE2-22] Cô lập theo chi nhánh cho MANAGER / STAFF: công nợ gắn hợp đồng của chi nhánh mình,
+   * hoặc phát sinh tại chi nhánh mình (NV-01: nhận xe của hợp đồng trạm khác).
    */
   async findAll(
     filters?: { customerId?: string; status?: string },
@@ -62,12 +81,50 @@ export class DebtsService {
 
     const rows: any[] = data || [];
     if (!restrictedBranchId) {
-      return rows as ReceivableDebt[];
+      return this.withEvidenceViewUrls(rows);
     }
 
-    return rows
-      .filter((d) => this.matchesBranch(d.agreement, restrictedBranchId))
-      .map(({ agreement: _ag, ...debt }) => debt as ReceivableDebt);
+    return this.withEvidenceViewUrls(
+      rows
+        .filter((d) => this.matchesBranch(d, restrictedBranchId))
+        .map(({ agreement: _ag, ...debt }) => debt as ReceivableDebt),
+    );
+  }
+
+  /** [FE-ADMIN-19] Ảnh bằng chứng nằm trong kho riêng tư: trả kèm link xem có thời hạn. */
+  private withEvidenceViewUrls(debts: ReceivableDebt[]): Promise<ReceivableDebt[]> {
+    return Promise.all(
+      debts.map(async (d) =>
+        d.evidence_url
+          ? { ...d, evidence_view_url: await signIncidentPhoto(this.storageService, d.evidence_url) }
+          : d,
+      ),
+    );
+  }
+
+  /** [FE-ADMIN-19] Cấp link tải ảnh bằng chứng vào thư mục của hợp đồng, kể cả hợp đồng đã xong. */
+  async createEvidenceUploadUrl(
+    dto: DebtEvidenceUploadUrlDto,
+    callerUser?: BranchScopedUser,
+  ): Promise<SignedUploadUrlResponse> {
+    await this.loadAccessibleAgreement(dto.agreement_id, callerUser);
+    if (!this.storageService) {
+      throw new BadRequestException('Kho lưu trữ ảnh chưa được cấu hình');
+    }
+    const objectPath = buildStorageObjectPath({
+      segments: [dto.agreement_id],
+      prefix: 'debt',
+      contentType: dto.content_type || 'image/jpeg',
+    });
+    return this.storageService.createSignedUploadUrl(INCIDENT_PHOTOS_BUCKET, objectPath);
+  }
+
+  /** Ảnh bằng chứng là URL, hoặc đường dẫn trong thư mục của hợp đồng gắn với khoản nợ. */
+  private normalizeEvidence(evidenceUrl: string, agreementId?: string | null): string {
+    if (!agreementId && !/^https?:\/\//i.test(evidenceUrl)) {
+      throw new BadRequestException('Phải chọn hợp đồng để đính kèm ảnh bằng chứng');
+    }
+    return normalizeIncidentPhotos([evidenceUrl], agreementId || '')[0];
   }
 
   /**
@@ -102,7 +159,7 @@ export class DebtsService {
   ): Promise<{ total_unpaid_amount: number; count: number }> {
     const restrictedBranchId = getRestrictedBranchId(callerUser);
     const selectCols = restrictedBranchId
-      ? 'amount, agreement:rental_agreements(pickup_branch_id, return_branch_id)'
+      ? 'amount, branch_id, agreement:rental_agreements(pickup_branch_id, return_branch_id)'
       : 'amount';
 
     let query = this.supabaseService
@@ -122,7 +179,7 @@ export class DebtsService {
     }
 
     const rows: any[] = restrictedBranchId
-      ? (data || []).filter((d: any) => this.matchesBranch(d.agreement, restrictedBranchId))
+      ? (data || []).filter((d: any) => this.matchesBranch(d, restrictedBranchId))
       : data || [];
 
     return {
@@ -149,7 +206,8 @@ export class DebtsService {
     }
 
     await this.assertDebtBranchAccess(data as ReceivableDebt, callerUser);
-    return data as ReceivableDebt;
+    const [debt] = await this.withEvidenceViewUrls([data as ReceivableDebt]);
+    return debt;
   }
 
   /**
@@ -161,14 +219,21 @@ export class DebtsService {
    * late return, or traffic camera violations.
    *
    * Hardening (BE2-16, BE2-22):
-   * - Kiểm tra chi nhánh nếu MANAGER gắn agreement_id.
+   * - [FIX-04] MANAGER bắt buộc chọn hợp đồng của chi nhánh mình, nếu không sẽ không thấy lại khoản vừa tạo.
+   * - Hợp đồng gắn kèm phải là của khách chịu nợ.
    * - Gán due_date mặc định (+7 ngày theo giờ Việt Nam) nếu không truyền.
    * - Ghi công nợ UNPAID và bật customers.is_restricted = true trong cùng một applyWritePlan.
    */
   async create(dto: CreateDebtDto, callerUser?: BranchScopedUser): Promise<ReceivableDebt> {
     const restrictedBranchId = getRestrictedBranchId(callerUser);
-    if (restrictedBranchId && dto.agreement_id) {
-      await this.assertAgreementBranchAccess(dto.agreement_id, callerUser);
+    if (restrictedBranchId && !dto.agreement_id) {
+      throw new BadRequestException('Quản lý trạm phải chọn hợp đồng liên quan đến khoản nợ');
+    }
+    if (dto.agreement_id) {
+      const agreement = await this.loadAccessibleAgreement(dto.agreement_id, callerUser);
+      if (agreement.customer_id !== dto.customer_id) {
+        throw new BadRequestException('Hợp đồng này không phải của khách hàng đã chọn');
+      }
     }
 
     const now = new Date();
@@ -181,8 +246,10 @@ export class DebtsService {
       amount: dto.amount,
       due_date: dueDate,
       description: dto.description || null,
-      evidence_url: dto.evidence_url || null,
+      evidence_url: dto.evidence_url ? this.normalizeEvidence(dto.evidence_url, dto.agreement_id) : null,
       status: 'UNPAID',
+      source: 'ENTERED',
+      branch_id: restrictedBranchId || null,
     };
 
     const [created] = await applyWritePlan(this.supabaseService.getClient(), [
@@ -203,13 +270,12 @@ export class DebtsService {
   }
 
   /**
-   * TODO [DEBT-04] Update Debt Info (BE2-22: chặn đặt PAID trực tiếp không qua thanh toán)
+   * TODO [DEBT-04] Update Debt Info
    * Assigned to: TRẠNG
    *
-   * Hardening (BE2-22):
-   * - Trạng thái PAID CHỈ được ghi qua luồng thanh toán (`POST /payments` loại `DEBT_PAYMENT`).
-   * - MANAGER chỉ được sửa công nợ thuộc chi nhánh mình.
-   * - Nếu chuyển CANCELLED, kiểm tra lại công nợ UNPAID (lỗi đọc DB -> dừng lại, không mở khóa nhầm).
+   * [NV-01] Chỉ sửa được mô tả và ảnh bằng chứng của khoản chưa thu. Số tiền, loại, hạn và trạng thái
+   * không sửa được: nhập sai thì ADMIN hủy (`cancel`), thu tiền thì qua `POST /payments` (DEBT_PAYMENT).
+   * MANAGER chỉ được sửa công nợ thuộc chi nhánh mình.
    */
   async update(
     debtId: string,
@@ -218,29 +284,18 @@ export class DebtsService {
   ): Promise<ReceivableDebt> {
     const existingDebt = await this.findOne(debtId, callerUser);
 
-    if (dto.status === 'PAID') {
-      throw new BadRequestException(
-        'Không thể đặt công nợ thành PAID trực tiếp; vui lòng ghi nhận thanh toán qua POST /payments (DEBT_PAYMENT)',
-      );
+    if (existingDebt.status !== 'UNPAID') {
+      throw new BadRequestException('Chỉ sửa được khoản công nợ chưa thu');
     }
-    if (existingDebt.status === 'PAID') {
-      throw new BadRequestException('Không thể chỉnh sửa khoản công nợ đã thanh toán');
-    }
-    if (dto.agreement_id && getRestrictedBranchId(callerUser)) {
-      await this.assertAgreementBranchAccess(dto.agreement_id, callerUser);
+    if (dto.description === undefined && dto.evidence_url === undefined) {
+      throw new BadRequestException('Chỉ sửa được mô tả và ảnh bằng chứng của khoản nợ');
     }
 
-    const updatePayload: Record<string, any> = {};
-    if (dto.customer_id !== undefined) updatePayload.customer_id = dto.customer_id;
-    if (dto.agreement_id !== undefined) updatePayload.agreement_id = dto.agreement_id;
-    if (dto.item_id !== undefined) updatePayload.item_id = dto.item_id;
-    if (dto.debt_type !== undefined) updatePayload.debt_type = dto.debt_type;
-    if (dto.amount !== undefined) updatePayload.amount = dto.amount;
-    if (dto.due_date !== undefined) updatePayload.due_date = dto.due_date;
+    const updatePayload: Record<string, any> = { updated_at: new Date().toISOString() };
     if (dto.description !== undefined) updatePayload.description = dto.description;
-    if (dto.evidence_url !== undefined) updatePayload.evidence_url = dto.evidence_url;
-    if (dto.status !== undefined) updatePayload.status = dto.status;
-    updatePayload.updated_at = new Date().toISOString();
+    if (dto.evidence_url !== undefined) {
+      updatePayload.evidence_url = this.normalizeEvidence(dto.evidence_url, existingDebt.agreement_id);
+    }
 
     const { data: updatedDebt, error } = await this.supabaseService
       .getClient()
@@ -254,48 +309,78 @@ export class DebtsService {
       throw new BadRequestException(`Không thể cập nhật công nợ: ${error.message}`);
     }
 
-    if (dto.status === 'CANCELLED') {
-      await this.releaseRestrictionIfCleared(existingDebt.customer_id);
-    }
-
     return updatedDebt as ReceivableDebt;
   }
 
   /**
-   * [BE2-09] + [BE2-22] Cancel (soft delete) Debt
-   * Không xóa cứng bản ghi: chuyển status = 'CANCELLED', sau đó tự mở khóa
-   * tài khoản nếu khách không còn nợ UNPAID. MANAGER chỉ hủy được nợ của chi nhánh mình.
+   * [BE2-09] + [NV-01] Hủy khoản nhập sai (chỉ ADMIN gọi được).
+   * Khoản hệ thống tính theo quy định (`source = 'RULE'`) không hủy được. Không xóa cứng bản ghi:
+   * chuyển CANCELLED kèm lý do, và mở khóa khách nếu hết nợ, trong cùng một transaction.
    */
-  async cancel(debtId: string, callerUser?: BranchScopedUser): Promise<ReceivableDebt> {
-    const existingDebt = await this.findOne(debtId, callerUser);
+  async cancel(debtId: string, dto: CancelDebtDto): Promise<ReceivableDebt> {
+    const debt = await this.findOne(debtId);
 
-    if (existingDebt.status === 'PAID') {
-      throw new BadRequestException('Không thể hủy khoản nợ đã thanh toán');
+    if (debt.status !== 'UNPAID') {
+      throw new BadRequestException(
+        debt.status === 'PAID' ? 'Không thể hủy khoản nợ đã thanh toán' : 'Khoản nợ này đã được hủy trước đó',
+      );
+    }
+    if (debt.source === 'RULE') {
+      throw new BadRequestException('Khoản này do hệ thống tính theo quy định, không hủy được');
     }
 
-    const { data, error } = await this.supabaseService
-      .getClient()
+    const client = this.supabaseService.getClient();
+    const { data: otherUnpaid, error } = await client
       .from('receivable_debts')
-      .update({ status: 'CANCELLED', updated_at: new Date().toISOString() })
-      .eq('debt_id', debtId)
-      .select()
-      .single();
-
-    if (error) {
-      throw new BadRequestException(`Không thể hủy công nợ: ${error.message}`);
+      .select('debt_id')
+      .eq('customer_id', debt.customer_id)
+      .eq('status', 'UNPAID')
+      .neq('debt_id', debtId);
+    // [BE2-22] Lỗi đọc công nợ thì dừng lại, không coi là hết nợ để mở khóa nhầm
+    if (error || !otherUnpaid) {
+      throw new BadRequestException(
+        `Không thể kiểm tra công nợ còn lại của khách hàng: ${error?.message || 'Lỗi đọc công nợ'}`,
+      );
     }
 
-    await this.releaseRestrictionIfCleared(existingDebt.customer_id);
+    const cancelled = {
+      status: 'CANCELLED' as const,
+      cancel_reason: dto.reason,
+      updated_at: new Date().toISOString(),
+    };
+    const ops: WritePlanOp[] = [
+      {
+        op: 'update',
+        table: 'receivable_debts',
+        label: 'cancel debt',
+        match: { debt_id: debtId, status: 'UNPAID' },
+        min_rows: 1,
+        values: cancelled,
+      },
+    ];
+    if (otherUnpaid.length === 0) {
+      ops.push({
+        op: 'update',
+        table: 'customers',
+        match: { customer_id: debt.customer_id },
+        values: { is_restricted: false, updated_at: cancelled.updated_at },
+      });
+    }
+    await applyWritePlan(client, ops);
 
-    return data as ReceivableDebt;
+    return { ...debt, ...cancelled };
   }
 
   private matchesBranch(
-    agreement: { pickup_branch_id?: string | null; return_branch_id?: string | null } | null | undefined,
+    debt: {
+      branch_id?: string | null;
+      agreement?: { pickup_branch_id?: string | null; return_branch_id?: string | null } | null;
+    },
     branchId: string,
   ): boolean {
-    if (!agreement) return false;
-    return agreement.pickup_branch_id === branchId || agreement.return_branch_id === branchId;
+    return [debt.branch_id, debt.agreement?.pickup_branch_id, debt.agreement?.return_branch_id].includes(
+      branchId,
+    );
   }
 
   private async assertDebtBranchAccess(
@@ -303,22 +388,22 @@ export class DebtsService {
     callerUser?: BranchScopedUser,
   ): Promise<void> {
     const restrictedBranchId = getRestrictedBranchId(callerUser);
-    if (!restrictedBranchId) return;
+    if (!restrictedBranchId || debt.branch_id === restrictedBranchId) return;
 
     if (!debt.agreement_id) {
       throw new ForbiddenException('Bạn không có quyền truy cập công nợ không thuộc chi nhánh mình phụ trách');
     }
-    await this.assertAgreementBranchAccess(debt.agreement_id, callerUser);
+    await this.loadAccessibleAgreement(debt.agreement_id, callerUser);
   }
 
-  private async assertAgreementBranchAccess(
+  private async loadAccessibleAgreement(
     agreementId: string,
     callerUser?: BranchScopedUser,
-  ): Promise<void> {
+  ): Promise<{ customer_id: string }> {
     const { data: agreement, error } = await this.supabaseService
       .getClient()
       .from('rental_agreements')
-      .select('agreement_id, pickup_branch_id, return_branch_id')
+      .select('agreement_id, customer_id, pickup_branch_id, return_branch_id')
       .eq('agreement_id', agreementId)
       .single();
 
@@ -331,38 +416,6 @@ export class DebtsService {
       [agreement.pickup_branch_id, agreement.return_branch_id],
       'Bạn không có quyền thao tác công nợ của chi nhánh khác',
     );
-  }
-
-  /**
-   * [BE2-22] Gỡ cờ is_restricted khi khách không còn khoản nợ UNPAID nào.
-   * Lỗi đọc công nợ phải ném lỗi và dừng lại (không coi là hết nợ để mở khóa nhầm).
-   */
-  private async releaseRestrictionIfCleared(customerId: string): Promise<void> {
-    const { count, error } = await this.supabaseService
-      .getClient()
-      .from('receivable_debts')
-      .select('debt_id', { count: 'exact', head: true })
-      .eq('customer_id', customerId)
-      .eq('status', 'UNPAID');
-
-    if (error || count === null || count === undefined) {
-      throw new BadRequestException(
-        `Không thể kiểm tra công nợ còn lại của khách hàng: ${error?.message || 'Lỗi đọc số lượng công nợ'}`,
-      );
-    }
-
-    if (count === 0) {
-      const { error: unlockError } = await this.supabaseService
-        .getClient()
-        .from('customers')
-        .update({ is_restricted: false, updated_at: new Date().toISOString() })
-        .eq('customer_id', customerId);
-
-      if (unlockError) {
-        throw new BadRequestException(
-          `Không thể cập nhật trạng thái mở khóa khách hàng: ${unlockError.message}`,
-        );
-      }
-    }
+    return agreement;
   }
 }

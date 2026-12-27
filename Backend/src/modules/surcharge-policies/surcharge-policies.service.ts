@@ -41,29 +41,17 @@ export class SurchargePoliciesService {
   }
 
   /**
-   * [POLICY-02] Get policy map for quick calculation lookup
-   * If branch-specific policy exists, it overrides the global policy
+   * [NV-01] Biểu phí đang áp dụng tại một trạm: mỗi mã một dòng, giá riêng của trạm thắng giá chung.
+   * Không đọc được thì báo lỗi, không dùng giá ghi cứng.
    */
-  async getActivePolicyMap(branchId?: string): Promise<Record<string, number>> {
-    const policies = await this.findAll(branchId);
-    const map: Record<string, number> = {};
-
-    // First assign global policies (branch_id is null)
-    for (const policy of policies) {
-      if (!policy.branch_id) {
-        map[policy.policy_code] = Number(policy.amount);
+  async getEffectivePolicies(branchId: string): Promise<SurchargePolicy[]> {
+    const byCode = new Map<string, SurchargePolicy>();
+    for (const policy of await this.findAll(branchId)) {
+      if (!byCode.has(policy.policy_code) || policy.branch_id === branchId) {
+        byCode.set(policy.policy_code, policy);
       }
     }
-    // Then override with branch-specific policies
-    if (branchId) {
-      for (const policy of policies) {
-        if (policy.branch_id === branchId) {
-          map[policy.policy_code] = Number(policy.amount);
-        }
-      }
-    }
-
-    return map;
+    return [...byCode.values()];
   }
 
   /**
@@ -94,6 +82,7 @@ export class SurchargePoliciesService {
         {
           policy_code: dto.policy_code.trim().toUpperCase(),
           policy_name: dto.policy_name.trim(),
+          category: dto.category || 'DAMAGE',
           charge_type: dto.charge_type || 'FIXED_AMOUNT',
           amount: dto.amount,
           branch_id: dto.branch_id || null,
@@ -119,6 +108,7 @@ export class SurchargePoliciesService {
     const updatePayload: Record<string, any> = {};
     if (dto.policy_code !== undefined) updatePayload.policy_code = dto.policy_code.trim().toUpperCase();
     if (dto.policy_name !== undefined) updatePayload.policy_name = dto.policy_name.trim();
+    if (dto.category !== undefined) updatePayload.category = dto.category;
     if (dto.charge_type !== undefined) updatePayload.charge_type = dto.charge_type;
     if (dto.amount !== undefined) updatePayload.amount = dto.amount;
     if (dto.branch_id !== undefined) updatePayload.branch_id = dto.branch_id;

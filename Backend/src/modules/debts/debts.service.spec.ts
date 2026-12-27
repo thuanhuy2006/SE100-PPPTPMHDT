@@ -1,6 +1,11 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { ForbiddenException, BadRequestException } from '@nestjs/common';
+import { ForbiddenException, BadRequestException, ConflictException, ValidationPipe } from '@nestjs/common';
+import { ROLES_KEY } from '../../core/auth/decorators/roles.decorator';
+import { DebtsController } from './debts.controller';
 import { DebtsService } from './debts.service';
+import { CancelDebtDto } from './dto/cancel-debt.dto';
+import { CreateDebtDto } from './dto/create-debt.dto';
+import { UpdateDebtDto } from './dto/update-debt.dto';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 
 describe('DebtsService (Receivable Debts & Restriction Toggle)', () => {
@@ -136,10 +141,6 @@ describe('DebtsService (Receivable Debts & Restriction Toggle)', () => {
       });
     });
 
-    it('[BE2-22] PUT /debts/:id bị chặn nếu cố đặt status = PAID trực tiếp (phải qua POST /payments)', async () => {
-      await expect(service.update('d-1', { status: 'PAID' })).rejects.toThrow(BadRequestException);
-    });
-
     it('Cho phép cập nhật mô tả khoản nợ chưa thanh toán qua PUT /debts/:id', async () => {
       const updated = await service.update('d-1', { description: 'Cập nhật ghi chú' });
       expect(updated.debt_id).toBe('d-1');
@@ -234,7 +235,7 @@ describe('DebtsService – BE2-09, BE2-16 & BE2-22 (summary, cancel, branch isol
     expect(summary).toEqual({ total_unpaid_amount: 500000, count: 1 });
   });
 
-  it('[BE2-22] MANAGER chi nhánh A bị 403 khi xem, sửa hoặc hủy công nợ của chi nhánh B', async () => {
+  it('[BE2-22] MANAGER chi nhánh A bị 403 khi xem hoặc sửa công nợ của chi nhánh B', async () => {
     const { service, calls } = await makeService({
       receivable_debts: {
         data: { debt_id: 'd-B', customer_id: 'c-2', agreement_id: 'ag-B', status: 'UNPAID' },
@@ -250,56 +251,7 @@ describe('DebtsService – BE2-09, BE2-16 & BE2-22 (summary, cancel, branch isol
     await expect(service.update('d-B', { description: 'sửa lén' }, managerA)).rejects.toBeInstanceOf(
       ForbiddenException,
     );
-    await expect(service.cancel('d-B', managerA)).rejects.toBeInstanceOf(ForbiddenException);
     expect(calls.some((c) => c.method === 'update')).toBe(false);
-  });
-
-  it('DELETE /debts/:id chuyển CANCELLED và tự gỡ is_restricted khi hết nợ', async () => {
-    const { service, calls } = await makeService({
-      receivable_debts: {
-        data: { debt_id: 'd-1', customer_id: 'c-1', status: 'UNPAID' },
-        count: 0,
-        error: null,
-      },
-      customers: { data: null, error: null },
-    });
-
-    await service.cancel('d-1');
-
-    const debtUpdate = calls.find((c) => c.table === 'receivable_debts' && c.method === 'update');
-    expect(debtUpdate?.args[0].status).toBe('CANCELLED');
-    const customerUpdate = calls.find((c) => c.table === 'customers' && c.method === 'update');
-    expect(customerUpdate?.args[0].is_restricted).toBe(false);
-  });
-
-  it('[BE2-22] Lỗi đọc số công nợ còn lại khi hủy nợ phải báo lỗi và KHÔNG mở khóa khách', async () => {
-    let debtSelectCount = 0;
-    const { service, calls } = await makeService({
-      receivable_debts: (tableCalls: any[]) => {
-        const last = tableCalls[tableCalls.length - 1];
-        if (last?.method === 'eq' && last?.args[0] === 'status' && last?.args[1] === 'UNPAID') {
-          debtSelectCount++;
-          return { count: null, error: { message: 'db connection dropped' } };
-        }
-        return {
-          data: { debt_id: 'd-1', customer_id: 'c-1', status: 'UNPAID' },
-          error: null,
-        };
-      },
-      customers: { data: null, error: null },
-    });
-
-    await expect(service.cancel('d-1')).rejects.toBeInstanceOf(BadRequestException);
-    expect(debtSelectCount).toBe(1);
-    expect(calls.some((c) => c.table === 'customers' && c.method === 'update')).toBe(false);
-  });
-
-  it('Không cho hủy khoản nợ đã PAID', async () => {
-    const { service } = await makeService({
-      receivable_debts: { data: { debt_id: 'd-1', customer_id: 'c-1', status: 'PAID' }, error: null },
-    });
-
-    await expect(service.cancel('d-1')).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('CUSTOMER chỉ xem được công nợ của chính mình', async () => {
@@ -316,5 +268,262 @@ describe('DebtsService – BE2-09, BE2-16 & BE2-22 (summary, cancel, branch isol
 
     expect(service.resolveCustomerScope({ role: 'STAFF' }, 'c-2')).toBe('c-2');
     expect(service.resolveCustomerScope({ role: 'ADMIN' })).toBeUndefined();
+  });
+});
+
+describe('NV-01: công nợ theo quy định', () => {
+  const pipe = new ValidationPipe({ whitelist: true, transform: true });
+  const validate = (metatype: any, body: any) => pipe.transform(body, { type: 'body', metatype });
+  const managerA = { role: 'MANAGER', branch_id: 'br-A' };
+
+  function makeService(debt: any, options: { otherUnpaid?: any[]; readError?: any; rpcError?: any } = {}) {
+    const plans: any[][] = [];
+    const updates: any[] = [];
+    const client = {
+      rpc: async (_fn: string, args: any) => {
+        plans.push(args.p_ops);
+        if (options.rpcError) return { data: null, error: options.rpcError };
+        return {
+          data: args.p_ops.map((op: any) => (op.op === 'insert' ? { debt_id: 'd-new', ...op.values } : { rows: 1 })),
+          error: null,
+        };
+      },
+      from: (table: string) => {
+        let updated: any = null;
+        const chain: any = {
+          select: () => chain,
+          eq: () => chain,
+          neq: () => chain,
+          order: () => chain,
+          update: (values: any) => {
+            updated = values;
+            updates.push({ table, values });
+            return chain;
+          },
+          single: async () => ({ data: { ...debt, ...(updated || {}) }, error: null }),
+          then: (ok: any, fail: any) =>
+            Promise.resolve(
+              options.readError ? { data: null, error: options.readError } : { data: options.otherUnpaid ?? [], error: null },
+            ).then(ok, fail),
+        };
+        return chain;
+      },
+    };
+    return { service: new DebtsService({ getClient: () => client } as any), plans, updates };
+  }
+  const entered = { debt_id: 'd-1', customer_id: 'c-1', status: 'UNPAID', source: 'ENTERED', amount: 500000 };
+
+  it('không đổi được số tiền, loại, hạn hay trạng thái qua PUT /debts/:id', async () => {
+    const forbidden = { amount: 1, debt_type: 'OTHER', due_date: '2030-01-01', status: 'CANCELLED', customer_id: 'c-9' };
+    expect(await validate(UpdateDebtDto, { ...forbidden, description: 'Ghi chú' })).toEqual({ description: 'Ghi chú' });
+
+    const { service, updates } = makeService(entered);
+    await service.update('d-1', { ...forbidden, description: 'Ghi chú' } as any);
+    expect(Object.keys(updates[0].values).sort()).toEqual(['description', 'updated_at']);
+
+    await expect(service.update('d-1', {})).rejects.toThrow('Chỉ sửa được mô tả và ảnh bằng chứng của khoản nợ');
+    expect(updates).toHaveLength(1);
+  });
+
+  it('không sửa được khoản nợ đã trả hoặc đã hủy', async () => {
+    for (const status of ['PAID', 'CANCELLED']) {
+      const { service, updates } = makeService({ ...entered, status });
+      await expect(service.update('d-1', { description: 'x' })).rejects.toThrow(BadRequestException);
+      expect(updates).toHaveLength(0);
+    }
+  });
+
+  it('ADMIN hủy khoản RULE: 400', async () => {
+    const { service, plans } = makeService({ ...entered, source: 'RULE' });
+    await expect(service.cancel('d-1', { reason: 'Nhập nhầm' })).rejects.toThrow(
+      'Khoản này do hệ thống tính theo quy định, không hủy được',
+    );
+    expect(plans).toHaveLength(0);
+  });
+
+  it('ADMIN hủy khoản ENTERED có lý do: CANCELLED, lưu cancel_reason, mở khóa khi hết nợ', async () => {
+    const { service, plans } = makeService(entered);
+    const res = await service.cancel('d-1', { reason: 'Nhập nhầm khách' });
+
+    expect(res).toMatchObject({ debt_id: 'd-1', status: 'CANCELLED', cancel_reason: 'Nhập nhầm khách' });
+    expect(plans).toHaveLength(1);
+    expect(plans[0][0]).toMatchObject({
+      table: 'receivable_debts',
+      match: { debt_id: 'd-1', status: 'UNPAID' },
+      min_rows: 1,
+      values: { status: 'CANCELLED', cancel_reason: 'Nhập nhầm khách' },
+    });
+    expect(plans[0][1]).toMatchObject({
+      table: 'customers',
+      match: { customer_id: 'c-1' },
+      values: { is_restricted: false },
+    });
+  });
+
+  it('hủy khoản nhập sai khi khách còn khoản nợ khác: vẫn khóa khách', async () => {
+    const { service, plans } = makeService(entered, { otherUnpaid: [{ debt_id: 'd-2' }] });
+    await service.cancel('d-1', { reason: 'Nhập nhầm khách' });
+    expect(plans[0].map((op) => op.table)).toEqual(['receivable_debts']);
+  });
+
+  it('không hủy được khoản đã trả hoặc đã hủy; vừa được trả thì 409', async () => {
+    for (const status of ['PAID', 'CANCELLED']) {
+      const { service, plans } = makeService({ ...entered, status });
+      await expect(service.cancel('d-1', { reason: 'Nhập nhầm' })).rejects.toThrow(BadRequestException);
+      expect(plans).toHaveLength(0);
+    }
+    const { service } = makeService(entered, { rpcError: { message: 'WRITE_PLAN_GUARD: cancel debt' } });
+    await expect(service.cancel('d-1', { reason: 'Nhập nhầm' })).rejects.toThrow(ConflictException);
+  });
+
+  it('[BE2-22] lỗi đọc công nợ còn lại khi hủy: báo lỗi, không ghi gì', async () => {
+    const { service, plans } = makeService(entered, { readError: { message: 'db connection dropped' } });
+    await expect(service.cancel('d-1', { reason: 'Nhập nhầm' })).rejects.toThrow(BadRequestException);
+    expect(plans).toHaveLength(0);
+  });
+
+  it('lý do hủy ít nhất 5 ký tự, không tính khoảng trắng hai đầu', async () => {
+    await expect(validate(CancelDebtDto, {})).rejects.toThrow(BadRequestException);
+    await expect(validate(CancelDebtDto, { reason: '  ab   ' })).rejects.toThrow(BadRequestException);
+    expect(await validate(CancelDebtDto, { reason: ' Nhập nhầm ' })).toEqual({ reason: 'Nhập nhầm' });
+  });
+
+  it('MANAGER không gọi được API hủy', () => {
+    expect(Reflect.getMetadata(ROLES_KEY, DebtsController.prototype.cancel)).toEqual(['ADMIN']);
+    expect((DebtsController.prototype as any).remove).toBeUndefined();
+  });
+
+  it('POST /debts từ chối LATE_RETURN, LOST_ACCESSORY, UNPAID_RENTAL', async () => {
+    const body = { customer_id: '3f0f1a52-5b0c-4a53-9d3a-0d7c5a0c1a11', amount: 100000 };
+    for (const debt_type of ['LATE_RETURN', 'LOST_ACCESSORY', 'UNPAID_RENTAL']) {
+      await expect(validate(CreateDebtDto, { ...body, debt_type })).rejects.toThrow(BadRequestException);
+    }
+    for (const debt_type of ['DAMAGE_COMPENSATION', 'TRAFFIC_FINE', 'OTHER']) {
+      await expect(validate(CreateDebtDto, { ...body, debt_type })).resolves.toMatchObject({ debt_type });
+    }
+  });
+
+  it('khoản nhập tay ghi source ENTERED và trạm của người nhập', async () => {
+    const { service, plans } = makeService({
+      agreement_id: 'ag-1',
+      customer_id: 'c-1',
+      pickup_branch_id: 'br-A',
+      return_branch_id: 'br-B',
+    });
+    await service.create(
+      { customer_id: 'c-1', agreement_id: 'ag-1', debt_type: 'OTHER', amount: 100000 },
+      managerA,
+    );
+    expect(plans[0][0].values).toMatchObject({ source: 'ENTERED', branch_id: 'br-A' });
+  });
+
+  it('trạm nhận xe thực tế xem và thu được khoản nợ có branch_id của mình', async () => {
+    const debt = {
+      ...entered,
+      agreement_id: 'ag-B',
+      branch_id: 'br-A',
+      agreement: { pickup_branch_id: 'br-B', return_branch_id: 'br-B' },
+    };
+    const { service } = makeService(debt, { otherUnpaid: [debt] });
+
+    expect((await service.findOne('d-1', managerA)).debt_id).toBe('d-1');
+    expect((await service.findAll({}, managerA)).map((d) => d.debt_id)).toEqual(['d-1']);
+    expect(await service.getSummary(undefined, managerA)).toEqual({ total_unpaid_amount: 500000, count: 1 });
+    await expect(service.findOne('d-1', { role: 'STAFF', branch_id: 'br-C' })).rejects.toThrow(ForbiddenException);
+  });
+});
+
+describe('FE-ADMIN-19 + FIX-04: nợ nhập tay gắn hợp đồng và ảnh', () => {
+  const AG = '3f0f1a52-5b0c-4a53-9d3a-0d7c5a0c1a11';
+  const manager = { role: 'MANAGER', branch_id: 'br-A' };
+
+  function makeService(options: { debts?: any[]; signError?: boolean } = {}) {
+    const plans: any[][] = [];
+    const client = {
+      rpc: async (_fn: string, args: any) => {
+        plans.push(args.p_ops);
+        return { data: args.p_ops.map((op: any) => ({ debt_id: 'd-new', ...op.values })), error: null };
+      },
+      from: (table: string) => {
+        const row =
+          table === 'rental_agreements'
+            ? { agreement_id: AG, customer_id: 'c-1', pickup_branch_id: 'br-A', return_branch_id: 'br-B' }
+            : options.debts?.[0];
+        const chain: any = {
+          select: () => chain,
+          eq: () => chain,
+          order: () => chain,
+          single: async () => ({ data: row, error: null }),
+          then: (ok: any, fail: any) => Promise.resolve({ data: options.debts ?? [], error: null }).then(ok, fail),
+        };
+        return chain;
+      },
+    };
+    const storage = {
+      createSignedUploadUrl: jest.fn(async (bucket: string, path: string) => ({ bucket, path, signedUrl: 'https://up' })),
+      createSignedViewUrl: jest.fn(async (_bucket: string, path: string) => {
+        if (options.signError) throw new Error('storage down');
+        return /^https?:/.test(path) ? path : `https://view/${path}`;
+      }),
+    };
+    return { service: new DebtsService({ getClient: () => client } as any, storage as any), plans, storage };
+  }
+  const dto = { customer_id: 'c-1', debt_type: 'DAMAGE_COMPENSATION' as const, amount: 300000 };
+
+  it('MANAGER phải chọn hợp đồng, ADMIN thì không bắt buộc', async () => {
+    const { service, plans } = makeService();
+    await expect(service.create(dto, manager)).rejects.toThrow('Quản lý trạm phải chọn hợp đồng liên quan');
+    expect(plans).toHaveLength(0);
+    await service.create(dto, { role: 'ADMIN' });
+    await service.create({ ...dto, agreement_id: AG }, manager);
+    expect(plans).toHaveLength(2);
+  });
+
+  it('hợp đồng phải là của khách chịu nợ, kể cả khi ADMIN nhập', async () => {
+    const { service, plans } = makeService();
+    await expect(
+      service.create({ ...dto, customer_id: 'c-2', agreement_id: AG }, { role: 'ADMIN' }),
+    ).rejects.toThrow('Hợp đồng này không phải của khách hàng đã chọn');
+    expect(plans).toHaveLength(0);
+  });
+
+  it('ảnh bằng chứng chỉ nhận đường dẫn trong thư mục của hợp đồng hoặc URL', async () => {
+    const { service, plans } = makeService();
+    const create = (evidence_url: string, agreement_id: string | undefined = AG) =>
+      service.create({ ...dto, agreement_id, evidence_url }, { role: 'ADMIN' });
+
+    await expect(create('data:image/png;base64,AAAA')).rejects.toThrow(BadRequestException);
+    await expect(create('hop-dong-khac/debt-1.jpg')).rejects.toThrow(BadRequestException);
+    await expect(
+      service.create({ ...dto, evidence_url: `${AG}/debt-1.jpg` }, { role: 'ADMIN' }),
+    ).rejects.toThrow(BadRequestException);
+    expect(plans).toHaveLength(0);
+
+    await create(`${AG}/debt-1.jpg`);
+    await create('https://csgt.vn/anh.jpg');
+    expect(plans.map((ops) => ops[0].values.evidence_url)).toEqual([`${AG}/debt-1.jpg`, 'https://csgt.vn/anh.jpg']);
+  });
+
+  it('cấp link tải ảnh vào thư mục của hợp đồng, chặn trạm không liên quan', async () => {
+    const { service, storage } = makeService();
+    const res = await service.createEvidenceUploadUrl({ agreement_id: AG, content_type: 'image/jpeg' }, manager);
+    expect(res.path.startsWith(`${AG}/debt-`)).toBe(true);
+    expect(storage.createSignedUploadUrl).toHaveBeenCalledWith('incident-photos', res.path);
+    await expect(
+      service.createEvidenceUploadUrl({ agreement_id: AG }, { role: 'MANAGER', branch_id: 'br-C' }),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('danh sách và chi tiết trả link xem ảnh có thời hạn; lỗi ký ảnh không làm hỏng danh sách', async () => {
+    const debts = [
+      { debt_id: 'd-1', customer_id: 'c-1', evidence_url: `${AG}/debt-1.jpg` },
+      { debt_id: 'd-2', customer_id: 'c-1', evidence_url: null },
+    ];
+    const { service } = makeService({ debts });
+    expect((await service.findAll()).map((d) => d.evidence_view_url)).toEqual([`https://view/${AG}/debt-1.jpg`, undefined]);
+    expect((await service.findOne('d-1')).evidence_view_url).toBe(`https://view/${AG}/debt-1.jpg`);
+
+    const broken = makeService({ debts, signError: true });
+    expect((await broken.service.findAll())[0].evidence_view_url).toBeNull();
   });
 });

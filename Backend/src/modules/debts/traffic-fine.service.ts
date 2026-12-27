@@ -282,6 +282,7 @@ export class TrafficFineService {
       provider_violation_id: violation.violation_code,
       violated_at: violatedAt,
       status: 'UNPAID',
+      source: 'RULE',
     });
     if (error) {
       throw new Error(error.message);

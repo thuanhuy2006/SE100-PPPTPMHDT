@@ -138,6 +138,12 @@ describe('TrafficFineService – BE2-06 & BE2-10 (Phạt nguội tự động)',
     expect(db.customers[0].is_restricted).toBe(true);
   });
 
+  it('quét phạt nguội ghi source RULE', async () => {
+    const { service, db } = makeService();
+    await service.scanAndSyncTrafficFines();
+    expect(db.receivable_debts[0].source).toBe('RULE');
+  });
+
   it('Hạn thanh toán = hôm nay + 7 ngày', async () => {
     const { service, db } = makeService();
     await service.scanAndSyncTrafficFines();

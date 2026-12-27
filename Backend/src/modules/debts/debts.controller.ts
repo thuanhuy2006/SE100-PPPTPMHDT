@@ -1,9 +1,11 @@
-import { Controller, Get, Post, Put, Delete, Body, Param, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Put, Body, Param, Query, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { DebtsService } from './debts.service';
 import { TrafficFineService } from './traffic-fine.service';
 import { CreateDebtDto } from './dto/create-debt.dto';
 import { UpdateDebtDto } from './dto/update-debt.dto';
+import { CancelDebtDto } from './dto/cancel-debt.dto';
+import { DebtEvidenceUploadUrlDto } from './dto/debt-evidence-upload-url.dto';
 import { JwtAuthGuard } from '../../core/auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../../core/auth/guards/roles.guard';
 import { Roles } from '../../core/auth/decorators/roles.decorator';
@@ -69,26 +71,34 @@ export class DebtsController {
   @Post()
   @Roles('ADMIN', 'MANAGER')
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Tạo khoản công nợ mới (Admin / Quản lý trạm)' })
+  @ApiOperation({ summary: 'Nhập khoản công nợ: bồi thường, phạt nguội hoặc khác (ADMIN, MANAGER)' })
   async create(@Body() dto: CreateDebtDto, @CurrentUser() user: any) {
     return this.debtsService.create(dto, user);
+  }
+
+  @Post('evidence/upload-url')
+  @Roles('ADMIN', 'MANAGER')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Cấp link tải ảnh bằng chứng của khoản nợ vào thư mục của hợp đồng (ADMIN, MANAGER)' })
+  async createEvidenceUploadUrl(@Body() dto: DebtEvidenceUploadUrlDto, @CurrentUser() user: any) {
+    return this.debtsService.createEvidenceUploadUrl(dto, user);
   }
 
   @Put(':id')
   @Roles('ADMIN', 'MANAGER')
   @ApiBearerAuth()
   @ApiOperation({
-    summary: 'Cập nhật thông tin khoản nợ (không cho đặt PAID trực tiếp — phải thu qua POST /payments)',
+    summary: 'Sửa mô tả, ảnh bằng chứng của khoản nợ chưa thu (không sửa số tiền, loại, hạn, trạng thái)',
   })
   async update(@Param('id') id: string, @Body() dto: UpdateDebtDto, @CurrentUser() user: any) {
     return this.debtsService.update(id, dto, user);
   }
 
-  @Delete(':id')
-  @Roles('ADMIN', 'MANAGER')
+  @Post(':id/cancel')
+  @Roles('ADMIN')
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Hủy (xóa mềm) khoản công nợ, tự mở khóa khách nếu hết nợ' })
-  async remove(@Param('id') id: string, @CurrentUser() user: any) {
-    return this.debtsService.cancel(id, user);
+  @ApiOperation({ summary: 'Hủy khoản nợ nhập sai, bắt buộc có lý do; tự mở khóa khách nếu hết nợ (ADMIN)' })
+  async cancel(@Param('id') id: string, @Body() dto: CancelDebtDto) {
+    return this.debtsService.cancel(id, dto);
   }
 }
