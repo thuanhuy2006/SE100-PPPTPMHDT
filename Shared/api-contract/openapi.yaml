@@ -1332,6 +1332,9 @@ paths:
         A new expected_pickup_at in the past returns 400 (BE1-18).
         If the new price is below what the customer already paid, the overpaid part is recorded as a
         PENDING REFUND transaction and returned as `refund_amount`.
+        When the pickup branch or dates change, an assigned vehicle that no longer fits (other branch,
+        clashing schedule) is unassigned and released. Availability is re-checked under the same
+        booking lock as createBooking (fn_create_booking_locked); a slot taken meanwhile returns 409 (BE1-19).
       operationId: modifyBooking
       security:
         - bearerAuth: []

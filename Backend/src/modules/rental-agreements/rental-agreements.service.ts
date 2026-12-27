@@ -32,6 +32,7 @@ import {
   selectBestPromotion,
   evaluateSinglePromotion,
   computeModificationDeposit,
+  computeExpectedVehicleBranch,
 } from './rental-domain.engine';
 import {
   assertBranchAccess,
@@ -786,7 +787,7 @@ export class RentalAgreementsService {
             'Xe vừa được khách khác đặt trong lúc bạn xử lý, không còn đủ xe cho đơn này. Vui lòng chọn lại.',
           );
         }
-        throw new BadRequestException(`Không thể tạo hợp đồng thuê: ${message}`);
+        throw new BadRequestException(`Không thể ghi hợp đồng thuê: ${message}`);
       }
       if (!this.warnedMissingBookingRpc) {
         this.warnedMissingBookingRpc = true;
@@ -917,7 +918,12 @@ export class RentalAgreementsService {
       newReturnAt,
     );
 
-    // Check slot availability excluding THIS agreementId so it doesn't block itself
+    // Check slot availability excluding THIS agreementId so it doesn't block itself.
+    // [BE1-19] Một lần đọc cho mọi dòng xe, và kết quả được kiểm tra lại trong khóa lúc ghi
+    // (fn_create_booking_locked) như lúc tạo đơn. known_agreement_ids có cả đơn này nên các
+    // hạng mục cũ của chính đơn không bị tính là đơn mới chen vào.
+    const snapshot = await this.loadSchedulingSnapshot(agreementId);
+    const slotChecks: any[] = [];
     for (const [modelId, qty] of modelCounts.entries()) {
       const avail = await this.checkModelAvailability(
         newPickupBranchId,
@@ -925,8 +931,18 @@ export class RentalAgreementsService {
         newPickupAt,
         newReturnAt,
         qty,
-        { excludeAgreementId: agreementId, bufferDays },
+        { excludeAgreementId: agreementId, bufferDays, snapshot },
       );
+      slotChecks.push({
+        branch_id: newPickupBranchId,
+        model_id: modelId,
+        pickup_at: newPickupAt,
+        return_at: newReturnAt,
+        buffer_days: bufferDays,
+        quantity: qty,
+        remaining_slots: avail.remainingSlots,
+        known_agreement_ids: Array.from(new Set([...snapshot.agreementIds, agreementId])),
+      });
       if (!avail.available) {
         throw new ConflictException(
           `Xe ${modelMap.get(modelId)?.model_name || modelId} không còn đủ chỗ để chỉnh sửa đơn đặt`,
@@ -1054,12 +1070,40 @@ export class RentalAgreementsService {
         });
       }
     } else {
+      // [BE1-19] Giữ xe đã gán chỉ khi xe vẫn hợp lệ với chi nhánh và khung giờ mới;
+      // ngược lại bỏ gán và nhả xe (nhân viên gán lại lúc giao xe).
+      const scheduleChanged =
+        newPickupBranchId !== agreement.pickup_branch_id ||
+        newPickupAt !== agreement.expected_pickup_at ||
+        newReturnAt !== agreement.expected_return_at;
+      const vehicleById = new Map<string, any>(snapshot.vehicles.map((v: any) => [v.vehicle_id, v]));
       for (const oldItem of activeOldItems) {
+        const values: Record<string, any> = { rental_days: rentalDays };
+        if (oldItem.vehicle_id && scheduleChanged) {
+          const vehicle = vehicleById.get(oldItem.vehicle_id);
+          const fit = vehicle
+            ? computeExpectedVehicleBranch(vehicle, snapshot.intervals, newPickupAt, newReturnAt, bufferDays)
+            : { availableForWindow: false, expectedBranchId: null };
+          const stillValid =
+            !!vehicle &&
+            vehicle.model_id === oldItem.model_id &&
+            fit.availableForWindow &&
+            fit.expectedBranchId === newPickupBranchId;
+          if (!stillValid) {
+            values.vehicle_id = null;
+            ops.push({
+              op: 'update',
+              table: 'vehicles',
+              match: { vehicle_id: oldItem.vehicle_id, status: { in: ['RESERVED', 'AVAILABLE'] } },
+              values: { status: 'AVAILABLE' },
+            });
+          }
+        }
         ops.push({
           op: 'update',
           table: 'rental_agreement_items',
           match: { item_id: oldItem.item_id },
-          values: { rental_days: rentalDays },
+          values,
         });
       }
     }
@@ -1083,7 +1127,7 @@ export class RentalAgreementsService {
       });
     }
 
-    await applyWritePlan(client, ops);
+    await this.persistBookingLocked(slotChecks, ops);
 
     return {
       message: 'Chỉnh sửa đơn đặt thành công',

@@ -1597,4 +1597,80 @@ describe('RentalAgreementsService', () => {
       assert.equal(mock.db.payment_transactions.filter((t: any) => t.transaction_type === 'REFUND').length, 0);
     });
   });
+  describe('BE1-19: modifyBooking re-checks assigned vehicles and writes under the booking lock', () => {
+    const svc = (mock: ReturnType<typeof createMockSupabase>, client?: any) =>
+      new RentalAgreementsService(
+        client ? ({ getClient: () => client } as any) : (mock.supabaseService as any),
+        mock.promotionsService as any,
+        mock.customersService as any,
+      );
+    const confirmed = (extra: any = {}) =>
+      createMockSupabase({
+        rental_agreements: [
+          {
+            agreement_id: 'ag-m', customer_id: 'cust-1', pickup_branch_id: 'bA', return_branch_id: 'bA',
+            expected_pickup_at: '2026-11-10T01:00:00Z', expected_return_at: '2026-11-12T01:00:00Z',
+            total_rental_amount: 300000, discount_amount: 0, deposit_amount: 0, remaining_amount: 300000,
+            payment_status: 'UNPAID', status: 'CONFIRMED', ...extra,
+          },
+        ],
+        rental_agreement_items: [
+          { item_id: 'it-m', agreement_id: 'ag-m', model_id: 'm-vision', vehicle_id: 'v-vis-1', daily_price: 150000, rental_days: 2, status: 'RESERVED' },
+        ],
+      });
+
+    it('drops the assigned vehicle when the pickup branch changes, and keeps it when only the note changes', async () => {
+      const mock = confirmed();
+      mock.db.vehicles.find((v) => v.vehicle_id === 'v-vis-1')!.status = 'RESERVED';
+      await svc(mock).modifyBooking('ag-m', { pickup_branch_id: 'bB', return_branch_id: 'bB' });
+      assert.equal(mock.db.rental_agreement_items[0].vehicle_id, null);
+      assert.equal(mock.db.vehicles.find((v) => v.vehicle_id === 'v-vis-1')!.status, 'AVAILABLE');
+
+      const mock2 = confirmed();
+      await svc(mock2).modifyBooking('ag-m', { note: 'gọi trước khi giao' });
+      assert.equal(mock2.db.rental_agreement_items[0].vehicle_id, 'v-vis-1');
+    });
+
+    it('drops the assigned vehicle when the new dates clash with another booking of that vehicle', async () => {
+      const mock = confirmed();
+      mock.db.rental_agreements.push({
+        agreement_id: 'ag-other', customer_id: 'cust-2', pickup_branch_id: 'bA', return_branch_id: 'bA',
+        expected_pickup_at: '2026-11-20T01:00:00Z', expected_return_at: '2026-11-22T01:00:00Z', status: 'CONFIRMED',
+      });
+      mock.db.rental_agreement_items.push({
+        item_id: 'it-other', agreement_id: 'ag-other', model_id: 'm-vision', vehicle_id: 'v-vis-1', daily_price: 150000, rental_days: 2, status: 'RESERVED',
+      });
+      mock.db.vehicles.push({ vehicle_id: 'v-vis-2', model_id: 'm-vision', current_branch_id: 'bA', license_plate: '49-B1 444.44', odometer: 100, last_maintenance_odo: 0, maintenance_interval_km: 5000, insurance_expiry_date: '2027-12-31', status: 'AVAILABLE' });
+
+      await svc(mock).modifyBooking('ag-m', {
+        expected_pickup_at: '2026-11-19T01:00:00Z',
+        expected_return_at: '2026-11-21T01:00:00Z',
+      });
+      assert.equal(mock.db.rental_agreement_items.find((i) => i.item_id === 'it-m')!.vehicle_id, null);
+    });
+
+    it('sends slot checks to the locked booking RPC, and a slot taken meanwhile becomes 409', async () => {
+      const mock = confirmed();
+      const calls: any[] = [];
+      const client = {
+        ...mock.supabaseService.getClient(),
+        rpc: async (fn: string, args: any) => {
+          calls.push({ fn, args });
+          return { data: null, error: { message: 'BOOKING_SLOT_TAKEN: model m-vision at branch bA has 1 slot(s) left' } };
+        },
+      };
+      await assert.rejects(
+        () => svc(mock, client).modifyBooking('ag-m', { expected_return_at: '2026-11-13T01:00:00Z' }),
+        ConflictException,
+      );
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].fn, 'fn_create_booking_locked');
+      const check = calls[0].args.p_slot_checks[0];
+      assert.equal(check.branch_id, 'bA');
+      assert.equal(check.model_id, 'm-vision');
+      assert.ok(check.known_agreement_ids.includes('ag-m'));
+      // Không ghi gì khi khóa báo hết chỗ
+      assert.equal(mock.db.rental_agreements[0].expected_return_at, '2026-11-12T01:00:00Z');
+    });
+  });
 });
