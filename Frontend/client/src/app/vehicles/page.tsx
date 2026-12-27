@@ -9,7 +9,7 @@ import Footer from '@/components/Footer';
 import DateTimeField from '@/components/DateTimeField';
 import ModelImage from '@/components/ModelImage';
 import AvailabilityResult, { SoldOutDialog } from '@/components/AvailabilityResult';
-import { checkAvailability, fetchBranches, fetchVehicleModels, Branch, VehicleModel } from '@/services/api';
+import { checkAvailability, checkAvailabilityAnyBranch, fetchBranches, fetchVehicleModels, Branch, VehicleModel } from '@/services/api';
 import type { AvailabilityCheckResponse } from '@shared/types';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { localized } from '@/lib/localized';
@@ -75,32 +75,36 @@ function VehiclesContent() {
       setError(v.errInvalidTime);
       return;
     }
-    const branchIds = branchId ? [branchId] : branches.map((b) => b.branch_id);
-    if (branchIds.length === 0 || models.length === 0) return;
+    const branchIds = branches.map((b) => b.branch_id);
+    if ((!branchId && branchIds.length === 0) || models.length === 0) return;
     setSearching(true);
     const pickupISO = new Date(pickupAt).toISOString();
     const returnISO = new Date(returnAt).toISOString();
     try {
-      const entries = await Promise.all(
-        models.map(async (m) => {
-          const results = (
-            await Promise.all(
-              branchIds.map((b) => checkAvailability(b, m.model_id, pickupISO, returnISO).catch(() => null)),
-            )
-          ).filter((r): r is AvailabilityCheckResponse => !!r);
-          if (results.length === 0) return null;
-          if (results.length === 1) return [m.model_id, results[0]] as const;
-          // "Tất cả" trạm: còn xe nếu có ít nhất một trạm còn; cộng dồn số suất.
-          const merged: AvailabilityCheckResponse = {
-            available: results.some((r) => r.available),
-            remainingSlots: results.reduce((sum, r) => sum + r.remainingSlots, 0),
-          };
-          return [m.model_id, merged] as const;
-        }),
+      const results = await Promise.allSettled(
+        models.map((m) =>
+          branchId
+            ? checkAvailability(branchId, m.model_id, pickupISO, returnISO)
+            : checkAvailabilityAnyBranch(branchIds, m.model_id, pickupISO, returnISO),
+        ),
       );
-      setAvailability(
-        Object.fromEntries(entries.filter((e): e is NonNullable<typeof e> => !!e)),
-      );
+      const found: Record<string, AvailabilityCheckResponse> = {};
+      const failed: string[] = [];
+      let reason = '';
+      results.forEach((r, i) => {
+        if (r.status === 'fulfilled') {
+          found[models[i].model_id] = r.value;
+        } else {
+          failed.push(models[i].model_name);
+          reason = r.reason instanceof Error ? r.reason.message : String(r.reason);
+        }
+      });
+      setAvailability(found);
+      if (failed.length > 0) {
+        setError(
+          failed.length === models.length ? v.errSearchAll(reason) : v.errSearchSome(failed.join(', '), reason),
+        );
+      }
     } finally {
       setSearching(false);
     }
@@ -413,6 +417,7 @@ function VehiclesContent() {
                     {availability[m.model_id] && (
                       <AvailabilityResult
                         result={availability[m.model_id]}
+                        allBranches={!pickupBranch}
                         onPickModel={pickModel}
                         onPickBranch={(id) => {
                           setPickupBranch(id);
@@ -476,6 +481,7 @@ function VehiclesContent() {
       {soldOut && (
         <SoldOutDialog
           result={soldOut.result}
+          allBranches={!pickupBranch}
           onClose={() => setSoldOut(null)}
           onPickModel={(id) => router.push(bookingHref(id))}
           onPickBranch={(id) => router.push(bookingHref(soldOut.modelId, id))}

@@ -11,7 +11,7 @@
  * 2. [done] Specifications Table:
  *    - Brand, Displacement (cc), Transmission Type, Fuel type.
  * 3. [done] Deposit & Policy notice:
- *    - Cọc trước 30% giữ xe online qua VNPAY / Chuyển khoản.
+ *    - Cọc trước 30% giữ xe online qua VNPAY.
  *    - Đền bù trầy xước theo bảng giá niêm yết của hãng.
  * 4. [done] Free included accessories:
  *    - 2 Mũ bảo hiểm 1/2 đạt chuẩn CR.

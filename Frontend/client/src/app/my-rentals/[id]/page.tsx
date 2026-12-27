@@ -397,16 +397,21 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
   const depositPaid = ag.payment_status === 'DEPOSITED' || ag.payment_status === 'FULLY_PAID';
   const phone = ag.pickup_branch?.phone;
   const returnPhone = ag.return_branch?.phone;
-  const canCancel = ag.status === 'PENDING_DEPOSIT' || ag.status === 'CONFIRMED';
+  const beforePickup = ag.status === 'PENDING_DEPOSIT' || ag.status === 'CONFIRMED';
+  const canCancel = beforePickup;
   const row = 'flex justify-between gap-4';
 
   const canModify =
-    (ag.status === 'PENDING_DEPOSIT' || ag.status === 'CONFIRMED') &&
+    beforePickup &&
     new Date(ag.expected_pickup_at) > new Date();
   const canExtend = ag.status === 'CHECKED_OUT';
 
-  const handlePay = async (type: 'DEPOSIT' | 'RENTAL_PAYMENT', amount: number) => {
-    const res = await startVnPayPayment({ transaction_type: type, amount, agreement_id: ag.agreement_id });
+  const handlePay = async (amount: number) => {
+    const res = await startVnPayPayment({
+      transaction_type: 'RENTAL_PAYMENT',
+      amount,
+      agreement_id: ag.agreement_id,
+    });
     if (res.paymentUrl) {
       sessionStorage.setItem('vnpay_agreement_id', ag.agreement_id);
       window.location.href = res.paymentUrl;
@@ -501,7 +506,7 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
       )}
 
       {modal === 'modify' && (
-        <ModifyBookingModal ag={ag} onClose={() => setModal(null)} onChanged={load} onPay={handlePay} />
+        <ModifyBookingModal ag={ag} onClose={() => setModal(null)} onChanged={load} />
       )}
       {modal === 'extend' && (
         <ExtendRentalModal ag={ag} onClose={() => setModal(null)} onChanged={load} onPay={handlePay} />
@@ -633,7 +638,7 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
                   <dt className="font-bold text-[#12a05c]">{td.fullyPaid}</dt>
                 ) : (
                   <>
-                    <dt className="font-bold">{td.remaining}</dt>
+                    <dt className="font-bold">{beforePickup ? td.remainingAtPickup : td.remaining}</dt>
                     <dd className="font-bold text-[#141419]">
                       {formatMoney(ag.remaining_amount + penalties)}
                     </dd>

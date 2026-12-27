@@ -27,7 +27,8 @@ import type {
 } from '@shared/types';
 import { createClient } from '@supabase/supabase-js';
 import { getDictionary } from '@/i18n/LanguageContext';
-import { apiClient } from './api-client';
+import { isPromotionLive } from '@/lib/promotion';
+import { apiClient, decodeJwt, getFreshAuthToken } from './api-client';
 import { IS_DEMO_MODE, hydrateAgreement, loadDemoDb, makeDemoId, saveDemoDb } from './demo-store';
 import { MOCK_PROMOTIONS } from '../../../mock-data';
 
@@ -49,6 +50,8 @@ export interface User {
 
 export interface AuthResponse {
   access_token: string;
+  /** Không có ở chế độ demo. */
+  refresh_token?: string;
   user: User;
   message?: string;
 }
@@ -168,6 +171,32 @@ export async function checkAvailability(
     quantity: String(quantity),
   });
   return apiClient<AvailabilityCheckResponse>(`/rental-agreements/check-availability?${query}`);
+}
+
+/**
+ * Tra một dòng xe ở mọi trạm. Backend chỉ nhận từng trạm, nhưng khi trạm đó hết xe thì trả luôn các trạm
+ * khác còn xe, nên một lần gọi là đủ. Trạm đầu còn xe thì `remainingSlots` chỉ là số của trạm đó.
+ */
+export async function checkAvailabilityAnyBranch(
+  branchIds: string[],
+  modelId: string,
+  pickupAt: string,
+  returnAt: string,
+): Promise<AvailabilityCheckResponse> {
+  if (IS_DEMO_MODE) {
+    const results = await Promise.all(branchIds.map((b) => checkAvailability(b, modelId, pickupAt, returnAt)));
+    return {
+      available: results.some((r) => r.available),
+      remainingSlots: results.reduce((sum, r) => sum + r.remainingSlots, 0),
+    };
+  }
+  const first = await checkAvailability(branchIds[0], modelId, pickupAt, returnAt);
+  if (first.available) return { available: true, remainingSlots: first.remainingSlots };
+  const others = first.alternatives?.alternativeBranches ?? [];
+  return {
+    available: others.length > 0,
+    remainingSlots: others.reduce((sum, b) => sum + b.remainingSlots, 0),
+  };
 }
 
 export async function createBooking(payload: CreateBookingDto): Promise<BookingResponse> {
@@ -386,8 +415,9 @@ export async function modifyBooking(
       0,
     );
     const net = Math.max(0, total - ag.discount_amount);
-    const deposit = Math.round(net * 0.3);
-    const additional = ag.status === 'CONFIRMED' ? Math.max(0, deposit - ag.deposit_amount) : 0;
+    // Như backend: đơn đã cọc giữ nguyên tiền cọc, chênh lệch vào phần còn lại hoặc khoản chờ hoàn.
+    const deposit = ag.status === 'CONFIRMED' ? ag.deposit_amount : Math.round(net * 0.3);
+    const remaining = Math.max(0, net - deposit);
     Object.assign(ag, {
       pickup_branch_id: dto.pickup_branch_id || ag.pickup_branch_id,
       return_branch_id: dto.return_branch_id || ag.return_branch_id,
@@ -395,7 +425,7 @@ export async function modifyBooking(
       expected_return_at: returnAt,
       total_rental_amount: total,
       deposit_amount: deposit,
-      remaining_amount: net - deposit,
+      remaining_amount: remaining,
     });
     ag.items = modelIds.map((model_id, idx) => ({
       ...(ag.items?.[idx] ?? {
@@ -417,8 +447,9 @@ export async function modifyBooking(
       total_rental_amount: total,
       discount_amount: ag.discount_amount,
       deposit_amount: deposit,
-      additional_deposit_required: additional,
-      remaining_amount: net - deposit,
+      additional_deposit_required: 0,
+      remaining_amount: remaining,
+      refund_amount: Math.max(0, deposit - net),
     };
   }
   return apiClient<ModifyBookingResponse>(`/rental-agreements/${agreementId}/modify`, {
@@ -468,19 +499,10 @@ export async function extendRental(
 // PROMOTIONS
 // ---------------------------------------------------------
 
-function isPromotionLive(p: Promotion, now = Date.now()): boolean {
-  return (
-    p.status === 'ACTIVE' &&
-    new Date(p.start_date).getTime() <= now &&
-    new Date(p.end_date).getTime() >= now &&
-    (!p.usage_limit || p.used_count < p.usage_limit)
-  );
-}
-
 /** Danh sách mã khuyến mãi đang hiệu lực (dùng để tự động chọn mã giảm nhiều nhất). */
 export async function fetchActivePromotions(): Promise<Promotion[]> {
   const list = IS_DEMO_MODE ? MOCK_PROMOTIONS : await apiClient<Promotion[]>('/promotions');
-  return list.filter((p) => isPromotionLive(p));
+  return list.filter(isPromotionLive);
 }
 
 function demoCalcPromotion(dto: ApplyPromotionDto): PromotionCalculationResponse {
@@ -576,13 +598,13 @@ export async function extractDocumentOcr(
 export const KYC_BUCKET = 'kyc-documents';
 
 /** Supabase client chạy bằng JWT của khách (RLS Storage giới hạn theo thư mục auth.uid()). */
-function userSupabase() {
+async function userSupabase() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  const token = typeof window !== 'undefined' ? localStorage.getItem('auth_token') : null;
+  const token = await getFreshAuthToken();
   if (!url || !anonKey) throw new Error(errors().supabaseNotConfigured);
   if (!token) throw new Error(errors().loginToUpload);
-  const uid: string = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).sub;
+  const uid = decodeJwt(token).sub;
   const client = createClient(url, anonKey, {
     global: { headers: { Authorization: `Bearer ${token}` } },
     auth: { persistSession: false, autoRefreshToken: false },
@@ -596,7 +618,7 @@ function userSupabase() {
  */
 export async function uploadKycImage(file: File, slot: string): Promise<string> {
   if (IS_DEMO_MODE) return `demo-upload/${file.name}`;
-  const { client, uid } = userSupabase();
+  const { client, uid } = await userSupabase();
   const ext = file.name.split('.').pop() || 'jpg';
   const path = `${uid}/${slot}-${Date.now()}.${ext}`;
   const { error } = await client.storage.from(KYC_BUCKET).upload(path, file, { upsert: true, contentType: file.type });
@@ -608,7 +630,7 @@ export async function uploadKycImage(file: File, slot: string): Promise<string> 
 export async function getKycImageUrl(pathOrUrl: string): Promise<string | null> {
   if (!pathOrUrl || pathOrUrl.startsWith('demo-upload/')) return null;
   if (/^https?:\/\//.test(pathOrUrl)) return pathOrUrl;
-  const { client } = userSupabase();
+  const { client } = await userSupabase();
   const { data } = await client.storage.from(KYC_BUCKET).createSignedUrl(pathOrUrl, 3600);
   return data?.signedUrl ?? null;
 }

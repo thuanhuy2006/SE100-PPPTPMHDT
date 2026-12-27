@@ -5,13 +5,11 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   ArrowRight,
-  Building2,
   Check,
   CheckCircle2,
   Clock,
   CreditCard,
   Lock,
-  QrCode,
 } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
@@ -22,7 +20,6 @@ import { formatFullDateTime, formatMmSs, shortCode, useCountdown } from '@/lib/r
 import { getAgreementDetails, startVnPayPayment } from '@/services/api';
 import type { RentalAgreement } from '@shared/types';
 
-type PaymentMethod = 'BANK_QR' | 'VNPAY';
 const VNPAY_AGREEMENT_KEY = 'vnpay_agreement_id';
 
 export default function BookingPaymentPage({ params }: { params: { id: string } }) {
@@ -34,7 +31,6 @@ export default function BookingPaymentPage({ params }: { params: { id: string } 
 
   const [agreement, setAgreement] = useState<RentalAgreement | null>(null);
   const [loadError, setLoadError] = useState<string>('');
-  const [method, setMethod] = useState<PaymentMethod>('VNPAY');
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [isPaid, setIsPaid] = useState<boolean>(false);
   const [paymentError, setPaymentError] = useState<string>('');
@@ -195,7 +191,7 @@ export default function BookingPaymentPage({ params }: { params: { id: string } 
               <span className="text-xs font-bold uppercase tracking-wider text-[#ff8800]">
                 {tp.onlineDeposit}
               </span>
-              <h1 className="text-2xl font-bold text-[#141419]">{tp.chooseMethod}</h1>
+              <h1 className="text-2xl font-bold text-[#141419]">{tp.payViaVnpay}</h1>
             </div>
 
             {loadError ? (
@@ -226,75 +222,14 @@ export default function BookingPaymentPage({ params }: { params: { id: string } 
               </div>
             ) : (
               <>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <button
-                    type="button"
-                    onClick={() => setMethod('BANK_QR')}
-                    className={`p-4 rounded-2xl border-2 text-left transition flex items-start gap-3 ${
-                      method === 'BANK_QR'
-                        ? 'border-[#ffc709] bg-[#ffc709]/10'
-                        : 'border-[#ebebef] hover:border-[#ced4da]'
-                    }`}
-                  >
-                    <QrCode className="w-5 h-5 text-[#141419] shrink-0 mt-0.5" />
-                    <div>
-                      <p className="text-sm font-bold text-[#141419]">{tp.bankQr}</p>
-                      <p className="text-xs text-[#6a6a74] mt-0.5">{tp.staffConfirms}</p>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setMethod('VNPAY')}
-                    className={`p-4 rounded-2xl border-2 text-left transition flex items-start gap-3 ${
-                      method === 'VNPAY'
-                        ? 'border-[#ffc709] bg-[#ffc709]/10'
-                        : 'border-[#ebebef] hover:border-[#ced4da]'
-                    }`}
-                  >
-                    <CreditCard className="w-5 h-5 text-[#141419] shrink-0 mt-0.5" />
-                    <div>
-                      <p className="text-sm font-bold text-[#141419]">{tp.vnpayGate}</p>
-                      <p className="text-xs text-[#6a6a74] mt-0.5">{tp.cards}</p>
-                    </div>
-                  </button>
+                <div className="p-5 rounded-2xl border-2 border-[#ffc709] bg-[#ffc709]/10 flex items-start gap-3">
+                  <CreditCard className="w-5 h-5 text-[#141419] shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="text-sm font-bold text-[#141419]">{tp.vnpayGate}</p>
+                    <p className="text-xs text-[#6a6a74]">{tp.cards}</p>
+                    <p className="text-sm text-[#6a6a74] leading-relaxed pt-1">{tp.vnpayNote}</p>
+                  </div>
                 </div>
-
-                {method === 'BANK_QR' ? (
-                  <div className="p-5 rounded-2xl bg-[#fafafa] border border-[#ebebef] space-y-3 text-sm">
-                    <div className="flex items-center gap-2 font-bold text-[#141419]">
-                      <Building2 className="w-4 h-4 text-[#ff8800]" />
-                      {tp.quickTransfer}
-                    </div>
-                    <dl className="space-y-2 text-xs sm:text-sm">
-                      <div className="flex justify-between gap-2">
-                        <dt className="text-[#6a6a74]">{tp.bank}</dt>
-                        <dd className="font-bold text-[#141419]">Vietcombank</dd>
-                      </div>
-                      <div className="flex justify-between gap-2">
-                        <dt className="text-[#6a6a74]">{tp.accountNo}</dt>
-                        <dd className="font-mono font-bold text-[#141419]">1028 6688 9999</dd>
-                      </div>
-                      <div className="flex justify-between gap-2">
-                        <dt className="text-[#6a6a74]">{tp.accountName}</dt>
-                        <dd className="font-bold text-[#141419]">CONG TY MOTORENTAL VN</dd>
-                      </div>
-                      <div className="flex justify-between gap-2 pt-2 border-t border-[#ebebef]">
-                        <dt className="text-[#6a6a74]">{tp.transferContent}</dt>
-                        <dd className="font-mono font-bold text-[#ff8800]">
-                          MOTORENTAL {orderCode.replace('#', '')}
-                        </dd>
-                      </div>
-                    </dl>
-                    <p className="text-xs text-[#6a6a74] leading-relaxed">
-                      {tp.transferNote}
-                    </p>
-                  </div>
-                ) : (
-                  <div className="p-5 rounded-2xl bg-[#fafafa] border border-[#ebebef] text-sm text-[#6a6a74] leading-relaxed">
-                    {tp.vnpayNote}
-                  </div>
-                )}
 
                 {paymentError && (
                   <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
@@ -308,24 +243,15 @@ export default function BookingPaymentPage({ params }: { params: { id: string } 
                   </div>
                 )}
 
-                {method === 'VNPAY' ? (
-                  <button
-                    type="button"
-                    onClick={handleVnPay}
-                    disabled={isProcessing || !canPay}
-                    className="w-full h-13 py-3.5 rounded-xl bg-[#ffc709] hover:bg-[#f2ac00] disabled:bg-zinc-200 disabled:text-zinc-500 text-[#141419] font-bold text-sm uppercase tracking-wide shadow-sm transition inline-flex items-center justify-center gap-2"
-                  >
-                    <span>{isProcessing ? tp.initiating : tp.payNow}</span>
-                    {!isProcessing && <ArrowRight className="w-4 h-4" />}
-                  </button>
-                ) : (
-                  <Link
-                    href="/my-rentals"
-                    className="w-full py-3.5 rounded-xl bg-[#141419] text-[#ffc709] font-bold text-sm uppercase tracking-wide shadow-sm transition inline-flex items-center justify-center gap-2"
-                  >
-                    {tp.transferred}
-                  </Link>
-                )}
+                <button
+                  type="button"
+                  onClick={handleVnPay}
+                  disabled={isProcessing || !canPay}
+                  className="w-full h-13 py-3.5 rounded-xl bg-[#ffc709] hover:bg-[#f2ac00] disabled:bg-zinc-200 disabled:text-zinc-500 text-[#141419] font-bold text-sm uppercase tracking-wide shadow-sm transition inline-flex items-center justify-center gap-2"
+                >
+                  <span>{isProcessing ? tp.initiating : tp.payNow}</span>
+                  {!isProcessing && <ArrowRight className="w-4 h-4" />}
+                </button>
               </>
             )}
           </div>
