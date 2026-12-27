@@ -210,9 +210,9 @@ export default function HomePage() {
                 onSubmit={handleSearch}
                 className="bg-white rounded-b-2xl rounded-tr-2xl shadow-[0_24px_60px_rgba(0,0,0,0.32)] p-5 sm:p-6 space-y-4"
               >
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-end">
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_13.5rem_minmax(0,1fr)_13.5rem_9rem] gap-3.5 items-end">
                   {/* Pickup Branch */}
-                  <div className="md:col-span-3 space-y-1.5">
+                  <div className="space-y-1.5">
                     <label className="flex items-center gap-1.5 text-xs font-bold text-[#141419]">
                       <MapPin className="w-3.5 h-3.5 text-[#ff8800]" />
                       {h.pickupInfo}
@@ -235,7 +235,7 @@ export default function HomePage() {
                   </div>
 
                   {/* Pickup Date */}
-                  <div className="md:col-span-2 space-y-1.5">
+                  <div className="space-y-1.5">
                     <label className="flex items-center gap-1.5 text-xs font-bold text-[#141419]">
                       <CalendarDays className="w-3.5 h-3.5 text-[#ff8800]" />
                       {h.pickupDate}
@@ -253,7 +253,7 @@ export default function HomePage() {
                   </div>
 
                   {/* Return Branch */}
-                  <div className="md:col-span-3 space-y-1.5">
+                  <div className="space-y-1.5">
                     <label className="flex items-center gap-1.5 text-xs font-bold text-[#141419]">
                       <MapPin className="w-3.5 h-3.5 text-[#ff8800]" />
                       {h.returnInfo}
@@ -277,7 +277,7 @@ export default function HomePage() {
                   </div>
 
                   {/* Return Date */}
-                  <div className="md:col-span-2 space-y-1.5">
+                  <div className="space-y-1.5">
                     <label className="flex items-center gap-1.5 text-xs font-bold text-[#141419]">
                       <CalendarDays className="w-3.5 h-3.5 text-[#ff8800]" />
                       {h.returnDate}
@@ -295,7 +295,7 @@ export default function HomePage() {
                   </div>
 
                   {/* Submit CTA */}
-                  <div className="md:col-span-2">
+                  <div className="md:col-span-2 xl:col-span-1">
                     <button
                       type="submit"
                       className="w-full h-11 bg-[#ffc709] hover:bg-[#f2ac00] text-[#141419] font-bold text-sm rounded-lg shadow-sm transition"
