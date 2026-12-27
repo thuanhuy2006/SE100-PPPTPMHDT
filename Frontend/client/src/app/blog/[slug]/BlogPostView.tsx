@@ -4,15 +4,16 @@ import Link from 'next/link';
 import { ArrowLeft, ArrowRight, BookOpen, CalendarDays, List } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
-import { BLOG_POSTS, BlogPost, formatBlogDate } from '@/data/blogs';
+import { BLOG_POSTS, BlogPost, formatBlogDate, localizePost } from '@/data/blogs';
 import { useLanguage } from '@/i18n/LanguageContext';
 
-export default function BlogPostView({ post }: { post: BlogPost }) {
-  const { t } = useLanguage();
+export default function BlogPostView({ post: source }: { post: BlogPost }) {
+  const { t, lang } = useLanguage();
   const b = t.public.blog;
   const catLabel = (c: string) => b.categories[c] || c;
 
-  const related = BLOG_POSTS.filter((p) => p.slug !== post.slug);
+  const post = localizePost(source, lang);
+  const related = BLOG_POSTS.filter((p) => p.slug !== post.slug).map((p) => localizePost(p, lang));
 
   return (
     <div className="min-h-screen bg-[#fafafa] text-[#141419] flex flex-col">

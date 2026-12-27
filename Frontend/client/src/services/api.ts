@@ -26,6 +26,7 @@ import type {
   VnPayCallbackResult,
 } from '@shared/types';
 import { createClient } from '@supabase/supabase-js';
+import { getDictionary } from '@/i18n/LanguageContext';
 import { apiClient } from './api-client';
 import { IS_DEMO_MODE, hydrateAgreement, loadDemoDb, makeDemoId, saveDemoDb } from './demo-store';
 import { MOCK_PROMOTIONS } from '../../../mock-data';
@@ -51,6 +52,8 @@ export interface AuthResponse {
   user: User;
   message?: string;
 }
+
+const errors = () => getDictionary().common.apiErrors;
 
 const DEMO_SEEDS: Record<string, User> = {
   CUSTOMER_A1: {
@@ -116,7 +119,7 @@ export async function fetchVehicleModels(type?: string): Promise<VehicleModel[]>
 export async function fetchVehicleModelById(modelId: string): Promise<VehicleModel> {
   if (IS_DEMO_MODE) {
     const model = loadDemoDb().vehicleModels.find((m) => m.model_id === modelId);
-    if (!model) throw new Error('Không tìm thấy mẫu xe');
+    if (!model) throw new Error(errors().modelNotFound);
     return model;
   }
   return apiClient<VehicleModel>(`/vehicle-models/${modelId}`);
@@ -173,7 +176,7 @@ export async function createBooking(payload: CreateBookingDto): Promise<BookingR
     const customer = db.customers.find((c) => c.customer_id === payload.customer_id);
     if (customer?.is_restricted) {
       throw new Error(
-        'Tài khoản của bạn đang bị tạm khóa quyền đặt xe do còn công nợ chưa thanh toán. Vui lòng tất toán công nợ để tiếp tục.',
+        errors().bookingRestricted,
       );
     }
 
@@ -247,7 +250,7 @@ export async function getAgreementDetails(agreementId: string): Promise<RentalAg
   if (IS_DEMO_MODE) {
     const db = loadDemoDb();
     const ag = db.agreements.find((a) => a.agreement_id === agreementId);
-    if (!ag) throw new Error(`Không tìm thấy đơn thuê ${agreementId}`);
+    if (!ag) throw new Error(errors().rentalNotFound(agreementId));
     return hydrateAgreement(db, ag);
   }
   return apiClient<RentalAgreement>(`/rental-agreements/${agreementId}`);
@@ -291,16 +294,16 @@ export async function startVnPayPayment(params: {
     const db = loadDemoDb();
     if (params.transaction_type === 'DEPOSIT' && params.agreement_id) {
       const ag = db.agreements.find((a) => a.agreement_id === params.agreement_id);
-      if (!ag) throw new Error(`Không tìm thấy đơn thuê ${params.agreement_id}`);
+      if (!ag) throw new Error(errors().rentalNotFound(params.agreement_id));
       if (ag.status !== 'PENDING_DEPOSIT') {
-        throw new Error('Đơn thuê không còn ở trạng thái Chờ đặt cọc.');
+        throw new Error(errors().notAwaitingDeposit);
       }
       ag.status = 'CONFIRMED';
       ag.payment_status = 'DEPOSITED';
       ag.booking_expires_at = null;
     } else if (params.transaction_type === 'DEBT_PAYMENT' && params.debt_id) {
       const debt = db.debts.find((d) => d.debt_id === params.debt_id);
-      if (!debt) throw new Error('Không tìm thấy khoản nợ');
+      if (!debt) throw new Error(errors().debtNotFound);
       debt.status = 'PAID';
       const stillOwes = db.debts.some((d) => d.customer_id === debt.customer_id && d.status === 'UNPAID');
       const customer = db.customers.find((c) => c.customer_id === debt.customer_id);
@@ -342,9 +345,9 @@ export async function cancelBooking(
   if (IS_DEMO_MODE) {
     const db = loadDemoDb();
     const ag = db.agreements.find((a) => a.agreement_id === agreementId);
-    if (!ag) throw new Error(`Không tìm thấy đơn thuê ${agreementId}`);
+    if (!ag) throw new Error(errors().rentalNotFound(agreementId));
     if (!['PENDING_DEPOSIT', 'CONFIRMED'].includes(ag.status)) {
-      throw new Error('Chỉ có thể hủy đơn ở trạng thái Chờ cọc hoặc Sắp nhận');
+      throw new Error(errors().cannotCancel);
     }
     ag.status = 'CANCELLED';
     ag.cancel_reason = cancelReason;
@@ -370,9 +373,9 @@ export async function modifyBooking(
   if (IS_DEMO_MODE) {
     const db = loadDemoDb();
     const ag = db.agreements.find((a) => a.agreement_id === agreementId);
-    if (!ag) throw new Error(`Không tìm thấy đơn thuê ${agreementId}`);
+    if (!ag) throw new Error(errors().rentalNotFound(agreementId));
     if (!['PENDING_DEPOSIT', 'CONFIRMED'].includes(ag.status)) {
-      throw new Error('Chỉ có thể sửa đơn ở trạng thái Chờ cọc hoặc Sắp nhận');
+      throw new Error(errors().cannotModify);
     }
     const pickupAt = dto.expected_pickup_at || ag.expected_pickup_at;
     const returnAt = dto.expected_return_at || ag.expected_return_at;
@@ -432,12 +435,12 @@ export async function extendRental(
   if (IS_DEMO_MODE) {
     const db = loadDemoDb();
     const ag = db.agreements.find((a) => a.agreement_id === agreementId);
-    if (!ag) throw new Error(`Không tìm thấy đơn thuê ${agreementId}`);
-    if (ag.status !== 'CHECKED_OUT') throw new Error('Chỉ gia hạn được đơn đang thuê (CHECKED_OUT)');
+    if (!ag) throw new Error(errors().rentalNotFound(agreementId));
+    if (ag.status !== 'CHECKED_OUT') throw new Error(errors().cannotExtend);
     const extraDays = Math.ceil(
       (new Date(dto.new_expected_return_at).getTime() - new Date(ag.expected_return_at).getTime()) / DAY_MS,
     );
-    if (extraDays <= 0) throw new Error('Ngày trả mới phải sau ngày trả hiện tại');
+    if (extraDays <= 0) throw new Error(errors().returnNotLater);
     const additional = (ag.items || []).reduce((sum, it) => sum + it.daily_price * extraDays, 0);
     for (const it of ag.items || []) it.rental_days += extraDays;
     ag.expected_return_at = dto.new_expected_return_at;
@@ -483,12 +486,12 @@ export async function fetchActivePromotions(): Promise<Promotion[]> {
 function demoCalcPromotion(dto: ApplyPromotionDto): PromotionCalculationResponse {
   const code = dto.code.trim().toUpperCase();
   const promo = MOCK_PROMOTIONS.find((p) => p.code.toUpperCase() === code && p.status === 'ACTIVE');
-  if (!promo) throw new Error('Mã khuyến mãi không tồn tại hoặc đã hết hạn');
+  if (!promo) throw new Error(errors().promoInvalid);
   if (promo.min_rental_days && (dto.rental_days ?? 0) < promo.min_rental_days) {
-    throw new Error(`Mã chỉ áp dụng cho đơn thuê từ ${promo.min_rental_days} ngày`);
+    throw new Error(errors().promoMinDays(promo.min_rental_days));
   }
   if (promo.min_rental_amount && dto.total_rental_amount < promo.min_rental_amount) {
-    throw new Error('Đơn thuê chưa đạt giá trị tối thiểu để áp dụng mã');
+    throw new Error(errors().promoBelowMinimum);
   }
   const raw =
     promo.discount_type === 'PERCENTAGE'
@@ -526,7 +529,7 @@ export async function fetchMyDebts(customerId: string): Promise<ReceivableDebt[]
 export async function fetchCustomerProfile(customerId: string): Promise<Customer> {
   if (IS_DEMO_MODE) {
     const customer = loadDemoDb().customers.find((c) => c.customer_id === customerId);
-    if (!customer) throw new Error('Không tìm thấy hồ sơ khách hàng');
+    if (!customer) throw new Error(errors().customerNotFound);
     return customer;
   }
   return apiClient<Customer>(`/customers/${customerId}`);
@@ -538,7 +541,7 @@ export async function updateCustomerKyc(customerId: string, dto: UpdateCustomerD
   if (IS_DEMO_MODE) {
     const db = loadDemoDb();
     const idx = db.customers.findIndex((c) => c.customer_id === customerId);
-    if (idx < 0) throw new Error('Không tìm thấy hồ sơ khách hàng');
+    if (idx < 0) throw new Error(errors().customerNotFound);
     db.customers[idx] = { ...db.customers[idx], ...body } as Customer;
     saveDemoDb(db);
     return db.customers[idx];
@@ -577,8 +580,8 @@ function userSupabase() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   const token = typeof window !== 'undefined' ? localStorage.getItem('auth_token') : null;
-  if (!url || !anonKey) throw new Error('Thiếu cấu hình NEXT_PUBLIC_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_ANON_KEY');
-  if (!token) throw new Error('Vui lòng đăng nhập lại để tải ảnh giấy tờ');
+  if (!url || !anonKey) throw new Error(errors().supabaseNotConfigured);
+  if (!token) throw new Error(errors().loginToUpload);
   const uid: string = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).sub;
   const client = createClient(url, anonKey, {
     global: { headers: { Authorization: `Bearer ${token}` } },
@@ -597,7 +600,7 @@ export async function uploadKycImage(file: File, slot: string): Promise<string> 
   const ext = file.name.split('.').pop() || 'jpg';
   const path = `${uid}/${slot}-${Date.now()}.${ext}`;
   const { error } = await client.storage.from(KYC_BUCKET).upload(path, file, { upsert: true, contentType: file.type });
-  if (error) throw new Error(`Tải ảnh thất bại: ${error.message}`);
+  if (error) throw new Error(errors().uploadFailed(error.message));
   return path;
 }
 
@@ -665,10 +668,10 @@ export async function loginApi(identifier: string, password: string): Promise<Au
 export async function quickLoginApi(
   roleKey: 'CUSTOMER_A1' | 'CUSTOMER_A' | 'STAFF' | 'ADMIN',
 ): Promise<AuthResponse> {
-  if (!IS_DEMO_MODE) throw new Error('Đăng nhập nhanh chỉ khả dụng ở chế độ demo');
+  if (!IS_DEMO_MODE) throw new Error(errors().demoOnly);
   const fallbackUser = DEMO_SEEDS[roleKey];
   if (!fallbackUser) {
-    throw new Error(`Không tìm thấy tài khoản demo cho vai trò ${roleKey}`);
+    throw new Error(errors().noDemoAccount(roleKey));
   }
   return {
     access_token: `demo-jwt-${fallbackUser.id}`,

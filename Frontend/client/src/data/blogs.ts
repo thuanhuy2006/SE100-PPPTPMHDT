@@ -6,6 +6,8 @@
  * Renders instantly via Next.js SSG without extra database queries.
  * ============================================================================
  */
+import { BLOG_EN } from './blogs.en';
+
 export interface BlogSection {
   heading: string;
   paragraphs: string[];
@@ -159,6 +161,10 @@ export const BLOG_POSTS: BlogPost[] = [
     ],
   },
 ];
+
+/** Bài viết theo ngôn ngữ đang chọn; slug và category giữ nguyên để lọc và định tuyến. */
+export const localizePost = (post: BlogPost, lang: 'vi' | 'en'): BlogPost =>
+  lang === 'en' ? { ...post, ...BLOG_EN[post.slug] } : post;
 
 /** 'YYYY-MM-DD' -> 'dd/MM/yyyy' */
 export function formatBlogDate(iso: string): string {
