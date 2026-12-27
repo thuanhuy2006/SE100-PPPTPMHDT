@@ -8,6 +8,7 @@ import {
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { OperationsService } from './operations.service';
+import { AUTO_OVERDUE_INCIDENT_DESCRIPTION } from '../incidents/incident.constants';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { VehiclesService } from '../vehicles/vehicles.service';
 import { DebtsService } from '../debts/debts.service';
@@ -652,6 +653,24 @@ describe('OperationsService (Field Inspection, Checkin Surcharge & Turnover)', (
       const ops = rpcCalls[0].ops;
       expect(ops.find((o: any) => o.table === 'vehicles').values.status).toBe('CLEANING');
       expect(ops.some((o: any) => o.table === 'customers')).toBe(false);
+    });
+
+    it('[BE1-20] Đóng hồ sơ quá hạn tự tạo của xe vừa trả, không đụng biên bản do nhân viên lập', async () => {
+      currentAgreementStatus = 'INCIDENT_PROCESSING';
+      await service.checkinAgreement(
+        { agreement_id: 'agr-1', items: [{ item_id: 'item-1', checkin_odometer: 12650 }] } as any,
+        'staff-1',
+      );
+      const incidentOps = rpcCalls[0].ops.filter((o: any) => o.table === 'incident_reports');
+      expect(incidentOps).toHaveLength(1);
+      expect(incidentOps[0].op).toBe('update');
+      expect(incidentOps[0].match).toEqual({
+        agreement_id: 'agr-1',
+        item_id: 'item-1',
+        status: 'OPEN',
+        description: AUTO_OVERDUE_INCIDENT_DESCRIPTION,
+      });
+      expect(incidentOps[0].values.status).toBe('RESOLVED');
     });
 
     it('[BE2-15 + BE2-16] Thu phí vệ sinh (cleaning_fee) & mất phụ kiện (accessory_fee) KHÔNG chuyển xe sang MAINTENANCE; xe về CLEANING, tạo nợ có due_date & khóa khách', async () => {

@@ -85,4 +85,23 @@ describe('applyWritePlan', () => {
     await expect(applyWritePlan({ rpc, from }, ops)).rejects.toBeInstanceOf(ConflictException);
     expect(calls.some((c) => c[0] === 'insert')).toBe(false);
   });
+  it('BE1-24: DB chưa có bảng lịch sử đổi xe -> chạy lại kế hoạch không có bước ghi bảng đó', async () => {
+    const calls: any[] = [];
+    const client = {
+      rpc: jest.fn(async (_fn: string, args: any) => {
+        calls.push(args.p_ops);
+        if (args.p_ops.some((o: any) => o.table === 'rental_item_vehicle_history')) {
+          return { data: null, error: { message: 'WRITE_PLAN_INVALID: table rental_item_vehicle_history is not allowed' } };
+        }
+        return { data: [{ rows: 1 }], error: null };
+      }),
+    };
+    const res = await applyWritePlan(client, [
+      { op: 'update', table: 'vehicles', match: { vehicle_id: 'v1' }, values: { status: 'RENTED' } },
+      { op: 'insert', table: 'rental_item_vehicle_history', values: { item_id: 'it-1' } },
+    ]);
+    expect(calls).toHaveLength(2);
+    expect(calls[1].map((o: any) => o.table)).toEqual(['vehicles']);
+    expect(res).toEqual([{ rows: 1 }]);
+  });
 });

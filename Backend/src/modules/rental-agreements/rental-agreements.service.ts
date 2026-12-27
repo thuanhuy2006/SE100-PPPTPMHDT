@@ -32,12 +32,14 @@ import {
   selectBestPromotion,
   evaluateSinglePromotion,
   computeModificationDeposit,
+  computeExpectedVehicleBranch,
 } from './rental-domain.engine';
 import {
   assertBranchAccess,
   BranchScopedUser,
   getRestrictedBranchId,
 } from '../../core/auth/branch-scope.helper';
+import { AUTO_OVERDUE_INCIDENT_DESCRIPTION } from '../incidents/incident.constants';
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
@@ -46,6 +48,13 @@ const HOUR_MS = 3_600_000;
  * số ngày đệm riêng cho từng đơn, nên mọi lần tính dùng chung giá trị này.
  */
 const BUFFER_DAYS = 1;
+/** [BE1-18] Sai lệch đồng hồ cho phép với đơn online khi kiểm tra giờ nhận xe không ở quá khứ. */
+const ONLINE_PICKUP_TOLERANCE_MS = 5 * 60_000;
+/** [BE1-18] Đơn tại quầy được ghi giờ nhận trễ tối đa 30 phút (khách đã đứng ở quầy). */
+const WALK_IN_PICKUP_TOLERANCE_MS = 30 * 60_000;
+/** [BE1-18] Khách không đến: quá 20:00 (giờ VN) ngày nhận, hoặc 2 giờ sau giờ hẹn nếu muộn hơn. */
+const NO_SHOW_DAY_END_HOUR_VN = 20;
+const NO_SHOW_MIN_WAIT_MS = 2 * HOUR_MS;
 /** Giờ Việt Nam (Asia/Ho_Chi_Minh) là UTC+7, không có giờ mùa hè. */
 const VN_UTC_OFFSET_HOURS = 7;
 const STAFF_ROLES = ['ADMIN', 'MANAGER', 'STAFF'];
@@ -527,6 +536,7 @@ export class RentalAgreementsService {
     if (isNaN(pickupMs) || isNaN(returnMs) || returnMs <= pickupMs) {
       throw new BadRequestException('Thời gian trả xe phải sau thời gian nhận xe');
     }
+    this.assertPickupNotInPast(pickupMs, dto.rental_channel === 'WALK_IN');
 
     const rentalDays = Math.max(1, Math.ceil((returnMs - pickupMs) / DAY_MS));
     const bufferDays = BUFFER_DAYS;
@@ -778,7 +788,7 @@ export class RentalAgreementsService {
             'Xe vừa được khách khác đặt trong lúc bạn xử lý, không còn đủ xe cho đơn này. Vui lòng chọn lại.',
           );
         }
-        throw new BadRequestException(`Không thể tạo hợp đồng thuê: ${message}`);
+        throw new BadRequestException(`Không thể ghi hợp đồng thuê: ${message}`);
       }
       if (!this.warnedMissingBookingRpc) {
         this.warnedMissingBookingRpc = true;
@@ -862,6 +872,9 @@ export class RentalAgreementsService {
     if (isNaN(pickupMs) || isNaN(returnMs) || returnMs <= pickupMs) {
       throw new BadRequestException('Thời gian trả xe phải sau thời gian nhận xe');
     }
+    if (dto.expected_pickup_at && dto.expected_pickup_at !== agreement.expected_pickup_at) {
+      this.assertPickupNotInPast(pickupMs, false);
+    }
 
     const rentalDays = Math.max(1, Math.ceil((returnMs - pickupMs) / DAY_MS));
     const bufferDays = BUFFER_DAYS;
@@ -906,7 +919,12 @@ export class RentalAgreementsService {
       newReturnAt,
     );
 
-    // Check slot availability excluding THIS agreementId so it doesn't block itself
+    // Check slot availability excluding THIS agreementId so it doesn't block itself.
+    // [BE1-19] Một lần đọc cho mọi dòng xe, và kết quả được kiểm tra lại trong khóa lúc ghi
+    // (fn_create_booking_locked) như lúc tạo đơn. known_agreement_ids có cả đơn này nên các
+    // hạng mục cũ của chính đơn không bị tính là đơn mới chen vào.
+    const snapshot = await this.loadSchedulingSnapshot(agreementId);
+    const slotChecks: any[] = [];
     for (const [modelId, qty] of modelCounts.entries()) {
       const avail = await this.checkModelAvailability(
         newPickupBranchId,
@@ -914,8 +932,18 @@ export class RentalAgreementsService {
         newPickupAt,
         newReturnAt,
         qty,
-        { excludeAgreementId: agreementId, bufferDays },
+        { excludeAgreementId: agreementId, bufferDays, snapshot },
       );
+      slotChecks.push({
+        branch_id: newPickupBranchId,
+        model_id: modelId,
+        pickup_at: newPickupAt,
+        return_at: newReturnAt,
+        buffer_days: bufferDays,
+        quantity: qty,
+        remaining_slots: avail.remainingSlots,
+        known_agreement_ids: Array.from(new Set([...snapshot.agreementIds, agreementId])),
+      });
       if (!avail.available) {
         throw new ConflictException(
           `Xe ${modelMap.get(modelId)?.model_name || modelId} không còn đủ chỗ để chỉnh sửa đơn đặt`,
@@ -1043,20 +1071,68 @@ export class RentalAgreementsService {
         });
       }
     } else {
+      // [BE1-19] Giữ xe đã gán chỉ khi xe vẫn hợp lệ với chi nhánh và khung giờ mới;
+      // ngược lại bỏ gán và nhả xe (nhân viên gán lại lúc giao xe).
+      const scheduleChanged =
+        newPickupBranchId !== agreement.pickup_branch_id ||
+        newPickupAt !== agreement.expected_pickup_at ||
+        newReturnAt !== agreement.expected_return_at;
+      const vehicleById = new Map<string, any>(snapshot.vehicles.map((v: any) => [v.vehicle_id, v]));
       for (const oldItem of activeOldItems) {
+        const values: Record<string, any> = { rental_days: rentalDays };
+        if (oldItem.vehicle_id && scheduleChanged) {
+          const vehicle = vehicleById.get(oldItem.vehicle_id);
+          const fit = vehicle
+            ? computeExpectedVehicleBranch(vehicle, snapshot.intervals, newPickupAt, newReturnAt, bufferDays)
+            : { availableForWindow: false, expectedBranchId: null };
+          const stillValid =
+            !!vehicle &&
+            vehicle.model_id === oldItem.model_id &&
+            fit.availableForWindow &&
+            fit.expectedBranchId === newPickupBranchId;
+          if (!stillValid) {
+            values.vehicle_id = null;
+            ops.push({
+              op: 'update',
+              table: 'vehicles',
+              match: { vehicle_id: oldItem.vehicle_id, status: { in: ['RESERVED', 'AVAILABLE'] } },
+              values: { status: 'AVAILABLE' },
+            });
+          }
+        }
         ops.push({
           op: 'update',
           table: 'rental_agreement_items',
           match: { item_id: oldItem.item_id },
-          values: { rental_days: rentalDays },
+          values,
         });
       }
     }
 
-    await applyWritePlan(client, ops);
+    // Đổi đơn làm giá giảm dưới số khách đã trả: ghi phần trả dư là khoản chờ hoàn (như BE1-17),
+    // nhân viên chuyển khoản rồi xác nhận qua POST /payments/:id/confirm-refund.
+    const overpaidAmount = isDeposited ? Math.max(0, Math.round(paidAmount - newNetAmount)) : 0;
+    if (overpaidAmount > 0) {
+      ops.push({
+        op: 'insert',
+        table: 'payment_transactions',
+        values: {
+          agreement_id: agreementId,
+          branch_id: newPickupBranchId,
+          transaction_type: 'REFUND',
+          payment_method: 'BANK_TRANSFER',
+          amount: overpaidAmount,
+          status: 'PENDING',
+          reason: `REFUND_REQUIRED: Đổi đơn làm giá giảm, hoàn phần khách trả dư (${overpaidAmount} đ)`,
+        },
+      });
+    }
+
+    await this.persistBookingLocked(slotChecks, ops);
 
     return {
       message: 'Chỉnh sửa đơn đặt thành công',
+      refund_amount: overpaidAmount,
       agreement_id: agreementId,
       total_rental_amount: newTotalRentalAmount,
       discount_amount: promoResult.discount_amount,
@@ -1312,6 +1388,26 @@ export class RentalAgreementsService {
       });
     }
 
+    // [BE1-24] Xe đã giao cho khách: lưu đoạn khách giữ xe cũ (migration 019), để phạt nguội
+    // của xe cũ trong khoảng đó vẫn tìm ra khách sau khi hạng mục đã trỏ sang xe mới.
+    if (oldVehicleId && targetNewStatus === 'RENTED') {
+      const segmentStart = await this.findCurrentVehicleSegmentStart(item);
+      ops.push({
+        op: 'insert',
+        table: 'rental_item_vehicle_history',
+        values: {
+          agreement_id: agreementId,
+          item_id: dto.item_id,
+          vehicle_id: oldVehicleId,
+          started_at: segmentStart,
+          ended_at: new Date().toISOString(),
+          start_odometer: item.checkout_odometer ?? null,
+          end_odometer: null,
+          reason: dto.reason || null,
+        },
+      });
+    }
+
     if (agreement.status === 'INCIDENT_PROCESSING') {
       ops.push({
         op: 'update',
@@ -1461,7 +1557,8 @@ export class RentalAgreementsService {
     return {
       success: true,
       message: shortageWarning
-        ? 'Đã gia hạn. CẢNH BÁO: Việc gia hạn gây thiếu xe sắp tới tại chi nhánh — quản lý đã được thông báo để điều phối.'
+        ? // [BE1-23] Không có code gửi thông báo cho quản lý, nên không nói là đã thông báo
+          'Đã gia hạn. Lưu ý: việc gia hạn có thể làm chi nhánh thiếu xe cho đơn sắp tới, vui lòng báo quản lý chi nhánh để điều phối.'
         : 'Gia hạn thuê xe thành công',
       agreement_id: agreementId,
       extra_days: extraDays,
@@ -1617,8 +1714,16 @@ export class RentalAgreementsService {
     }
 
     this.assertAgreementOwnership(agreement, callerUser);
-    const effectiveCancelReason: CancelReason =
+    const requestedReason: CancelReason =
       callerUser?.role === 'CUSTOMER' ? 'CUSTOMER_CANCELLED' : cancelReasonType;
+    // [BE1-18] Quy tắc nhóm (kế hoạch mục 3, câu 5): khách hủy khi đã qua giờ nhận xe thì tính là
+    // không đến nhận xe (NO_SHOW), mất cọc. Lỗi công ty (COMPANY_FAULT) vẫn hoàn đủ.
+    const pickupPassed =
+      agreement.expected_pickup_at && Date.now() >= new Date(agreement.expected_pickup_at).getTime();
+    const effectiveCancelReason: CancelReason =
+      requestedReason === 'CUSTOMER_CANCELLED' && agreement.status === 'CONFIRMED' && pickupPassed
+        ? 'NO_SHOW'
+        : requestedReason;
 
     // Chỉ huỷ được khi khách CHƯA nhận xe. Hợp đồng CHECKED_OUT / INCIDENT_PROCESSING phải
     // đi qua check-in hoặc xử lý sự cố (TERMINATE_TRIP), tránh xe đang ở ngoài bị đặt về AVAILABLE
@@ -1698,6 +1803,12 @@ export class RentalAgreementsService {
 
     await applyWritePlan(client, ops);
 
+    // [BE1-23] Lượt dùng mã khuyến mãi được tính khi xác nhận cọc, nên hủy đơn đã cọc (CONFIRMED)
+    // thì trả lại lượt. Đơn chưa cọc chưa tính lượt nên không trả. Làm sau khi hủy đã ghi xong.
+    if (agreement.status === 'CONFIRMED' && agreement.promotion_id) {
+      await this.safeDecrementPromotionUsage(agreement.promotion_id);
+    }
+
     return {
       success: true,
       message:
@@ -1760,8 +1871,76 @@ export class RentalAgreementsService {
   }
 
   /**
+   * [BE1-24] Thời điểm khách bắt đầu giữ chiếc xe hiện tại của hạng mục: lần đổi xe gần nhất
+   * (nếu có lịch sử) hoặc lúc giao xe. Bảng lịch sử chưa có (chưa chạy 019) thì lấy lúc giao xe.
+   */
+  private async findCurrentVehicleSegmentStart(item: any): Promise<string> {
+    const fallback = item.actual_pickup_at || new Date().toISOString();
+    try {
+      const { data, error } = await this.supabaseService
+        .getClient()
+        .from('rental_item_vehicle_history')
+        .select('ended_at')
+        .eq('item_id', item.item_id);
+      if (error || !Array.isArray(data) || data.length === 0) return fallback;
+      const latest = data
+        .map((r: any) => new Date(r.ended_at).getTime())
+        .filter((t: number) => !isNaN(t))
+        .reduce((a: number, b: number) => Math.max(a, b), 0);
+      return latest > 0 ? new Date(latest).toISOString() : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  /** [BE1-18] Chặn giờ nhận xe ở quá khứ; đơn tại quầy được trễ tối đa 30 phút. */
+  private assertPickupNotInPast(pickupMs: number, isWalkIn: boolean): void {
+    const tolerance = isWalkIn ? WALK_IN_PICKUP_TOLERANCE_MS : ONLINE_PICKUP_TOLERANCE_MS;
+    if (pickupMs < Date.now() - tolerance) {
+      throw new BadRequestException('Giờ nhận xe không được ở quá khứ');
+    }
+  }
+
+  /**
+   * [BE1-18] Khách không đến nhận xe: đơn CONFIRMED chưa giao xe nào, đã quá 20:00 (giờ Việt Nam)
+   * của ngày nhận xe, hoặc quá 2 giờ sau giờ hẹn nếu muộn hơn, thì hủy với lý do NO_SHOW
+   * (mất cọc, vẫn hoàn phần tiền thuê đã trả thêm, khoản hoàn ghi chờ xác nhận như BE1-17).
+   */
+  async handleNoShows(options?: { nowIso?: string }): Promise<string[]> {
+    const client = this.supabaseService.getClient();
+    const nowMs = options?.nowIso ? new Date(options.nowIso).getTime() : Date.now();
+    const { data, error } = await client
+      .from('rental_agreements')
+      .select('agreement_id, expected_pickup_at, status, items:rental_agreement_items(status, actual_pickup_at)')
+      .eq('status', 'CONFIRMED')
+      .lt('expected_pickup_at', new Date(nowMs).toISOString());
+    this.throwIfReadError(error, 'danh sách đơn chờ nhận xe');
+
+    const cancelled: string[] = [];
+    for (const ag of data || []) {
+      const pickupMs = new Date(ag.expected_pickup_at).getTime();
+      if (isNaN(pickupMs)) continue;
+      const deadlineMs = Math.max(
+        this.computeOverdueDeadlineMs(ag.expected_pickup_at, NO_SHOW_DAY_END_HOUR_VN, 0),
+        pickupMs + NO_SHOW_MIN_WAIT_MS,
+      );
+      if (nowMs <= deadlineMs) continue;
+      if ((ag.items || []).some((it: any) => it.status === 'CHECKED_OUT' || it.actual_pickup_at)) continue;
+      try {
+        await this.cancelBooking(ag.agreement_id, 'Tự động hủy: khách không đến nhận xe', 'NO_SHOW');
+        cancelled.push(ag.agreement_id);
+      } catch (err) {
+        // Đơn vừa được giao / hủy trong lúc quét: bỏ qua, lần sau xét lại
+        if (err instanceof ConflictException || err instanceof BadRequestException) continue;
+        throw err;
+      }
+    }
+    return cancelled;
+  }
+
+  /**
    * [FR-17 / Section 6.7 & 6.11 / Scenario 12] Evaluate Overdue Agreements (Past 20:00 + Grace)
-   * and Unrecovered Vehicles (>24h -> INCIDENT_PROCESSING & Vehicle LOST)
+   * and Unrecovered Vehicles (>24h -> INCIDENT_PROCESSING + hồ sơ sự cố tự tạo, BE1-20)
    *
    * [BE1-10]
    * - Mốc 20:00 tính theo giờ Việt Nam (UTC+7) của ngày trả dự kiến, không phải giờ UTC.
@@ -1769,7 +1948,7 @@ export class RentalAgreementsService {
    * - Hàm này KHÔNG ghi nợ LATE_RETURN. Nợ trễ hạn chỉ ghi một lần, lúc nhận xe trả
    *   (OperationsService.processCheckin), nên trễ rồi trả xe không bị ghi nợ hai lần.
    * - Chuyển sự cố ghi trong một transaction, chỉ khi hợp đồng vẫn còn CHECKED_OUT, và chỉ
-   *   đánh dấu LOST các xe còn ở ngoài (hạng mục CHECKED_OUT).
+   *   tạo hồ sơ sự cố cho các xe còn ở ngoài (hạng mục CHECKED_OUT). [BE1-20] Không tự đặt LOST.
    */
   async evaluateOverdueAndIncidents(options?: {
     nowIso?: string;
@@ -1811,7 +1990,9 @@ export class RentalAgreementsService {
         continue;
       }
 
-      // Transition to INCIDENT_PROCESSING and mark vehicles still out as LOST (Scenario 12)
+      // [BE1-20] Quy tắc nhóm (kế hoạch mục 3, câu 2): quá hạn 24 giờ thì chuyển INCIDENT_PROCESSING
+      // và tự tạo hồ sơ sự cố cho từng xe còn ở ngoài, để trang Sự cố có việc để xử lý.
+      // Không tự đánh dấu LOST: xe chỉ thành LOST khi nhân viên xử lý sự cố là VEHICLE_LOST.
       const ops: WritePlanOp[] = [
         {
           op: 'update',
@@ -1823,12 +2004,21 @@ export class RentalAgreementsService {
         },
       ];
       for (const it of ag.items || []) {
-        if (it.vehicle_id && it.status === 'CHECKED_OUT') {
+        if (it.status === 'CHECKED_OUT') {
           ops.push({
-            op: 'update',
-            table: 'vehicles',
-            match: { vehicle_id: it.vehicle_id },
-            values: { status: 'LOST' },
+            op: 'insert',
+            table: 'incident_reports',
+            values: {
+              agreement_id: ag.agreement_id,
+              item_id: it.item_id,
+              vehicle_id: it.vehicle_id || null,
+              occurred_at: new Date(deadlineMs + lostThresholdHours * HOUR_MS).toISOString(),
+              description: AUTO_OVERDUE_INCIDENT_DESCRIPTION,
+              photos: [],
+              severity: 'HIGH',
+              fault_party: 'CUSTOMER',
+              status: 'OPEN',
+            },
           });
         }
       }

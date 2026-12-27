@@ -1167,6 +1167,7 @@ paths:
           (no WALK_IN immediate checkout, no physical vehicle_id).
         - MANAGER / STAFF may only create bookings whose pickup_branch_id is their own branch
           (including WALK_IN immediate checkout); ADMIN is unrestricted.
+        expected_pickup_at in the past returns 400 (5 minutes tolerance online, 30 minutes for WALK_IN) (BE1-18).
       operationId: createBooking
       security:
         - bearerAuth: []
@@ -1295,7 +1296,7 @@ paths:
     put:
       tags: [Rental Agreements]
       summary: Cancel rental agreement
-      description: Releases any reserved physical vehicles back to AVAILABLE status and computes deposit refund/forfeiture. A refund is recorded as a PENDING REFUND transaction (already-pending refunds are deducted); it becomes SUCCESS only via POST /payments/{id}/confirm-refund.
+      description: Releases any reserved physical vehicles back to AVAILABLE status and computes deposit refund/forfeiture. A refund is recorded as a PENDING REFUND transaction (already-pending refunds are deducted); it becomes SUCCESS only via POST /payments/{id}/confirm-refund. A customer cancelling a CONFIRMED booking at or after expected_pickup_at is treated as NO_SHOW (deposit kept, BE1-18). CONFIRMED bookings not picked up by 20:00 Vietnam time on the pickup day (at least 2 hours after the pickup time) are auto-cancelled as NO_SHOW by the scheduler.
       operationId: cancelBooking
       security:
         - bearerAuth: []
@@ -1328,6 +1329,12 @@ paths:
         A booking whose deposit is already paid keeps that deposit. Any unpaid part of the new
         price, including an increase, goes into `remaining_amount` and is collected at check-out;
         `additional_deposit_required` is always 0 (BE1-15).
+        A new expected_pickup_at in the past returns 400 (BE1-18).
+        If the new price is below what the customer already paid, the overpaid part is recorded as a
+        PENDING REFUND transaction and returned as `refund_amount`.
+        When the pickup branch or dates change, an assigned vehicle that no longer fits (other branch,
+        clashing schedule) is unassigned and released. Availability is re-checked under the same
+        booking lock as createBooking (fn_create_booking_locked); a slot taken meanwhile returns 409 (BE1-19).
       operationId: modifyBooking
       security:
         - bearerAuth: []
@@ -1377,7 +1384,9 @@ paths:
         The replacement must be AVAILABLE, at the pickup branch (CONFIRMED) or at the pickup or
         return branch (CHECKED_OUT / INCIDENT_PROCESSING), and its compulsory insurance must cover
         expected_return_at, otherwise 400. When the item is already checked out, the item's
-        checkout_odometer is reset to the replacement vehicle's odometer.
+        checkout_odometer is reset to the replacement vehicle's odometer. A mid-trip swap also records
+        the old vehicle's period in rental_item_vehicle_history (migration 019), so traffic fines of
+        the old vehicle are still matched to the customer (BE1-24).
       operationId: swapVehicle
       security:
         - bearerAuth: []
@@ -1409,6 +1418,11 @@ paths:
     post:
       tags: [Rental Agreements]
       summary: Evaluate overdue agreements (past 20:00 + grace) and >24h unrecovered incidents
+      description: >
+        More than 24 hours past the deadline, the agreement moves to INCIDENT_PROCESSING and an OPEN
+        incident report (fault_party CUSTOMER, severity HIGH) is created for each vehicle still out.
+        Vehicles are not marked LOST automatically; staff resolve the incident as VEHICLE_LOST to do that.
+        Checking the vehicle in later resolves the auto-created report (BE1-20).
       operationId: evaluateOverdueAndIncidents
       security:
         - bearerAuth: []
@@ -2051,7 +2065,7 @@ paths:
     post:
       tags: [Transfer Orders]
       summary: Initiate transfer order request
-      description: Source branch selects vehicles to transfer. Destination capacity is preliminarily verified.
+      description: Source branch selects vehicles to transfer. Destination capacity counts vehicles at the branch plus vehicles of APPROVED / IN_TRANSIT orders heading there (BE1-21); over capacity returns 409.
       operationId: createTransferOrder
       security:
         - bearerAuth: []
@@ -2088,6 +2102,7 @@ paths:
     put:
       tags: [Transfer Orders]
       summary: Update a PENDING transfer order (Admin / Manager)
+      description: Written in one transaction; removed vehicles become CANCELLED items, the response lists only active items (BE1-21).
       operationId: updateTransferOrder
       security:
         - bearerAuth: []
@@ -2116,8 +2131,9 @@ paths:
       tags: [Transfer Orders]
       summary: Approve transfer order (Manager / Admin)
       description: |
-        CRITICAL: Hard-blocks approval if destination branch current vehicles + transferring count
-        exceeds target branch max_capacity.
+        CRITICAL: Hard-blocks approval if destination branch current vehicles + vehicles already heading
+        there (other APPROVED / IN_TRANSIT orders) + transferring count exceeds max_capacity. Also re-checks
+        that the source branch keeps enough vehicles for upcoming bookings (409 otherwise) (BE1-21).
       operationId: approveTransferOrder
       security:
         - bearerAuth: []
