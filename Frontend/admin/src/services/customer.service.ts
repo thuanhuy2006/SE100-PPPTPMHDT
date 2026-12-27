@@ -48,6 +48,8 @@ export async function createCustomer(dto: CreateCustomerDto): Promise<Customer> 
       id_number: idNumber,
       license_number: dto.license_number?.trim() || undefined,
       license_class: dto.license_class,
+      license_issue_date: dto.license_issue_date || null,
+      license_expiry_date: dto.license_expiry_date || null,
       kyc_status: dto.kyc_status || 'PENDING',
       is_restricted: false,
       created_at: new Date().toISOString(),
