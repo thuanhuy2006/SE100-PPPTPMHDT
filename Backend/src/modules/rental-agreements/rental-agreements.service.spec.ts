@@ -416,6 +416,8 @@ describe('RentalAgreementsService', () => {
     });
     assert.equal(ext.additional_rental_amount, 300000);
     assert.equal(ext.shortageWarning, true);
+    // BE1-23: không còn câu 'quản lý đã được thông báo' khi không có gì được gửi
+    assert.ok(!ext.message.includes('đã được thông báo'));
 
     // If vehicle is at maintenance ODO threshold (default 2000km when interval is unset), extending is blocked
     mock.db.vehicles[0].maintenance_interval_km = null as any;
@@ -1688,6 +1690,40 @@ describe('RentalAgreementsService', () => {
       assert.ok(check.known_agreement_ids.includes('ag-m'));
       // Không ghi gì khi khóa báo hết chỗ
       assert.equal(mock.db.rental_agreements[0].expected_return_at, '2026-11-12T01:00:00Z');
+    });
+  });
+  describe('BE1-23: cancelling a deposited booking gives the promotion use back; extend message is honest', () => {
+    const svc = (mock: ReturnType<typeof createMockSupabase>) =>
+      new RentalAgreementsService(mock.supabaseService as any, mock.promotionsService as any, mock.customersService as any);
+    const withPromo = (status: string) =>
+      createMockSupabase({
+        rental_agreements: [
+          {
+            agreement_id: 'ag-pr', customer_id: 'cust-1', pickup_branch_id: 'bA', return_branch_id: 'bA',
+            expected_pickup_at: '2026-11-10T01:00:00Z', expected_return_at: '2026-11-12T01:00:00Z',
+            status, payment_status: status === 'CONFIRMED' ? 'DEPOSITED' : 'UNPAID',
+            total_rental_amount: 300000, discount_amount: 30000, deposit_amount: 81000, remaining_amount: 189000,
+            promotion_id: 'promo-1',
+          },
+        ],
+        rental_agreement_items: [
+          { item_id: 'it-pr', agreement_id: 'ag-pr', model_id: 'm-vision', vehicle_id: null, daily_price: 150000, status: 'RESERVED' },
+        ],
+        promotions: [
+          { promotion_id: 'promo-1', code: 'TET', discount_type: 'PERCENTAGE', discount_value: 10, usage_limit: 5, used_count: 5, status: 'EXPIRED', start_date: '2026-01-01', end_date: '2099-12-31' },
+        ],
+      });
+
+    it('returns one use of the code when a CONFIRMED booking is cancelled, not when an unpaid one is', async () => {
+      const mock = withPromo('CONFIRMED');
+      await svc(mock).cancelBooking('ag-pr', 'Đổi kế hoạch', 'CUSTOMER_CANCELLED');
+      const promo = mock.db.promotions[0];
+      assert.equal(promo.used_count, 4);
+      assert.equal(promo.status, 'ACTIVE');
+
+      const unpaid = withPromo('PENDING_DEPOSIT');
+      await svc(unpaid).cancelBooking('ag-pr', 'Đổi kế hoạch', 'CUSTOMER_CANCELLED');
+      assert.equal(unpaid.db.promotions[0].used_count, 5);
     });
   });
 });

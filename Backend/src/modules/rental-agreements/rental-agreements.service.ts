@@ -1537,7 +1537,8 @@ export class RentalAgreementsService {
     return {
       success: true,
       message: shortageWarning
-        ? 'Đã gia hạn. CẢNH BÁO: Việc gia hạn gây thiếu xe sắp tới tại chi nhánh — quản lý đã được thông báo để điều phối.'
+        ? // [BE1-23] Không có code gửi thông báo cho quản lý, nên không nói là đã thông báo
+          'Đã gia hạn. Lưu ý: việc gia hạn có thể làm chi nhánh thiếu xe cho đơn sắp tới, vui lòng báo quản lý chi nhánh để điều phối.'
         : 'Gia hạn thuê xe thành công',
       agreement_id: agreementId,
       extra_days: extraDays,
@@ -1781,6 +1782,12 @@ export class RentalAgreementsService {
     }
 
     await applyWritePlan(client, ops);
+
+    // [BE1-23] Lượt dùng mã khuyến mãi được tính khi xác nhận cọc, nên hủy đơn đã cọc (CONFIRMED)
+    // thì trả lại lượt. Đơn chưa cọc chưa tính lượt nên không trả. Làm sau khi hủy đã ghi xong.
+    if (agreement.status === 'CONFIRMED' && agreement.promotion_id) {
+      await this.safeDecrementPromotionUsage(agreement.promotion_id);
+    }
 
     return {
       success: true,
