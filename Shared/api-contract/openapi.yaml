@@ -1369,6 +1369,11 @@ paths:
     post:
       tags: [Rental Agreements]
       summary: Swap equivalent or higher-tier vehicle on agreement without price increase
+      description: >
+        The replacement must be AVAILABLE, at the pickup branch (CONFIRMED) or at the pickup or
+        return branch (CHECKED_OUT / INCIDENT_PROCESSING), and its compulsory insurance must cover
+        expected_return_at, otherwise 400. When the item is already checked out, the item's
+        checkout_odometer is reset to the replacement vehicle's odometer.
       operationId: swapVehicle
       security:
         - bearerAuth: []
