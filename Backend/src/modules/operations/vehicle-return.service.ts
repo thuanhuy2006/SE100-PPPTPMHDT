@@ -268,7 +268,7 @@ export class VehicleReturnService {
           },
         });
       if (itemQuote.late_fee > 0) {
-        pushDebt('LATE_RETURN', itemQuote.late_fee, `Trả xe trễ ${quote.late_hours} giờ`);
+        pushDebt('LATE_RETURN', itemQuote.late_fee, `Trả xe trễ ${itemQuote.late_hours ?? quote.late_hours} giờ`);
       }
       for (const { category, debt_type, title } of CATEGORY_DEBTS) {
         const lines = itemQuote.lines.filter((l) => l.category === category && l.amount > 0);
@@ -513,14 +513,13 @@ export class VehicleReturnService {
       throw new BadRequestException('Mỗi xe chỉ được xuất hiện một lần trong một lần trả');
     }
 
-    const [policies, capacity] = await Promise.all([
+    const [policies, capacity, openIncidents] = await Promise.all([
       this.surchargePoliciesService.getEffectivePolicies(branchId),
       this.branchesService.checkBranchCapacity(branchId, items.length),
+      this.loadOpenIncidents(agreement.agreement_id),
     ]);
-    const hoursLate = Math.max(
-      0,
-      (now.getTime() - new Date(agreement.expected_return_at).getTime()) / HOUR_MS,
-    );
+    const dueAt = new Date(agreement.expected_return_at).getTime();
+    const hoursLate = Math.max(0, (now.getTime() - dueAt) / HOUR_MS);
 
     const graceHours = agreement.late_grace_hours ?? 2;
     const quotes: ReturnItemQuote[] = items.map((item) => {
@@ -531,8 +530,17 @@ export class VehicleReturnService {
         );
       }
       const dailyPrice = Number(dbItem.daily_price) || 0;
+      // Xe đang có biên bản sự cố mở: tính trễ giống lúc xử lý sự cố. Lỗi kỹ thuật của xe thì không tính,
+      // còn lại dừng đồng hồ ở lúc xảy ra sự cố (khách không chịu thời gian trạm chờ xử lý).
+      const itemHoursLate = this.lateHoursWithIncidents(
+        agreement,
+        dbItem,
+        openIncidents,
+        now.getTime(),
+        dueAt,
+      );
       // [NV-06] Ân hạn chốt trên hợp đồng lúc đặt, đổi cấu hình sau đó không ảnh hưởng hợp đồng cũ
-      const late_fee = computeLateFee(dailyPrice, hoursLate, graceHours);
+      const late_fee = computeLateFee(dailyPrice, itemHoursLate, graceHours);
       const lines = priceReturnCharges({
         charges: item.charges || [],
         policies,
@@ -542,6 +550,7 @@ export class VehicleReturnService {
       return {
         item_id: item.item_id,
         late_fee,
+        late_hours: Math.round(itemHoursLate * 10) / 10,
         lines,
         total: lines.reduce((sum, l) => sum + l.amount, late_fee),
       };
@@ -558,6 +567,44 @@ export class VehicleReturnService {
       unpaid_rent: Math.max(0, Number(agreement.remaining_amount) || 0),
       capacity,
     };
+  }
+
+  /** Biên bản sự cố còn mở của hợp đồng (bỏ qua hồ sơ quá hạn tự tạo: hồ sơ đó không dừng đồng hồ). */
+  private async loadOpenIncidents(agreementId: string): Promise<any[]> {
+    const { data, error } = await this.supabaseService
+      .getClient()
+      .from('incident_reports')
+      .select('incident_id, item_id, vehicle_id, occurred_at, fault_party, description')
+      .eq('agreement_id', agreementId)
+      .in('status', ['OPEN', 'IN_PROGRESS']);
+    if (error) {
+      throw new BadRequestException(`Không đọc được sự cố của hợp đồng: ${error.message}`);
+    }
+    return (data || []).filter(
+      (i: any) => !AUTO_OVERDUE_INCIDENT_DESCRIPTIONS.includes(i.description),
+    );
+  }
+
+  /** Số giờ trễ của một xe, có xét biên bản sự cố đang mở của chính xe đó. */
+  private lateHoursWithIncidents(
+    agreement: any,
+    dbItem: any,
+    openIncidents: any[],
+    nowMs: number,
+    dueAtMs: number,
+  ): number {
+    const items: any[] = agreement.rental_agreement_items || [];
+    const mine = openIncidents.filter((i: any) => {
+      if (i.item_id) return i.item_id === dbItem.item_id;
+      if (i.vehicle_id) return i.vehicle_id === dbItem.vehicle_id;
+      return items.length === 1;
+    });
+    if (mine.some((i: any) => i.fault_party === 'VEHICLE_TECHNICAL')) return 0;
+    const occurred = mine
+      .map((i: any) => new Date(i.occurred_at).getTime())
+      .filter((t: number) => Number.isFinite(t));
+    const stopAt = occurred.length ? Math.min(nowMs, ...occurred) : nowMs;
+    return Math.max(0, (stopAt - dueAtMs) / HOUR_MS);
   }
 
   private async nextAgreementStatus(
