@@ -440,7 +440,8 @@ describe('ReportsService (Dashboard Metrics & Revenue - TC-36)', () => {
           from: (table: string) => {
             if (table === 'payment_transactions') {
               txQueryCount++;
-              if (txQueryCount === 1) {
+              // Hai truy vấn đầu: dòng tiền và phụ thu của kỳ này
+              if (txQueryCount <= 2) {
                 // Only transactions within [2026-12-10, 2026-12-15]: both originals occurred in November
                 return makeChain(
                   {
@@ -477,7 +478,7 @@ describe('ReportsService (Dashboard Metrics & Revenue - TC-36)', () => {
                   txCalls,
                 );
               }
-              // Second lookup for out-of-range related_transaction_ids
+              // Third lookup for out-of-range related_transaction_ids
               return makeChain(
                 {
                   data: [
@@ -513,5 +514,166 @@ describe('ReportsService (Dashboard Metrics & Revenue - TC-36)', () => {
         ['tx-orig-refund-nov', 'tx-orig-surcharge-nov'],
       ]);
     });
+  });
+});
+
+/** [NV-06] Mục 12.1 của đặc tả: phụ thu gồm cả khoản trả nợ phụ thu, trừ phần đã đảo hoặc hoàn. */
+describe('ReportsService: doanh thu phụ thu', () => {
+  type Row = Record<string, any>;
+
+  /** Database giả có lọc thật theo eq, in, gte, lte, và ghép công nợ vào giao dịch như câu select. */
+  function reportWith(debts: Row[], transactions: Row[], failOn?: string) {
+    const debtRows: Row[] = debts.map((d) => ({
+      status: 'PAID',
+      created_at: '2026-12-01T03:00:00Z',
+      branch_id: null,
+      agreement: null,
+      ...d,
+    }));
+    const tables: Record<string, Row[]> = {
+      receivable_debts: debtRows,
+      payment_transactions: transactions.map((t) => ({
+        status: 'SUCCESS',
+        payment_method: 'CASH',
+        branch_id: 'b-A',
+        created_at: '2026-12-10T03:00:00Z',
+        related_transaction_id: null,
+        debt_id: null,
+        ...t,
+        debt: debtRows.find((d) => d.debt_id === t.debt_id) ?? null,
+      })),
+    };
+    const from = (table: string) => {
+      const filters: Array<(r: Row) => boolean> = [];
+      let selected = '';
+      const q: any = {
+        select: (columns: string) => ((selected = columns), q),
+        eq: (c: string, v: any) => (filters.push((r) => r[c] === v), q),
+        in: (c: string, v: any[]) => (filters.push((r) => v.includes(r[c])), q),
+        gte: (c: string, v: any) => (filters.push((r) => new Date(r[c]) >= new Date(v)), q),
+        lte: (c: string, v: any) => (filters.push((r) => new Date(r[c]) <= new Date(v)), q),
+        then: (ok: any, fail: any) => {
+          if (failOn && selected.includes(failOn)) {
+            return Promise.resolve({ data: null, error: { message: 'mất kết nối' } }).then(ok, fail);
+          }
+          const data = (tables[table] || []).filter((r) => filters.every((f) => f(r)));
+          return Promise.resolve({ data, error: null }).then(ok, fail);
+        },
+      };
+      return q;
+    };
+    const service = new ReportsService({ getClient: () => ({ from }) } as any);
+    return (branchId?: string) =>
+      service.getFinanceReport({ branchId, startDate: '2026-12-01', endDate: '2026-12-31' }, { role: 'ADMIN' });
+  }
+
+  const damage = { debt_id: 'd-1', debt_type: 'DAMAGE_COMPENSATION', amount: 200000, branch_id: 'b-A' };
+  const payment = { transaction_id: 't-pay', transaction_type: 'DEBT_PAYMENT', debt_id: 'd-1', amount: 200000 };
+  const november = '2026-11-20T03:00:00Z';
+  const surcharge = async (report: ReturnType<typeof reportWith>, branchId?: string) =>
+    (await report(branchId)).revenue.surcharge_revenue;
+
+  it('tính cả tiền khách trả cho khoản nợ phụ thu', async () => {
+    const finance = await reportWith([damage], [
+      payment,
+      { transaction_id: 't-sur', transaction_type: 'SURCHARGE', amount: 80000 },
+    ])();
+    expect(finance.revenue.surcharge_revenue).toBe(280000);
+    expect(finance.revenue.total_net_revenue).toBe(280000);
+  });
+
+  it('không tính phạt nguội và tiền thuê còn thiếu, kể cả khi hoàn lại', async () => {
+    const report = reportWith(
+      [
+        { debt_id: 'd-fine', debt_type: 'TRAFFIC_FINE', amount: 800000 },
+        { debt_id: 'd-rent', debt_type: 'UNPAID_RENTAL', amount: 500000 },
+      ],
+      [
+        { transaction_id: 't-fine', transaction_type: 'DEBT_PAYMENT', debt_id: 'd-fine', amount: 800000 },
+        { transaction_id: 't-rent', transaction_type: 'DEBT_PAYMENT', debt_id: 'd-rent', amount: 500000 },
+        { transaction_id: 't-back', transaction_type: 'REFUND', debt_id: 'd-fine', related_transaction_id: 't-fine', amount: 300000 },
+      ],
+    );
+    expect(await surcharge(report)).toBe(0);
+  });
+
+  it('khoản hoàn tiền cọc hoặc tiền thuê không làm giảm phụ thu', async () => {
+    const report = reportWith([], [
+      { transaction_id: 't-sur', transaction_type: 'SURCHARGE', amount: 80000 },
+      { transaction_id: 't-dep', transaction_type: 'DEPOSIT', amount: 300000 },
+      { transaction_id: 't-ref', transaction_type: 'REFUND', related_transaction_id: 't-dep', amount: 300000 },
+      { transaction_id: 't-ref2', transaction_type: 'REFUND', amount: 50000 },
+    ]);
+    expect(await surcharge(report)).toBe(80000);
+  });
+
+  it('đảo khoản trả nợ thì trừ hết, hoàn một phần thì trừ phần đã hoàn', async () => {
+    const reversed = reportWith([damage], [
+      payment,
+      { transaction_id: 't-rev', transaction_type: 'REVERSAL', debt_id: 'd-1', related_transaction_id: 't-pay', amount: 200000 },
+    ]);
+    expect(await surcharge(reversed)).toBe(0);
+
+    const refund = { transaction_id: 't-ref', transaction_type: 'REFUND', debt_id: 'd-1', related_transaction_id: 't-pay', amount: 50000 };
+    expect(await surcharge(reportWith([damage], [payment, refund]))).toBe(150000);
+    expect(await surcharge(reportWith([damage], [payment, { ...refund, status: 'PENDING' }]))).toBe(200000);
+  });
+
+  it('đảo khoản hoàn thì cộng lại, kể cả khi khoản thu và khoản hoàn ở kỳ trước', async () => {
+    const refund = { transaction_id: 't-ref', transaction_type: 'REFUND', amount: 50000, created_at: november };
+    const undo = { transaction_id: 't-undo', transaction_type: 'REVERSAL', related_transaction_id: 't-ref', amount: 50000 };
+
+    const ofDebt = reportWith([damage], [
+      { ...payment, created_at: november },
+      { ...refund, debt_id: 'd-1', related_transaction_id: 't-pay' },
+      { ...undo, debt_id: 'd-1' },
+    ]);
+    expect(await surcharge(ofDebt)).toBe(50000);
+
+    const ofSurcharge = reportWith([], [
+      { transaction_id: 't-sur', transaction_type: 'SURCHARGE', amount: 80000, created_at: november },
+      { ...refund, related_transaction_id: 't-sur' },
+      undo,
+    ]);
+    expect(await surcharge(ofSurcharge)).toBe(50000);
+  });
+
+  it('kỳ chỉ có khoản đảo của kỳ trước thì ra số âm, để cộng các kỳ lại vẫn đúng', async () => {
+    const report = reportWith([damage], [
+      { ...payment, created_at: november },
+      { transaction_id: 't-rev', transaction_type: 'REVERSAL', debt_id: 'd-1', related_transaction_id: 't-pay', amount: 200000 },
+    ]);
+    const finance = await report();
+    expect(finance.revenue.surcharge_revenue).toBe(-200000);
+    expect(finance.revenue.total_net_revenue).toBe(-200000);
+  });
+
+  it('phụ thu ghi cho trạm phát sinh, tiền thu ghi cho trạm thu', async () => {
+    const report = reportWith([damage], [{ ...payment, branch_id: 'b-B' }]);
+    const [a, b] = [await report('b-A'), await report('b-B')];
+    expect([a.revenue.surcharge_revenue, a.cashflow.net_collected]).toEqual([200000, 0]);
+    expect([b.revenue.surcharge_revenue, b.cashflow.net_collected]).toEqual([0, 200000]);
+  });
+
+  it('nợ chưa ghi trạm thì lấy trạm trả xe của hợp đồng', async () => {
+    const old = { ...damage, branch_id: null, agreement: { pickup_branch_id: 'b-B', return_branch_id: 'b-A' } };
+    const report = reportWith([old], [{ ...payment, branch_id: 'b-B' }]);
+    expect(await surcharge(report, 'b-A')).toBe(200000);
+    expect(await surcharge(report, 'b-B')).toBe(0);
+  });
+
+  it('công nợ của trạm gồm cả khoản không gắn hợp đồng nhưng đã ghi trạm', async () => {
+    const report = reportWith([{ ...damage, status: 'UNPAID' }], []);
+    expect((await report('b-A')).debts.unpaid_total).toBe(200000);
+    expect((await report('b-B')).debts.unpaid_total).toBe(0);
+  });
+
+  it('không tra được giao dịch gốc thì báo lỗi, không trả con số sai', async () => {
+    const report = reportWith(
+      [],
+      [{ transaction_id: 't-rev', transaction_type: 'REVERSAL', related_transaction_id: 't-old', amount: 50000 }],
+      'transaction_id, transaction_type, related_transaction_id',
+    );
+    await expect(report()).rejects.toThrow('mất kết nối');
   });
 });

@@ -6,6 +6,7 @@ import { UpdateVehicleModelDto } from './dto/update-vehicle-model.dto';
 import { JwtAuthGuard } from '../../core/auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../../core/auth/guards/roles.guard';
 import { Roles } from '../../core/auth/decorators/roles.decorator';
+import { CurrentUser } from '../../core/auth/decorators/current-user.decorator';
 
 @ApiTags('Vehicle Models (Dòng xe & Bảng giá)')
 @Controller('vehicle-models')
@@ -49,8 +50,8 @@ export class VehicleModelsController {
   @Roles('ADMIN')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Cập nhật dòng xe & đơn giá (Admin)' })
-  async update(@Param('id') id: string, @Body() dto: UpdateVehicleModelDto) {
-    return this.vehicleModelsService.update(id, dto);
+  async update(@Param('id') id: string, @Body() dto: UpdateVehicleModelDto, @CurrentUser() user: any) {
+    return this.vehicleModelsService.update(id, dto, user);
   }
 
   @Delete(':id')

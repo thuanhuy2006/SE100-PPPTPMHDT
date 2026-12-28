@@ -23,6 +23,7 @@ const PAYMENT_METHODS: Array<'CASH' | 'BANK_TRANSFER' | 'VNPAY'> = [
   'VNPAY',
 ];
 const INFLOW_TYPES = new Set(['DEPOSIT', 'RENTAL_PAYMENT', 'SURCHARGE', 'DEBT_PAYMENT']);
+const NON_SURCHARGE_DEBT_TYPES = new Set(['TRAFFIC_FINE', 'UNPAID_RENTAL']);
 const PARKED_VEHICLE_STATUSES = new Set(['AVAILABLE', 'RESERVED', 'MAINTENANCE', 'CLEANING']);
 
 const REVENUE_AGREEMENT_STATUSES = [
@@ -203,7 +204,7 @@ export class ReportsService {
     }
 
     const transactions: any[] = txRes.data || [];
-    const txById = await this.loadTransactionTypes(client, transactions);
+    const txById = await this.loadOriginalTransactions(client, transactions);
     for (const tx of transactions) {
       // Giao dịch không gắn chi nhánh chỉ có trong báo cáo tài chính toàn hệ thống
       if (!tx.branch_id) continue;
@@ -231,35 +232,67 @@ export class ReportsService {
     return totals;
   }
 
-  /** Tra loại giao dịch gốc của các REVERSAL, kể cả khi giao dịch gốc nằm ngoài khoảng ngày đang lọc. */
-  private async loadTransactionTypes(client: any, transactions: any[]): Promise<Map<string, any>> {
+  /**
+   * Tra giao dịch gốc của các REVERSAL và REFUND, kể cả khi nằm ngoài khoảng ngày đang lọc.
+   * Tra tiếp tới tận gốc, vì khoản đảo có thể đảo một khoản hoàn.
+   */
+  private async loadOriginalTransactions(client: any, transactions: any[]): Promise<Map<string, any>> {
     const txById = new Map<string, any>();
     for (const tx of transactions) {
       if (tx.transaction_id) txById.set(tx.transaction_id, tx);
     }
 
-    const missingOriginalIds = Array.from(
-      new Set(
-        transactions
-          .filter(
-            (tx) =>
-              tx.transaction_type === 'REVERSAL' &&
-              tx.related_transaction_id &&
-              !txById.has(tx.related_transaction_id),
-          )
-          .map((tx) => tx.related_transaction_id as string),
-      ),
-    );
-    if (missingOriginalIds.length > 0) {
-      const { data: relatedTxs } = await client
+    let pending = transactions;
+    for (;;) {
+      const missingIds = Array.from(
+        new Set(
+          pending
+            .filter(
+              (tx) =>
+                (tx.transaction_type === 'REVERSAL' || tx.transaction_type === 'REFUND') &&
+                tx.related_transaction_id &&
+                !txById.has(tx.related_transaction_id),
+            )
+            .map((tx) => tx.related_transaction_id as string),
+        ),
+      );
+      if (missingIds.length === 0) return txById;
+
+      const { data, error } = await client
         .from('payment_transactions')
-        .select('transaction_id, transaction_type')
-        .in('transaction_id', missingOriginalIds);
-      for (const rel of relatedTxs || []) {
-        if (rel.transaction_id) txById.set(rel.transaction_id, rel);
+        .select('transaction_id, transaction_type, related_transaction_id')
+        .in('transaction_id', missingIds);
+      if (error) {
+        throw new InternalServerErrorException(`Không thể tra giao dịch gốc: ${error.message}`);
       }
+      pending = data || [];
+      for (const tx of pending) txById.set(tx.transaction_id, tx);
     }
-    return txById;
+  }
+
+  /**
+   * [NV-06] Phần của một giao dịch trong doanh thu phụ thu: dương khi thu, âm khi đảo hoặc hoàn,
+   * 0 khi giao dịch không thuộc phụ thu. Tiền thuê còn thiếu đã nằm trong doanh thu thuê, còn tiền
+   * phạt nguội là thu hộ, nên hai loại nợ này không tính.
+   */
+  private surchargeAmount(tx: any, txById: Map<string, any>): number {
+    const original = txById.get(tx.related_transaction_id);
+    if (tx.debt_id) {
+      if (!tx.debt || NON_SURCHARGE_DEBT_TYPES.has(tx.debt.debt_type)) return 0;
+    } else {
+      let root = tx;
+      while ((root.transaction_type === 'REVERSAL' || root.transaction_type === 'REFUND') && root.related_transaction_id) {
+        const next = txById.get(root.related_transaction_id);
+        if (!next) break;
+        root = next;
+      }
+      if (root.transaction_type !== 'SURCHARGE') return 0;
+    }
+
+    const amount = Number(tx.amount) || 0;
+    if (tx.transaction_type === 'REFUND') return -amount;
+    if (tx.transaction_type === 'REVERSAL') return original?.transaction_type === 'REFUND' ? amount : -amount;
+    return amount;
   }
 
   /**
@@ -558,7 +591,7 @@ export class ReportsService {
     let debtReq = client
       .from('receivable_debts')
       .select(
-        'debt_id, debt_type, amount, status, created_at, agreement:rental_agreements(pickup_branch_id, return_branch_id)',
+        'debt_id, debt_type, amount, status, branch_id, created_at, agreement:rental_agreements(pickup_branch_id, return_branch_id)',
       );
     if (startBound) debtReq = debtReq.gte('created_at', startBound);
     if (endBound) debtReq = debtReq.lte('created_at', endBound);
@@ -573,14 +606,27 @@ export class ReportsService {
     if (startBound) txReq = txReq.gte('created_at', startBound);
     if (endBound) txReq = txReq.lte('created_at', endBound);
 
-    const [agRes, confirmedRes, debtsRes, txRes] = await Promise.all([
+    // [NV-06] Phụ thu ghi cho trạm phát sinh, có thể khác trạm thu tiền, nên không lọc theo trạm ở đây
+    let surchargeReq = client
+      .from('payment_transactions')
+      .select(
+        'transaction_id, debt_id, branch_id, transaction_type, amount, related_transaction_id, debt:receivable_debts(debt_type, branch_id, agreement:rental_agreements(return_branch_id))',
+      )
+      .eq('status', 'SUCCESS')
+      .in('transaction_type', ['SURCHARGE', 'DEBT_PAYMENT', 'REFUND', 'REVERSAL']);
+    if (startBound) surchargeReq = surchargeReq.gte('created_at', startBound);
+    if (endBound) surchargeReq = surchargeReq.lte('created_at', endBound);
+
+    const [agRes, confirmedRes, debtsRes, txRes, surchargeRes] = await Promise.all([
       agReq,
       confirmedReq,
       debtReq,
       txReq,
+      surchargeReq,
     ]);
 
-    const finErr = agRes.error || confirmedRes.error || debtsRes.error || txRes.error;
+    const finErr =
+      agRes.error || confirmedRes.error || debtsRes.error || txRes.error || surchargeRes.error;
     if (finErr) {
       throw new InternalServerErrorException(
         `Không thể truy vấn báo cáo tài chính: ${finErr.message}`,
@@ -591,11 +637,13 @@ export class ReportsService {
     const confirmedAgreements: any[] = confirmedRes.data || [];
     const debts: any[] = (debtsRes.data || []).filter((d: any) =>
       effectiveBranchId
-        ? d.agreement?.pickup_branch_id === effectiveBranchId ||
+        ? d.branch_id === effectiveBranchId ||
+          d.agreement?.pickup_branch_id === effectiveBranchId ||
           d.agreement?.return_branch_id === effectiveBranchId
         : true,
     );
     const transactions: any[] = txRes.data || [];
+    const surchargeTxs: any[] = surchargeRes.data || [];
 
     // 1. Rental & Discount Revenue
     let grossRentalRevenue = 0;
@@ -607,14 +655,23 @@ export class ReportsService {
     const netRentalRevenue = Math.max(0, grossRentalRevenue - totalDiscountAmount);
 
     // 2. Cashflow reconciliation by payment method & surcharge revenue (net of REVERSAL)
-    const txById = await this.loadTransactionTypes(client, transactions);
+    const txById = await this.loadOriginalTransactions(client, [...transactions, ...surchargeTxs]);
+
+    let surchargeRevenue = 0;
+    for (const tx of surchargeTxs) {
+      const originBranchId =
+        tx.debt?.branch_id ?? tx.debt?.agreement?.return_branch_id ?? tx.branch_id;
+      if (effectiveBranchId && originBranchId !== effectiveBranchId) continue;
+      surchargeRevenue += this.surchargeAmount(tx, txById);
+    }
+    // Có thể âm khi kỳ này chỉ đảo hoặc hoàn khoản thu của kỳ trước; ép về 0 thì cộng các kỳ bị lệch
+    surchargeRevenue = Math.round(surchargeRevenue);
 
     const methodMap = new Map<string, CashflowByMethodItem>();
     for (const item of emptyByMethod()) {
       methodMap.set(item.payment_method, item);
     }
 
-    let surchargeRevenue = 0;
     let totalGrossInflow = 0;
     let totalRefunds = 0;
     let totalReversals = 0;
@@ -633,9 +690,6 @@ export class ReportsService {
         bucket.net_amount += amount;
         totalGrossInflow += amount;
         totalNetCollected += amount;
-        if (tx.transaction_type === 'SURCHARGE') {
-          surchargeRevenue += amount;
-        }
       } else if (tx.transaction_type === 'REFUND') {
         bucket.refund_amount += amount;
         bucket.net_amount -= amount;
@@ -654,14 +708,9 @@ export class ReportsService {
         } else {
           bucket.net_amount -= amount;
           totalNetCollected -= amount;
-          if (original?.transaction_type === 'SURCHARGE') {
-            surchargeRevenue -= amount;
-          }
         }
       }
     }
-
-    surchargeRevenue = Math.max(0, Math.round(surchargeRevenue));
 
     // 3. Unapplied Deposits (CONFIRMED agreements not yet checked out/completed)
     const totalUnappliedDeposits = confirmedAgreements.reduce(

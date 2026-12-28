@@ -6,6 +6,8 @@ import {
   InternalServerErrorException,
 } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+import { applyWritePlan } from '../../core/supabase/write-plan';
+import { AuditActor, auditLogOp } from '../audit-logs/audit-log.op';
 import { CreateVehicleModelDto } from './dto/create-vehicle-model.dto';
 import { UpdateVehicleModelDto } from './dto/update-vehicle-model.dto';
 
@@ -120,13 +122,43 @@ export class VehicleModelsService {
     return data;
   }
 
-  async update(modelId: string, dto: UpdateVehicleModelDto): Promise<any> {
+  async update(modelId: string, dto: UpdateVehicleModelDto, user?: AuditActor): Promise<any> {
     const client = this.supabaseService.getClient();
     if (!client) {
       throw new BadRequestException('Kết nối CSDL Supabase chưa sẵn sàng');
     }
 
     const updatePayload = { ...dto, updated_at: new Date().toISOString() };
+
+    // [NV-06] Đổi giá thuê thì giá mới và dòng nhật ký phải cùng được ghi hoặc cùng không
+    if (dto.daily_rent_price !== undefined) {
+      const current = await this.findOne(modelId);
+      const currentPrice = Number(current.daily_rent_price);
+      if (currentPrice !== dto.daily_rent_price) {
+        const { model_name } = current;
+        await applyWritePlan(client, [
+          {
+            op: 'update',
+            table: 'vehicle_models',
+            label: 'đổi giá dòng xe',
+            // Cột numeric(12,2) so theo chuỗi trong fn_apply_write_plan nên phải đủ hai số lẻ
+            match: { model_id: modelId, daily_rent_price: currentPrice.toFixed(2) },
+            min_rows: 1,
+            values: updatePayload,
+          },
+          auditLogOp({
+            user,
+            action: 'UPDATE_MODEL_PRICE',
+            entityType: 'VEHICLE_MODEL',
+            entityId: modelId,
+            before: { model_name, daily_rent_price: currentPrice },
+            after: { model_name, daily_rent_price: dto.daily_rent_price },
+          }),
+        ]);
+        return this.findOne(modelId);
+      }
+    }
+
     const { data, error } = await client
       .from('vehicle_models')
       .update(updatePayload)
