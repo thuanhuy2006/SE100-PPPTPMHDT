@@ -56,6 +56,12 @@ checks(thu_tu, hang_muc, ok, can_lam) AS (
          EXISTS (SELECT 1 FROM col WHERE name = 'rental_agreements.lock_version')
          AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'fn_create_booking_locked' AND prosrc LIKE '%payment_transactions%'),
          'Chạy 020'),
+    (21, '021 cấu hình, nhật ký, hạn hộ chiếu và công nợ sự cố',
+         (SELECT count(*) = 1 FROM pg_proc WHERE proname = 'fn_apply_write_plan' AND prosrc LIKE '%audit_logs%')
+         AND to_regclass('public.system_settings') IS NOT NULL
+         AND (SELECT count(*) = 3 FROM col WHERE name IN ('rental_agreements.late_grace_hours', 'customers.id_expiry_date',
+                                                          'receivable_debts.incident_id')),
+         'Chạy 021'),
     (90, 'Dữ liệu: có ADMIN đang hoạt động',
          EXISTS (SELECT 1 FROM public.staffs WHERE role = 'ADMIN' AND status = 'ACTIVE'), 'Database/README.md mục 5'),
     (91, 'Dữ liệu: đủ 3 chi nhánh mẫu',
