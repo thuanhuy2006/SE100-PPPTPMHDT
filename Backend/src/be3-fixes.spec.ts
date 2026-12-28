@@ -341,14 +341,22 @@ describe('BE3-09 -> BE3-19 Regression Tests (SANG)', () => {
       const client = {
         from: jest.fn((table: string) => {
           const chain: any = {};
-          for (const m of ['select', 'eq', 'limit']) chain[m] = () => chain;
-          chain.maybeSingle = async () => ({
-            data: table === 'staffs' ? { staff_id: 's-1', user_id: 'u-staff-1' } : null,
+          for (const m of ['select', 'eq']) chain[m] = () => chain;
+          chain.limit = async () => ({
+            data: table === 'staffs' ? [{ staff_id: 's-1', user_id: 'u-staff-1' }] : [],
             error: null,
           });
           return chain;
         }),
-        auth: { admin: { updateUserById } },
+        auth: {
+          admin: {
+            updateUserById,
+            getUserById: jest.fn().mockResolvedValue({
+              data: { user: { id: 'u-staff-1', email: 'staff@motogo.vn' } },
+              error: null,
+            }),
+          },
+        },
       };
       const authService = new AuthService(
         { getClient: () => client } as any,
