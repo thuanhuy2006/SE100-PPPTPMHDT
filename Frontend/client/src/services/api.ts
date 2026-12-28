@@ -4,6 +4,7 @@ import type {
   AvailabilityCheckResponse,
   Branch,
   BookingResponse,
+  CancelBookingResponse,
   CancelReason,
   CreateBookingDto,
   Customer,
@@ -374,7 +375,7 @@ export async function cancelBooking(
   agreementId: string,
   reason = 'Khách hàng chủ động hủy đơn',
   cancelReason: CancelReason = 'CUSTOMER_CANCELLED',
-): Promise<any> {
+): Promise<CancelBookingResponse> {
   if (IS_DEMO_MODE) {
     const db = loadDemoDb();
     const ag = db.agreements.find((a) => a.agreement_id === agreementId);
@@ -391,11 +392,10 @@ export async function cancelBooking(
     saveDemoDb(db);
     return { success: true, message: 'Đã hủy đơn thuê xe' };
   }
-  const res = await apiClient<any>(`/rental-agreements/${agreementId}/cancel`, {
+  return apiClient<CancelBookingResponse>(`/rental-agreements/${agreementId}/cancel`, {
     method: 'PUT',
     body: JSON.stringify({ reason, cancel_reason: cancelReason }),
   });
-  return res.data || res;
 }
 
 /**

@@ -1309,7 +1309,7 @@ paths:
     put:
       tags: [Rental Agreements]
       summary: Cancel rental agreement
-      description: Releases any reserved physical vehicles back to AVAILABLE status and computes deposit refund/forfeiture. A refund is recorded as a PENDING REFUND transaction (already-pending refunds are deducted); it becomes SUCCESS only via POST /payments/{id}/confirm-refund. A customer cancelling a CONFIRMED booking at or after expected_pickup_at is treated as NO_SHOW (deposit kept, BE1-18). CONFIRMED bookings not picked up by 20:00 Vietnam time on the pickup day (at least 2 hours after the pickup time) are auto-cancelled as NO_SHOW by the scheduler.
+      description: Releases any reserved physical vehicles back to AVAILABLE status and computes deposit refund/forfeiture. A refund is recorded as a PENDING REFUND transaction (already-pending refunds are deducted); the part collected through VNPAY is returned to VNPAY and the rest at the counter; it becomes SUCCESS only via POST /payments/{id}/refund-vnpay or POST /payments/{id}/confirm-refund. A customer cancelling a CONFIRMED booking at or after expected_pickup_at is treated as NO_SHOW (deposit kept, BE1-18). CONFIRMED bookings not picked up by 20:00 Vietnam time on the pickup day (at least 2 hours after the pickup time) are auto-cancelled as NO_SHOW by the scheduler.
       operationId: cancelBooking
       security:
         - bearerAuth: []
@@ -1332,7 +1332,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/StandardActionResponse'
+                $ref: '#/components/schemas/CancelBookingResponse'
 
   /rental-agreements/{id}/modify:
     put:
@@ -1883,12 +1883,48 @@ paths:
         '409':
           description: Transaction already reversed
 
+  /payments/{id}/refund-vnpay:
+    post:
+      tags: [Payments]
+      summary: Send a PENDING refund to VNPAY (ADMIN, MANAGER)
+      description: |
+        Calls the VNPAY refund API for a REFUND whose source payment went through VNPAY (NV-03).
+        The refund is sent at most once: `refund_requested_at` is set before calling VNPAY and only cleared
+        when VNPAY rejects the request. Read the returned transaction to know the outcome:
+        SUCCESS (refunded); PENDING without `refund_requested_at` (rejected, see `provider_message`, may be sent again
+        or paid at the counter); PENDING with `refund_requested_at` (VNPAY is processing it or did not answer,
+        check the VNPAY merchant portal and then use confirm-refund).
+      operationId: refundViaVnPay
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: VNPAY was called, see the returned transaction for the outcome
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentTransaction'
+        '400':
+          description: Not a PENDING REFUND, not collected through VNPAY, or the source payment has no stored request date
+        '403':
+          description: STAFF not allowed or MANAGER attempting another branch's refund
+        '404':
+          description: Transaction not found
+        '409':
+          description: Already refunded, or already sent to VNPAY
+        '503':
+          description: VNPAY is not configured
+
   /payments/{id}/confirm-refund:
     post:
       tags: [Payments]
-      summary: Confirm a PENDING manual refund as SUCCESS with bank transfer reference (ADMIN, MANAGER)
+      summary: Confirm that a PENDING refund has been paid back (ADMIN, MANAGER)
       description: |
-        Transitions a PENDING REFUND transaction to SUCCESS after staff completes the manual bank transfer.
+        Transitions a PENDING REFUND transaction to SUCCESS after the customer was paid back at the counter
+        (cash, or bank transfer with its reference), or after checking on the VNPAY merchant portal that VNPAY
+        refunded it (omit `payment_method` and send the VNPAY reference).
         Branch-scoped for MANAGER. Confirming an already-confirmed refund returns 409 Conflict.
       operationId: confirmRefund
       security:
@@ -1908,13 +1944,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaymentTransaction'
         '400':
-          description: Missing bank transaction ID or transaction is not a PENDING REFUND
+          description: Missing reference for a non-cash refund, or transaction is not a PENDING REFUND
         '403':
           description: STAFF not allowed or MANAGER attempting another branch's refund
         '404':
           description: Transaction not found
         '409':
-          description: Refund already confirmed
+          description: Refund already confirmed, or VNPAY has not answered the refund request yet
 
   /payments/vnpay-callback:
     get:
@@ -3835,6 +3871,29 @@ components:
           type: number
           description: Overpaid part, recorded as a PENDING REFUND
 
+    CancelBookingResponse:
+      allOf:
+        - $ref: '#/components/schemas/StandardActionResponse'
+        - type: object
+          properties:
+            agreement_id: { type: string, format: uuid }
+            cancel_reason:
+              type: string
+              enum: [CUSTOMER_CANCELLED, NO_SHOW, PAYMENT_FAILED, CUSTOMER_FAULT, COMPANY_FAULT]
+              description: May differ from the one sent. A customer cancelling after the pickup time is a NO_SHOW.
+            refund_amount: { type: number, description: Recorded as PENDING REFUND transactions }
+            forfeited_amount: { type: number, description: Deposit kept by the company }
+
+    AgreementRefund:
+      type: object
+      description: Refund of an agreement, limited to what the customer may see
+      properties:
+        transaction_id: { type: string, format: uuid }
+        amount: { type: number }
+        payment_method: { type: string, enum: [CASH, BANK_TRANSFER, VNPAY] }
+        status: { type: string, enum: [PENDING, SUCCESS] }
+      required: [transaction_id, amount, payment_method, status]
+
     CreateBookingDto:
       type: object
       properties:
@@ -3971,6 +4030,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/RentalAgreementItem'
+        refunds:
+          type: array
+          description: Pending and completed refunds, oldest first. Only returned by GET /rental-agreements/{id} (NV-03).
+          items:
+            $ref: '#/components/schemas/AgreementRefund'
       required: [agreement_id, customer_id, pickup_branch_id, return_branch_id, status, payment_status]
 
     RentalAgreementItem:
@@ -4270,7 +4334,8 @@ components:
           format: uuid
         transaction_type:
           type: string
-          enum: [DEPOSIT, RENTAL_PAYMENT, SURCHARGE, DEBT_PAYMENT, REFUND]
+          enum: [DEPOSIT, RENTAL_PAYMENT, SURCHARGE, DEBT_PAYMENT]
+          description: Refunds are created by the system (cancelling, modifying, incidents), not entered by hand
           example: DEPOSIT
         payment_method:
           type: string
@@ -4340,6 +4405,25 @@ components:
           type: string
           format: date-time
           nullable: true
+        provider_request_date:
+          type: string
+          nullable: true
+          example: '20261228074803'
+          description: vnp_CreateDate of the VNPAY payment link, required by the refund API
+        refund_source_transaction_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The VNPAY payment that this REFUND returns
+        refund_requested_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the refund was sent to VNPAY. While set, it cannot be sent again.
+        provider_message:
+          type: string
+          nullable: true
+          description: What VNPAY answered to the refund request
         created_at:
           type: string
           format: date-time
@@ -4370,15 +4454,19 @@ components:
     ConfirmRefundDto:
       type: object
       properties:
+        payment_method:
+          type: string
+          enum: [CASH, BANK_TRANSFER]
+          description: How the customer was paid back at the counter. Omit to keep the method of the refund.
         provider_transaction_id:
           type: string
           maxLength: 150
+          description: Bank or VNPAY refund reference. Required unless paid in cash.
           example: FT26360123456789
         note:
           type: string
           maxLength: 500
           example: Đã chuyển khoản hoàn tiền qua Vietcombank
-      required: [provider_transaction_id]
 
     TrafficFineScanResult:
       type: object

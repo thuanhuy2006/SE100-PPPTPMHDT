@@ -287,6 +287,20 @@ describe('IncidentsService: sự cố chỉ tác động lên một xe (NV-01)',
       fault_party: 'VEHICLE_TECHNICAL' as const,
     };
 
+    it('[NV-03] tiền hoàn về đúng nơi đã thu: phần cọc VNPAY trước, còn lại tại quầy', async () => {
+      payments = [
+        { transaction_id: 't-dep', transaction_type: 'DEPOSIT', payment_method: 'VNPAY', amount: '100000.00', status: 'SUCCESS' },
+        { transaction_id: 't-1', transaction_type: 'RENTAL_PAYMENT', payment_method: 'CASH', amount: '800000.00', status: 'SUCCESS' },
+      ];
+      await service.resolve('inc-1', technical, MANAGER);
+      expect(
+        valuesOn('payment_transactions').map((r) => [r.amount, r.payment_method, r.refund_source_transaction_id ?? null, r.status]),
+      ).toEqual([
+        [100000, 'VNPAY', 't-dep', 'PENDING'],
+        [50000, 'CASH', null, 'PENDING'],
+      ]);
+    });
+
     it('lỗi kỹ thuật: 3 ngày x 150000, đã trả đủ, dùng 30 giờ -> chờ hoàn 150000', async () => {
       await service.resolve('inc-1', technical, MANAGER);
       expect(valuesOn('payment_transactions')).toEqual([

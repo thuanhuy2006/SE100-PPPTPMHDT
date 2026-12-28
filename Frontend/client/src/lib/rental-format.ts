@@ -1,5 +1,14 @@
 import { useEffect, useState } from 'react';
-import type { AgreementStatus, CancelReason, DebtType, PaymentStatus, RentalAgreement, RentalAgreementItem } from '@shared/types';
+import type {
+  AgreementRefund,
+  AgreementStatus,
+  CancelBookingResponse,
+  CancelReason,
+  DebtType,
+  PaymentStatus,
+  RentalAgreement,
+  RentalAgreementItem,
+} from '@shared/types';
 
 import type { Dictionary } from '@/i18n/vi';
 
@@ -34,6 +43,34 @@ export const paymentStatusLabel = (status: PaymentStatus, t: Dictionary): string
   t.common.paymentStatus[status] ?? status;
 
 export const formatMoney = (n: number): string => n.toLocaleString('vi-VN') + 'đ';
+
+/** [NV-03] Câu cho khách biết khoản hoàn đang ở đâu. */
+export function refundText(refund: AgreementRefund, t: Dictionary): string {
+  const tr = t.account.refund;
+  const money = formatMoney(refund.amount);
+  const done = refund.status === 'SUCCESS';
+  if (refund.payment_method === 'VNPAY') return done ? tr.vnpayDone(money) : tr.vnpayPending(money);
+  return done ? tr.counterDone(money) : tr.counterPending(money);
+}
+
+/** Điều khách cần biết trước khi hủy đơn. Đã cọc mà qua giờ hẹn nhận xe thì mất cọc (BE1-18). */
+export function cancelNotice(ag: RentalAgreement, t: Dictionary): string {
+  const tr = t.account.refund;
+  if (ag.status === 'PENDING_DEPOSIT') return tr.cancelUnpaid;
+  if (new Date(ag.expected_pickup_at).getTime() <= Date.now()) return tr.cancelLate(formatMoney(ag.deposit_amount));
+  return tr.cancelOnTime;
+}
+
+/** Số tiền được hoàn hoặc bị mất sau khi hủy, theo kết quả backend trả về. */
+export function cancelResultText(result: CancelBookingResponse, t: Dictionary): string {
+  const tr = t.account.refund;
+  return [
+    result.forfeited_amount ? tr.forfeited(formatMoney(result.forfeited_amount)) : '',
+    result.refund_amount ? tr.willRefund(formatMoney(result.refund_amount)) : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
 
 const pad = (n: number): string => String(n).padStart(2, '0');
 

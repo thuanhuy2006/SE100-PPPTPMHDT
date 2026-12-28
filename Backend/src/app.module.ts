@@ -23,6 +23,7 @@ import { ReportsModule } from './modules/reports/reports.module';
 import { SurchargePoliciesModule } from './modules/surcharge-policies/surcharge-policies.module';
 import { IncidentsModule } from './modules/incidents/incidents.module';
 import { MaintenanceRecordsModule } from './modules/maintenance-records/maintenance-records.module';
+import { registerVnPayMock } from './modules/vnpay-mock/vnpay-mock.module';
 
 // Background Jobs
 import { SchedulerModule } from './jobs/scheduler/scheduler.module';
@@ -50,6 +51,7 @@ import { SchedulerModule } from './jobs/scheduler/scheduler.module';
     SurchargePoliciesModule,
     IncidentsModule,
     MaintenanceRecordsModule,
+    registerVnPayMock(),
     SchedulerModule,
   ],
   controllers: [AppController],

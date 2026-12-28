@@ -4,7 +4,7 @@ import type {
   RentalAgreement,
   AssignVehicleDto,
   CancelBookingDto,
-  CancelReason,
+  CancelBookingResponse,
   ModifyBookingDto,
   ModifyBookingResponse,
   QueryAgreementDto,
@@ -94,18 +94,10 @@ export async function modifyBooking(
   );
 }
 
-/** PUT /rental-agreements/:id/cancel. @shared/types chưa có kiểu này; chế độ demo không tính tiền. */
-export type CancelAgreementResponse = StandardActionResponse & {
-  /** Có thể khác lý do đã gửi: khách hủy sau giờ hẹn nhận xe được ghi là NO_SHOW */
-  cancel_reason?: CancelReason;
-  refund_amount?: number;
-  forfeited_amount?: number;
-};
-
 export async function cancelRentalAgreement(
   agreementId: string,
   dto: CancelBookingDto,
-): Promise<CancelAgreementResponse> {
+): Promise<CancelBookingResponse> {
   if (IS_DEMO_MODE) {
     const db = loadDemoDb();
     const ag = db.agreements.find((a) => a.agreement_id === agreementId);
@@ -123,7 +115,7 @@ export async function cancelRentalAgreement(
     return { success: true, message: 'Đã hủy hợp đồng và giải phóng lịch xe' };
   }
 
-  return adminApiClient<CancelAgreementResponse>(`/rental-agreements/${agreementId}/cancel`, {
+  return adminApiClient<CancelBookingResponse>(`/rental-agreements/${agreementId}/cancel`, {
     method: 'PUT',
     body: JSON.stringify(dto),
   });

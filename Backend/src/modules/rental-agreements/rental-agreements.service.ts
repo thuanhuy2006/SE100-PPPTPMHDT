@@ -9,6 +9,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import {
+  AgreementRefund,
   AvailabilityCheckResponse,
   CancelReason,
   AlternativeSuggestion,
@@ -43,6 +44,7 @@ import {
 } from '../../core/auth/branch-scope.helper';
 import { AUTO_OVERDUE_INCIDENT_DESCRIPTION } from '../incidents/incident.constants';
 import { agreementLock } from './agreement-progress';
+import { planAgreementRefund } from '../payments/refund-plan';
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
@@ -1135,24 +1137,15 @@ export class RentalAgreementsService {
       });
     }
 
-    // Đổi đơn làm giá giảm dưới số khách đã trả: ghi phần trả dư là khoản chờ hoàn (như BE1-17),
-    // nhân viên chuyển khoản rồi xác nhận qua POST /payments/:id/confirm-refund.
+    // Đổi đơn làm giá giảm dưới số khách đã trả: ghi phần trả dư là khoản chờ hoàn (như BE1-17)
     const overpaidAmount = isDeposited ? Math.max(0, Math.round(paidAmount - newNetAmount)) : 0;
-    if (overpaidAmount > 0) {
-      ops.push({
-        op: 'insert',
-        table: 'payment_transactions',
-        values: {
-          agreement_id: agreementId,
-          branch_id: newPickupBranchId,
-          transaction_type: 'REFUND',
-          payment_method: 'BANK_TRANSFER',
-          amount: overpaidAmount,
-          status: 'PENDING',
-          reason: `REFUND_REQUIRED: Đổi đơn làm giá giảm, hoàn phần khách trả dư (${overpaidAmount} đ)`,
-        },
-      });
-    }
+    ops.push(
+      ...(await planAgreementRefund(client, overpaidAmount, {
+        agreement_id: agreementId,
+        branch_id: newPickupBranchId,
+        reason: `REFUND_REQUIRED: Đổi đơn làm giá giảm, hoàn phần khách trả dư (${overpaidAmount} đ)`,
+      })),
+    );
 
     const oldNetAmount = Number(agreement.total_rental_amount || 0) - Number(agreement.discount_amount || 0);
     return {
@@ -1895,23 +1888,14 @@ export class RentalAgreementsService {
       }
     }
 
-    if (refundAmount > 0) {
-      ops.push({
-        op: 'insert',
-        table: 'payment_transactions',
-        values: {
-          agreement_id: agreementId,
-          branch_id: agreement.pickup_branch_id,
-          transaction_type: 'REFUND',
-          payment_method: 'BANK_TRANSFER',
-          amount: refundAmount,
-          // BE1-17: chỉ ghi khoản chờ hoàn; nhân viên chuyển khoản tay rồi xác nhận
-          // (POST /payments/:id/confirm-refund) thì mới thành SUCCESS.
-          status: 'PENDING',
-          reason: `REFUND_REQUIRED: Refund on cancellation (${effectiveCancelReason})`,
-        },
-      });
-    }
+    // BE1-17: chỉ ghi khoản chờ hoàn; quản lý hoàn qua VNPAY hoặc xác nhận hoàn tại quầy thì mới thành SUCCESS
+    ops.push(
+      ...(await planAgreementRefund(client, refundAmount, {
+        agreement_id: agreementId,
+        branch_id: agreement.pickup_branch_id,
+        reason: `REFUND_REQUIRED: Refund on cancellation (${effectiveCancelReason})`,
+      })),
+    );
 
     await applyWritePlan(client, ops);
 
@@ -2347,6 +2331,37 @@ export class RentalAgreementsService {
       throw new NotFoundException(`Không tìm thấy hợp đồng thuê '${agreementId}'`);
     }
     this.assertAgreementOwnership(data, user);
-    return data;
+    return { ...data, refunds: await this.findRefunds(agreementId) };
+  }
+
+  /** [NV-03] Khoản chờ hoàn và đã hoàn của đơn, cũ trước. Chỉ trả phần khách được xem. */
+  private async findRefunds(agreementId: string): Promise<AgreementRefund[]> {
+    const { data, error } = await this.supabaseService
+      .getClient()
+      .from('payment_transactions')
+      .select('*')
+      .eq('agreement_id', agreementId);
+    if (error) {
+      throw new BadRequestException(`Không thể lấy các khoản hoàn của hợp đồng: ${error.message}`);
+    }
+
+    const transactions: any[] = data || [];
+    const reversedIds = new Set(
+      transactions.filter((t) => t.transaction_type === 'REVERSAL').map((t) => t.related_transaction_id),
+    );
+    return transactions
+      .filter(
+        (t) =>
+          t.transaction_type === 'REFUND' &&
+          ['PENDING', 'SUCCESS'].includes(t.status) &&
+          !reversedIds.has(t.transaction_id),
+      )
+      .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
+      .map((t) => ({
+        transaction_id: t.transaction_id,
+        amount: Number(t.amount),
+        payment_method: t.payment_method,
+        status: t.status,
+      }));
   }
 }

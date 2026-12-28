@@ -455,6 +455,27 @@ export interface RentalAgreement {
   customer?: Customer;
   pickup_branch?: Branch;
   return_branch?: Branch;
+  /** [NV-03] Các khoản hoàn của đơn, chỉ có ở `GET /rental-agreements/:id`. */
+  refunds?: AgreementRefund[];
+}
+
+/** [NV-03] Một khoản hoàn, phần khách được xem. `PENDING`: chưa hoàn; `SUCCESS`: đã hoàn. */
+export interface AgreementRefund {
+  transaction_id: string;
+  amount: number;
+  payment_method: PaymentMethod;
+  status: 'PENDING' | 'SUCCESS';
+}
+
+/** Kết quả `PUT /rental-agreements/:id/cancel`. Các số tiền không có ở chế độ demo. */
+export interface CancelBookingResponse extends StandardActionResponse {
+  agreement_id?: string;
+  /** Có thể khác lý do đã gửi: khách hủy sau giờ hẹn nhận xe được ghi là NO_SHOW. */
+  cancel_reason?: CancelReason;
+  /** Số tiền sẽ hoàn, đã ghi thành các khoản REFUND chờ hoàn. */
+  refund_amount?: number;
+  /** Số tiền cọc khách bị mất. */
+  forfeited_amount?: number;
 }
 
 export interface BookingItemDto {
@@ -773,6 +794,14 @@ export interface PaymentTransaction {
   reason?: string | null;
   created_by?: string | null;
   expires_at?: string | null;
+  /** [NV-03] `vnp_CreateDate` của link thanh toán VNPAY, cần khi gọi API hoàn tiền. */
+  provider_request_date?: string | null;
+  /** [NV-03] Khoản VNPAY đã thu mà dòng REFUND này hoàn lại. */
+  refund_source_transaction_id?: string | null;
+  /** [NV-03] Lúc gửi lệnh hoàn sang VNPAY. Còn giá trị nghĩa là không được gửi lại. */
+  refund_requested_at?: string | null;
+  /** [NV-03] Lời VNPAY trả về cho lệnh hoàn. */
+  provider_message?: string | null;
   created_at: string;
 }
 
@@ -791,7 +820,10 @@ export interface ReversePaymentDto {
 }
 
 export interface ConfirmRefundDto {
-  provider_transaction_id: string;
+  /** Cách trả thật tại quầy. Bỏ trống: giữ cách hoàn đang ghi trên khoản hoàn. */
+  payment_method?: 'CASH' | 'BANK_TRANSFER';
+  /** Bắt buộc khi chuyển khoản, hoặc khi xác nhận tay một khoản hoàn qua VNPAY. */
+  provider_transaction_id?: string;
   note?: string;
 }
 
@@ -799,7 +831,8 @@ export interface CreatePaymentDto {
   agreement_id?: string;
   debt_id?: string;
   branch_id?: string;
-  transaction_type: TransactionType;
+  /** Khoản hoàn (REFUND) và khoản đảo (REVERSAL) do hệ thống tạo, không nhập tay. */
+  transaction_type: Exclude<TransactionType, 'REFUND' | 'REVERSAL'>;
   payment_method: PaymentMethod;
   amount: number;
   provider_transaction_id?: string;
