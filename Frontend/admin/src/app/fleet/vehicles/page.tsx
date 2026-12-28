@@ -633,9 +633,10 @@ export default function FleetVehiclesPage() {
                                     key: 'status',
                                     label: 'Đổi trạng thái',
                                     icon: <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />,
-                                    // [NV-04] Xe thất lạc chỉ ADMIN thanh lý được
+                                    // [NV-04] Xe thất lạc chỉ ADMIN thanh lý được. Xe bảo dưỡng do hư hỏng
+                                    // không có phiếu gara nên phải đổi ở đây; còn phiếu mở thì backend từ chối.
                                     disabled:
-                                      ['RENTED', 'IN_TRANSIT', 'RESERVED', 'MAINTENANCE'].includes(v.status) ||
+                                      ['RENTED', 'IN_TRANSIT', 'RESERVED'].includes(v.status) ||
                                       (v.status === 'LOST' && role !== 'ADMIN'),
                                     onClick: () => handleOpenStatusModal(v),
                                   },
