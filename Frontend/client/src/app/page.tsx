@@ -16,6 +16,7 @@ import {
   Star,
   Wallet,
 } from 'lucide-react';
+import Highlight from '@/components/Highlight';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import DateTimeField from '@/components/DateTimeField';
@@ -24,6 +25,7 @@ import { BLOG_POSTS, localizePost } from '@/data/blogs';
 import ModelImage from '@/components/ModelImage';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { localized } from '@/lib/localized';
+import { toLocalInput } from '@/lib/input-rules';
 import { formatPublicSettingsLabels, usePublicSettings } from '@/lib/use-public-settings';
 
 const GAS_ACCENTS = [
@@ -48,9 +50,6 @@ export default function HomePage() {
   const [pickupBranch, setPickupBranch] = useState<string>('');
   const [returnBranch, setReturnBranch] = useState<string>('');
   const [sameReturn, setSameReturn] = useState<boolean>(true);
-
-  const toLocalInput = (d: Date) =>
-    new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 
   const [pickupAt, setPickupAt] = useState<string>('');
   const [returnAt, setReturnAt] = useState<string>('');
@@ -319,7 +318,7 @@ export default function HomePage() {
                     <span>{h.sameLocation}</span>
                   </label>
                   <span className="text-xs text-[#6a6a74]">
-                    {h.holdNote(pubSettings.mins, pubSettings.rate)}
+                    <Highlight>{h.holdNote(pubSettings.mins, pubSettings.rate)}</Highlight>
                   </span>
                 </div>
 

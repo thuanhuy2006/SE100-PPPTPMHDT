@@ -7,6 +7,7 @@ import {
   InternalServerErrorException,
 } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+import { throwIfDuplicate } from '../../core/supabase/duplicate-error';
 import { CreateVehicleDto } from './dto/create-vehicle.dto';
 import { UpdateVehicleDto } from './dto/update-vehicle.dto';
 import { QueryVehicleDto } from './dto/query-vehicle.dto';
@@ -116,6 +117,7 @@ export class VehiclesService {
       .single();
 
     if (error || !data) {
+      throwIfDuplicate(error);
       throw new BadRequestException(`Không thể tạo xe vật lý mới: ${error?.message || 'Lỗi không xác định'}`);
     }
 
@@ -249,6 +251,7 @@ export class VehiclesService {
       .single();
 
     if (error || !data) {
+      throwIfDuplicate(error);
       throw new BadRequestException(`Không thể cập nhật xe vật lý: ${error?.message || 'Lỗi không xác định'}`);
     }
 

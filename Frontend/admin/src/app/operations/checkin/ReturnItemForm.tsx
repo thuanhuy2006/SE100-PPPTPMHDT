@@ -7,6 +7,7 @@ import VehiclePhotoGrid, {
   countVehiclePhotos,
   type VehiclePhotoMap,
 } from '@/components/VehiclePhotoGrid';
+import NumberInput from '@/components/NumberInput';
 import { compressImageToDataUrl } from '@/lib/image-upload';
 import type {
   ReturnableAgreement,
@@ -110,11 +111,10 @@ export default function ReturnItemForm({
               <span className="block text-ink">{p.policy_name}</span>
               <span className="block text-subtle tabular-nums">{rateLabel(p)}</span>
             </span>
-            <input
-              type="number"
+            <NumberInput
               min={0}
               value={draft.quantities[p.policy_code] || 0}
-              onChange={(e) => setQuantity(p.policy_code, Number(e.target.value))}
+              onChange={(v) => setQuantity(p.policy_code, v ?? 0)}
               aria-label={`Số lượng: ${p.policy_name}, xe ${plate}`}
               className="w-16 h-8 px-2 shrink-0 border border-hairline rounded-xs text-right font-mono tabular-nums text-ink bg-canvas"
             />

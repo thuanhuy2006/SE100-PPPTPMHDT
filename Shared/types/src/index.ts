@@ -208,7 +208,8 @@ export interface CreateVehicleDto {
   current_branch_id: string;
   license_plate: string;
   odometer?: number;
-  insurance_expiry_date?: string;
+  /** Gửi null để xóa. */
+  insurance_expiry_date?: string | null;
   maintenance_interval_km?: number;
   last_maintenance_odo?: number;
   /** [FIX-05] Xe mới chưa có hợp đồng hay lệnh điều chuyển nên chỉ nhận ba trạng thái này. */
@@ -261,7 +262,8 @@ export interface CreateCustomerDto {
   user_id?: string;
   full_name: string;
   phone: string;
-  email?: string;
+  /** Gửi null để xóa. */
+  email?: string | null;
   address?: string;
   date_of_birth?: string;
   nationality?: string;
@@ -273,8 +275,8 @@ export interface CreateCustomerDto {
   id_back_image_url?: string;
   license_number?: string;
   license_class?: LicenseClass;
-  license_issue_date?: string;
-  license_expiry_date?: string;
+  license_issue_date?: string | null;
+  license_expiry_date?: string | null;
   license_image_url?: string;
   kyc_status?: KycStatus;
 }
@@ -368,7 +370,8 @@ export interface CreatePromotionDto {
   code: string;
   discount_type: 'PERCENTAGE' | 'FIXED_AMOUNT';
   discount_value: number;
-  max_discount_amount?: number;
+  /** null = không giới hạn. */
+  max_discount_amount?: number | null;
   min_rental_amount?: number;
   min_rental_days?: number;
   applicable_model_ids?: string[];
@@ -713,6 +716,8 @@ export interface ReturnPreviewDto {
 export interface ReturnItemQuote {
   item_id: string;
   late_fee: number;
+  /** Số giờ trễ tính phí của riêng xe này (dừng ở lúc xảy ra sự cố nếu xe có biên bản sự cố đang mở) */
+  late_hours?: number;
   lines: ReturnChargeLine[];
   total: number;
 }
@@ -1064,8 +1069,8 @@ export interface UpdateTransferOrderDto {
   truck_license_plate?: string;
   driver_name?: string;
   driver_phone?: string;
-  expected_departure_at?: string;
-  expected_arrival_at?: string;
+  expected_departure_at?: string | null;
+  expected_arrival_at?: string | null;
   note?: string;
 }
 

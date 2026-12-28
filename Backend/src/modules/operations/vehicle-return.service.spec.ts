@@ -7,7 +7,10 @@ import {
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { SurchargePolicy } from '@shared/types';
-import { AUTO_OVERDUE_INCIDENT_DESCRIPTIONS } from '../incidents/incident.constants';
+import {
+  AUTO_OVERDUE_INCIDENT_DESCRIPTION,
+  AUTO_OVERDUE_INCIDENT_DESCRIPTIONS,
+} from '../incidents/incident.constants';
 import { CheckinAgreementDto } from './dto/checkin.dto';
 import { VehicleReturnService } from './vehicle-return.service';
 
@@ -406,6 +409,54 @@ describe('VehicleReturnService', () => {
       const res = await checkin();
       expect(res.preview.late_grace_hours).toBe(grace);
       expect(res.preview.items[0].late_fee).toBe(fee);
+    });
+
+    describe('xe có biên bản sự cố đang mở', () => {
+      const incidentAt = (hoursAgo: number, over: Record<string, any> = {}) => ({
+        incident_id: 'inc-1',
+        item_id: 'item-1',
+        vehicle_id: 'veh-1',
+        occurred_at: new Date(Date.now() - hoursAgo * HOUR_MS).toISOString(),
+        fault_party: 'CUSTOMER',
+        description: 'Xe bị ngã ở đèo',
+        ...over,
+      });
+
+      it('lỗi kỹ thuật của xe: không tính phí trễ dù trả muộn', async () => {
+        lateBy(30);
+        openIncidents = [incidentAt(25, { fault_party: 'VEHICLE_TECHNICAL' })];
+        const res = await checkin();
+        expect(res.preview.items[0]).toMatchObject({ late_fee: 0, late_hours: 0 });
+        expect(opsOf('receivable_debts').filter((o) => o.values.debt_type === 'LATE_RETURN')).toHaveLength(0);
+      });
+
+      it('lỗi khác: dừng đồng hồ ở lúc xảy ra sự cố', async () => {
+        lateBy(30);
+        openIncidents = [incidentAt(25)]; // xảy ra 5 giờ sau giờ hẹn trả
+        const res = await checkin();
+        expect(res.preview.items[0]).toMatchObject({ late_fee: 75000, late_hours: 5 });
+        const late = opsOf('receivable_debts').find((o) => o.values.debt_type === 'LATE_RETURN');
+        expect(late.values.amount).toBe(75000);
+        expect(late.values.description).toBe('Trả xe trễ 5 giờ');
+      });
+
+      it('sự cố xảy ra trước giờ hẹn trả: không tính trễ', async () => {
+        lateBy(30);
+        openIncidents = [incidentAt(40, { fault_party: null })];
+        expect((await checkin()).preview.items[0].late_fee).toBe(0);
+      });
+
+      it('hồ sơ quá hạn tự tạo không dừng đồng hồ', async () => {
+        lateBy(30);
+        openIncidents = [incidentAt(5, { description: AUTO_OVERDUE_INCIDENT_DESCRIPTION })];
+        expect((await checkin()).preview.items[0].late_fee).toBe(300000);
+      });
+
+      it('sự cố của xe khác trong cùng hợp đồng không ảnh hưởng', async () => {
+        lateBy(30);
+        openIncidents = [incidentAt(25, { item_id: 'item-9', vehicle_id: 'veh-9', fault_party: 'VEHICLE_TECHNICAL' })];
+        expect((await checkin()).preview.items[0].late_fee).toBe(300000);
+      });
     });
 
     it('[NV-06] xem trước trả về ân hạn mặc định 2 giờ khi hợp đồng cũ không có cột này', async () => {

@@ -14,6 +14,8 @@ import Modal from '@/components/Modal';
 import ConfirmModal from '@/components/ConfirmModal';
 import RowActionMenu from '@/components/RowActionMenu';
 import { useToast } from '@/components/ToastProvider';
+import NumberInput from '@/components/NumberInput';
+import { codeChars, MAX_MONEY } from '@/lib/input-rules';
 import type { Promotion } from '@shared/types';
 
 export default function PromotionsAdminPage() {
@@ -98,7 +100,7 @@ export default function PromotionsAdminPage() {
         max_discount_amount:
           discountType === 'PERCENTAGE' && Number(maxDiscountAmount) > 0
             ? Number(maxDiscountAmount)
-            : undefined,
+            : null,
         min_rental_amount: Number(minAmount) || 0,
         usage_limit: Number(usageLimit) || 100,
         start_date: startDate,
@@ -296,8 +298,9 @@ export default function PromotionsAdminPage() {
               <label className="block font-medium text-muted mb-1">Mã Voucher *</label>
               <input
                 required
+                maxLength={50}
                 value={code}
-                onChange={(e) => setCode(e.target.value)}
+                onChange={(e) => setCode(codeChars(e.target.value))}
                 placeholder="VD: SUMMER2026"
                 className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono uppercase"
               />
@@ -318,12 +321,12 @@ export default function PromotionsAdminPage() {
                 <label className="block font-medium text-muted mb-1">
                   Giá trị giảm ({discountType === 'PERCENTAGE' ? '%' : 'đ'}) *
                 </label>
-                <input
-                  type="number"
+                <NumberInput
                   min={1}
+                  max={discountType === 'PERCENTAGE' ? 100 : MAX_MONEY}
                   required
                   value={discountValue}
-                  onChange={(e) => setDiscountValue(Number(e.target.value))}
+                  onChange={(v) => setDiscountValue(v ?? 0)}
                   className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
                 />
               </div>
@@ -331,12 +334,12 @@ export default function PromotionsAdminPage() {
             {discountType === 'PERCENTAGE' && (
               <div>
                 <label className="block font-medium text-muted mb-1">Giảm tối đa (đ, 0 = không giới hạn)</label>
-                <input
-                  type="number"
+                <NumberInput
                   min={0}
                   step={5000}
+                  max={MAX_MONEY}
                   value={maxDiscountAmount}
-                  onChange={(e) => setMaxDiscountAmount(Number(e.target.value))}
+                  onChange={(v) => setMaxDiscountAmount(v ?? 0)}
                   className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
                 />
               </div>
@@ -344,22 +347,21 @@ export default function PromotionsAdminPage() {
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block font-medium text-muted mb-1">Đơn tối thiểu (đ)</label>
-                <input
-                  type="number"
+                <NumberInput
                   min={0}
                   step={10000}
+                  max={MAX_MONEY}
                   value={minAmount}
-                  onChange={(e) => setMinAmount(Number(e.target.value))}
+                  onChange={(v) => setMinAmount(v ?? 0)}
                   className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
                 />
               </div>
               <div>
                 <label className="block font-medium text-muted mb-1">Giới hạn lượt dùng</label>
-                <input
-                  type="number"
+                <NumberInput
                   min={1}
                   value={usageLimit}
-                  onChange={(e) => setUsageLimit(Number(e.target.value))}
+                  onChange={(v) => setUsageLimit(v ?? 0)}
                   className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
                 />
               </div>
@@ -380,6 +382,7 @@ export default function PromotionsAdminPage() {
                 <input
                   type="date"
                   required
+                  min={startDate}
                   value={endDate}
                   onChange={(e) => setEndDate(e.target.value)}
                   className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"

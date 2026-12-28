@@ -8,6 +8,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+import { throwIfDuplicate } from '../../core/supabase/duplicate-error';
 import { StorageService, SignedUploadUrlResult } from '../../core/supabase/storage.service';
 import { pgrstQuote } from '../../core/supabase/postgrest-filter';
 import { CreateCustomerDto } from './dto/create-customer.dto';
@@ -155,6 +156,7 @@ export class CustomersService {
       .single();
 
     if (error || !data) {
+      throwIfDuplicate(error);
       throw new BadRequestException(`Không thể tạo hồ sơ khách hàng: ${error?.message || 'Lỗi không xác định'}`);
     }
 
@@ -290,6 +292,11 @@ export class CustomersService {
       }
     }
 
+    // Chỉ ADMIN được gắn hồ sơ khách sang tài khoản đăng nhập khác (user_id)
+    if (callerUser?.role !== 'ADMIN') {
+      delete updatePayload.user_id;
+    }
+
     // Khách không được tự mở khóa, tự duyệt KYC hay gắn hồ sơ sang tài khoản khác
     if (isCustomerCaller && existing) {
       delete updatePayload.is_restricted;
@@ -313,6 +320,7 @@ export class CustomersService {
       .single();
 
     if (error || !data) {
+      throwIfDuplicate(error);
       throw new BadRequestException(`Không thể cập nhật hồ sơ khách hàng: ${error?.message || 'Lỗi không xác định'}`);
     }
 

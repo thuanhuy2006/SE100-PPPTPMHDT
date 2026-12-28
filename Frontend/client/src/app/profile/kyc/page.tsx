@@ -20,6 +20,19 @@ import { useLanguage } from '@/i18n/LanguageContext';
 import DebtsPanel from '@/components/DebtsPanel';
 import { requiresLicenseExpiry } from '@/lib/kyc';
 import {
+  idNumberChars,
+  isEmail,
+  isLicenseNumber,
+  isPersonName,
+  isPhone,
+  KYC_IMAGE_TYPES,
+  latestAdultBirthDate,
+  licenseChars,
+  normalizePhone,
+  phoneChars,
+  toLocalInput,
+} from '@/lib/input-rules';
+import {
   extractDocumentOcr,
   fetchCustomerProfile,
   fetchMyDebts,
@@ -141,7 +154,7 @@ function ImageSlot({
       )}
       <input
         type="file"
-        accept="image/*"
+        accept={KYC_IMAGE_TYPES.join(',')}
         className="sr-only"
         onChange={(e) => {
           const f = e.target.files?.[0];
@@ -341,7 +354,7 @@ export default function KycPage() {
   };
 
   const pickFile = async (key: ImgKey, file: File) => {
-    if (!file.type.startsWith('image/')) {
+    if (!KYC_IMAGE_TYPES.includes(file.type)) {
       setErrors((e) => ({ ...e, [key]: tk.errNotImage }));
       return;
     }
@@ -368,17 +381,24 @@ export default function KycPage() {
     }
   };
 
+  const today = toLocalInput(new Date()).slice(0, 10);
+  const maxDob = latestAdultBirthDate();
+
   const validate = (): Record<string, string> => {
     const e: Record<string, string> = {};
     if (!fullName.trim()) e.fullName = tk.errFullName;
-    if (!phone.trim() || phone.trim().length < 9) e.phone = tk.errPhone;
-    if (email.trim() && !email.includes('@')) e.email = tk.errEmail;
+    else if (!isPersonName(fullName)) e.fullName = tk.errNameFormat;
+    if (!isPhone(phone)) e.phone = tk.errPhone;
+    if (email.trim() && !isEmail(email)) e.email = tk.errEmail;
     const id = idNumber.trim();
     if (idType === 'CCCD' && !/^\d{12}$/.test(id)) e.idNumber = tk.errCccd;
     if (idType === 'PASSPORT' && !/^[A-Za-z0-9]{6,9}$/.test(id))
       e.idNumber = tk.errPassport;
     if (!licenseNumber.trim()) e.licenseNumber = tk.errLicenseNumber;
+    else if (!isLicenseNumber(licenseNumber.trim())) e.licenseNumber = tk.errLicenseFormat;
     if (!licenseClass) e.licenseClass = tk.errLicenseClass;
+    if (dob > maxDob) e.dob = tk.errDob;
+    if (issueDate > today) e.issueDate = tk.errIssueDate;
     if (expiryDate && issueDate && expiryDate <= issueDate)
       e.expiryDate = tk.errExpiry;
     return e;
@@ -405,6 +425,8 @@ export default function KycPage() {
       fullName: '',
       phone: '',
       email: '',
+      dob: '',
+      issueDate: '',
       idNumber: '',
       licenseNumber: '',
       licenseClass: '',
@@ -421,7 +443,7 @@ export default function KycPage() {
     setSubmitError(null);
     const dto: UpdateCustomerDto = {
       full_name: fullName.trim(),
-      phone: phone.trim(),
+      phone: normalizePhone(phone),
       email: email.trim() || undefined,
       address: address.trim() || undefined,
       date_of_birth: dob || undefined,
@@ -435,7 +457,7 @@ export default function KycPage() {
       license_number: licenseNumber.trim(),
       license_class: licenseClass || undefined,
       license_issue_date: issueDate || undefined,
-      license_expiry_date: expiryDate || undefined,
+      license_expiry_date: expiryDate || null,
       license_image_url: imgs.license.url || undefined,
     };
     try {
@@ -579,6 +601,7 @@ export default function KycPage() {
                 <input
                   id="fname"
                   type="text"
+                  maxLength={150}
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   aria-invalid={!!errors.fullName}
@@ -596,7 +619,7 @@ export default function KycPage() {
                   id="fphone"
                   type="tel"
                   value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
+                  onChange={(e) => setPhone(phoneChars(e.target.value))}
                   aria-invalid={!!errors.phone}
                   placeholder={tk.phonePlaceholder}
                   className={inputCls}
@@ -611,6 +634,7 @@ export default function KycPage() {
                 <input
                   id="femail"
                   type="email"
+                  maxLength={150}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   aria-invalid={!!errors.email}
@@ -627,6 +651,7 @@ export default function KycPage() {
                 <input
                   id="fnat"
                   type="text"
+                  maxLength={80}
                   value={nationality}
                   onChange={(e) => setNationality(e.target.value)}
                   placeholder={tk.nationalityPlaceholder}
@@ -641,10 +666,13 @@ export default function KycPage() {
                 <input
                   id="fdob"
                   type="date"
+                  max={maxDob}
                   value={dob}
                   onChange={(e) => setDob(e.target.value)}
+                  aria-invalid={!!errors.dob}
                   className={inputCls}
                 />
+                {fieldErr('dob')}
               </div>
             </div>
 
@@ -707,7 +735,7 @@ export default function KycPage() {
                 type="text"
                 inputMode={idType === 'CCCD' ? 'numeric' : 'text'}
                 value={idNumber}
-                onChange={(e) => setIdNumber(e.target.value)}
+                onChange={(e) => setIdNumber(idNumberChars(idType, e.target.value))}
                 aria-invalid={!!errors.idNumber}
                 className={inputCls}
               />
@@ -762,7 +790,7 @@ export default function KycPage() {
                   id="lic"
                   type="text"
                   value={licenseNumber}
-                  onChange={(e) => setLicenseNumber(e.target.value)}
+                  onChange={(e) => setLicenseNumber(licenseChars(e.target.value))}
                   aria-invalid={!!errors.licenseNumber}
                   className={inputCls}
                 />
@@ -798,10 +826,13 @@ export default function KycPage() {
                 <input
                   id="iss"
                   type="date"
+                  max={today}
                   value={issueDate}
                   onChange={(e) => setIssueDate(e.target.value)}
+                  aria-invalid={!!errors.issueDate}
                   className={inputCls}
                 />
+                {fieldErr('issueDate')}
               </div>
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="exp" className={labelCls}>

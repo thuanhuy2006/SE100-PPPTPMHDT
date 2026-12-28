@@ -22,6 +22,14 @@ import { getAdminUser } from '@/services/api-client';
 import Modal from '@/components/Modal';
 import ConfirmModal from '@/components/ConfirmModal';
 import { useToast } from '@/components/ToastProvider';
+import NumberInput from '@/components/NumberInput';
+import {
+  NOT_BLANK_PATTERN,
+  NOT_BLANK_TITLE,
+  PHONE_PATTERN,
+  PHONE_TITLE,
+  phoneChars,
+} from '@/lib/input-rules';
 import type { Branch, BranchCapacityResponse } from '@shared/types';
 
 interface BranchWithCapacity extends Branch {
@@ -129,7 +137,7 @@ export default function FleetBranchesPage() {
           address: address.trim(),
           branch_name_en: branchNameEn.trim(),
           address_en: addressEn.trim(),
-          phone: phone.trim() || undefined,
+          phone: phone.trim(),
           max_capacity: Math.max(1, Number(maxCapacity) || 1),
           target_capacity_rate: Math.min(100, Math.max(10, Number(targetRate) || 85)),
           status,
@@ -346,6 +354,9 @@ export default function FleetBranchesPage() {
               <label className="block font-medium text-muted mb-1">Tên chi nhánh *</label>
               <input
                 required
+                maxLength={150}
+                pattern={NOT_BLANK_PATTERN}
+                title={NOT_BLANK_TITLE}
                 value={branchName}
                 onChange={(e) => setBranchName(e.target.value)}
                 placeholder="VD: Trạm Chợ Đêm Đà Lạt"
@@ -356,6 +367,8 @@ export default function FleetBranchesPage() {
               <label className="block font-medium text-muted mb-1">Địa chỉ *</label>
               <input
                 required
+                pattern={NOT_BLANK_PATTERN}
+                title={NOT_BLANK_TITLE}
                 value={address}
                 onChange={(e) => setAddress(e.target.value)}
                 placeholder="Số nhà, tên đường, phường, TP. Đà Lạt"
@@ -383,8 +396,12 @@ export default function FleetBranchesPage() {
             <div>
               <label className="block font-medium text-muted mb-1">Số điện thoại trạm</label>
               <input
+                type="tel"
+                pattern={PHONE_PATTERN}
+                title={PHONE_TITLE}
+                maxLength={20}
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
+                onChange={(e) => setPhone(phoneChars(e.target.value))}
                 placeholder="0263 382 1234"
                 className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
               />
@@ -392,24 +409,22 @@ export default function FleetBranchesPage() {
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block font-medium text-muted mb-1">Sức chứa tối đa (xe)</label>
-                <input
-                  type="number"
+                <NumberInput
                   min={1}
                   required
                   value={maxCapacity}
-                  onChange={(e) => setMaxCapacity(Number(e.target.value))}
+                  onChange={(v) => setMaxCapacity(v ?? 0)}
                   className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
                 />
               </div>
               <div>
                 <label className="block font-medium text-muted mb-1">Ngưỡng cảnh báo (%)</label>
-                <input
-                  type="number"
+                <NumberInput
                   min={10}
                   max={100}
                   required
                   value={targetRate}
-                  onChange={(e) => setTargetRate(Number(e.target.value))}
+                  onChange={(v) => setTargetRate(v ?? 0)}
                   className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
                 />
               </div>

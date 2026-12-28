@@ -16,6 +16,7 @@ import {
   Tag,
   Trash2,
 } from 'lucide-react';
+import Highlight from '@/components/Highlight';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import DateTimeField from '@/components/DateTimeField';
@@ -39,6 +40,7 @@ import { pickBestPromotion } from '@/lib/promotion';
 import { ApiError } from '@/services/api-client';
 import { SoldOutDialog } from '@/components/AvailabilityResult';
 import { localized } from '@/lib/localized';
+import { isPersonName, isPhone, MAX_BIKES_PER_MODEL, normalizePhone, phoneChars } from '@/lib/input-rules';
 import { formatPublicSettingsLabels, usePublicSettings } from '@/lib/use-public-settings';
 
 // Backend rejection messages about KYC / license class / age / debt / restriction -> CTA to /profile/kyc
@@ -185,7 +187,7 @@ function BookingContent() {
       const existing = prev.find((l) => l.modelId === addModelId);
       if (existing) {
         return prev.map((l) =>
-          l.modelId === addModelId ? { ...l, quantity: Math.min(10, l.quantity + 1) } : l,
+          l.modelId === addModelId ? { ...l, quantity: Math.min(MAX_BIKES_PER_MODEL, l.quantity + 1) } : l,
         );
       }
       return [...prev, { modelId: addModelId, quantity: 1 }];
@@ -198,7 +200,7 @@ function BookingContent() {
     setSelectedLines((prev) =>
       prev.map((l) =>
         l.modelId === modelId
-          ? { ...l, quantity: Math.max(1, Math.min(10, l.quantity + delta)) }
+          ? { ...l, quantity: Math.max(1, Math.min(MAX_BIKES_PER_MODEL, l.quantity + delta)) }
           : l,
       ),
     );
@@ -341,6 +343,14 @@ function BookingContent() {
       setErrorMsg(tb.errNamePhone);
       return;
     }
+    if (!isPersonName(fullName)) {
+      setErrorMsg(tb.errNameFormat);
+      return;
+    }
+    if (!isPhone(phone)) {
+      setErrorMsg(tb.errPhone);
+      return;
+    }
     if (isRestrictedAccount) {
       const msg = tb.restrictedMsg;
       setErrorMsg(msg);
@@ -383,7 +393,7 @@ function BookingContent() {
       expected_return_at: new Date(returnAt).toISOString(),
       promotion_code: voucherCode.trim() ? voucherCode.trim().toUpperCase() : undefined,
       items,
-      note: `Khách hàng: ${fullName} - SĐT: ${phone} (${totalBikes} xe)`,
+      note: `Khách hàng: ${fullName} - SĐT: ${normalizePhone(phone)} (${totalBikes} xe)`,
     };
 
     try {
@@ -566,7 +576,9 @@ function BookingContent() {
 
         {errorMsg && (
           <div className="p-4 bg-rose-50 border border-rose-200 text-rose-700 rounded-2xl text-sm font-semibold flex flex-wrap items-center justify-between gap-3">
-            <span>{errorMsg}</span>
+            <span>
+              <Highlight>{errorMsg}</Highlight>
+            </span>
             {profileIssue && (
               <Link
                 href="/profile/kyc"
@@ -817,7 +829,9 @@ function BookingContent() {
 
               {profileLoaded && !kycReady && (
                 <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-sm text-rose-800 flex flex-wrap items-center justify-between gap-3">
-                  <span className="font-semibold">{kycMsg}</span>
+                  <span className="font-semibold">
+                    <Highlight className="font-bold text-rose-700">{kycMsg}</Highlight>
+                  </span>
                   <Link href="/profile/kyc" className="text-xs font-bold underline hover:text-rose-950">
                     {tb.updateProfileLink}
                   </Link>
@@ -852,7 +866,7 @@ function BookingContent() {
                     placeholder={tb.phonePlaceholder}
                     value={phone}
                     onChange={(e) => {
-                      setPhone(e.target.value);
+                      setPhone(phoneChars(e.target.value));
                       setErrorMsg('');
                     }}
                     className="w-full p-3 rounded-xl border border-[#ced4da] text-sm font-medium bg-[#fafafa] focus:bg-white focus:outline-none focus:border-[#ffc709]"
@@ -1047,7 +1061,7 @@ function BookingContent() {
                           discountAmount > 0 ? 'text-[#0F884E]' : 'text-[#ff8800]'
                         }`}
                       >
-                        {voucherStatus}
+                        <Highlight>{voucherStatus}</Highlight>
                       </p>
                     )}
                   </div>
@@ -1075,7 +1089,7 @@ function BookingContent() {
                     <p className="text-[11px] text-[#6a6a74] leading-relaxed flex items-start gap-1.5">
                       <Clock className="w-3.5 h-3.5 text-[#ff8800] shrink-0 mt-0.5" />
                       <span>
-                        {tb.depositNotePre(pubLabels.mins)}
+                        <Highlight>{tb.depositNotePre(pubLabels.mins)}</Highlight>
                         <strong className="text-[#141419]">
                           {remainingAmount === null ? '…' : `${remainingAmount.toLocaleString('vi-VN')}đ`}
                         </strong>
@@ -1086,7 +1100,7 @@ function BookingContent() {
                 </div>
               ) : (
                 <div className="p-4 rounded-2xl bg-[#fafafa] border border-dashed border-[#ced4da] text-xs text-[#6a6a74] text-center leading-relaxed">
-                  {tb.summaryEmpty(pubLabels.rate)}
+                  <Highlight>{tb.summaryEmpty(pubLabels.rate)}</Highlight>
                 </div>
               )}
 

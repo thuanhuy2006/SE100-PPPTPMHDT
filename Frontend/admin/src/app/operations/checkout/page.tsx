@@ -10,6 +10,7 @@ import {
   Camera,
   RefreshCw,
 } from 'lucide-react';
+import Highlight from '@/components/Highlight';
 import {
   fetchRentalAgreements,
   fetchRentalAgreementById,
@@ -29,7 +30,9 @@ import SignaturePad from '@/components/SignaturePad';
 import ConfirmModal from '@/components/ConfirmModal';
 import { AlertBanner, ValidationMessage } from '@/components/AlertBanner';
 import { useToast } from '@/components/ToastProvider';
+import NumberInput from '@/components/NumberInput';
 import { AGREEMENT_STATUS_META, StatusBadge } from '@/lib/labels';
+import { isOdometerJump, MAX_ODOMETER, odometerError } from '@/lib/input-rules';
 import type {
   ModifyBookingResponse,
   PaymentMethod,
@@ -433,7 +436,10 @@ export default function CheckoutWizardPage() {
   );
 
   const allAssigned = items.length > 0 && items.every((i) => !!i.vehicle_id);
-  const odoInvalid = items.some((i) => (itemOdos[i.item_id] ?? 0) < (i.vehicle?.odometer ?? 0));
+  const odoInvalid = items.some((i) => odometerError(itemOdos[i.item_id] ?? 0, i.vehicle?.odometer ?? 0));
+  const odoJumps = items.filter((i) =>
+    isOdometerJump(itemOdos[i.item_id] ?? 0, i.vehicle?.odometer ?? 0),
+  );
   const nextStepBlocker = restricted
     ? 'Khách đang bị khóa quyền thuê, chưa thể giao xe.'
     : !allAssigned
@@ -550,7 +556,8 @@ export default function CheckoutWizardPage() {
                         {ag.customer?.full_name || 'Khách thuê'} &middot; {ag.customer?.phone}
                       </div>
                       <div className="text-[11px] text-subtle">
-                        Nhận {new Date(ag.expected_pickup_at).toLocaleString('vi-VN')} &middot; {ag.pickup_branch?.branch_name}
+                        <Highlight>Nhận {new Date(ag.expected_pickup_at).toLocaleString('vi-VN')}</Highlight> &middot;{' '}
+                        {ag.pickup_branch?.branch_name}
                       </div>
                     </button>
                   );
@@ -571,7 +578,7 @@ export default function CheckoutWizardPage() {
                 #{agreement.agreement_id.slice(0, 8).toUpperCase()}
               </h2>
               <p className="text-xs text-subtle">
-                Khách hàng: <strong>{agreement.customer?.full_name || 'Khách thuê'}</strong> &middot; SĐT: {agreement.customer?.phone || '--'}
+                Khách hàng: <strong>{agreement.customer?.full_name || 'Khách thuê'}</strong> &middot; SĐT: <strong>{agreement.customer?.phone || '--'}</strong>
               </p>
               <p className="text-xs text-subtle mt-0.5">
                 CCCD: <span className="font-mono">{agreement.customer?.id_number || '--'}</span> &middot; GPLX: <span className="font-mono">{agreement.customer?.license_number || '--'}</span>
@@ -782,6 +789,7 @@ export default function CheckoutWizardPage() {
               const photos = itemPhotos[item.item_id] || {};
               const minOdo = item.vehicle?.odometer ?? 0;
               const odo = itemOdos[item.item_id] ?? minOdo;
+              const odoError = odometerError(odo, minOdo);
               return (
                 <div key={item.item_id} className="p-3.5 border border-hairline rounded-sm space-y-3">
                   <div className="text-xs font-medium text-ink">
@@ -794,31 +802,30 @@ export default function CheckoutWizardPage() {
                       <span className="block">
                         Odometer khi giao (km) <span className="text-danger">*</span>
                       </span>
-                      <input
-                        type="number"
+                      <NumberInput
                         min={minOdo}
+                        max={MAX_ODOMETER}
                         value={odo}
-                        onChange={(e) =>
-                          setItemOdos((prev) => ({ ...prev, [item.item_id]: Number(e.target.value) }))
+                        onChange={(v) =>
+                          setItemOdos((prev) => ({ ...prev, [item.item_id]: v ?? 0 }))
                         }
                         className={`w-full h-9 px-2 border rounded-xs font-mono tabular-nums text-ink bg-canvas ${
-                          odo < minOdo ? 'border-danger' : 'border-hairline'
+                          odoError ? 'border-danger' : 'border-hairline'
                         }`}
                       />
                     </label>
                     {(itemAccessories[item.item_id] || []).map((acc) => (
                       <label key={acc.name} className="space-y-1 text-xs text-muted">
                         <span className="block">{acc.name}</span>
-                        <input
-                          type="number"
+                        <NumberInput
                           min={0}
                           value={acc.quantity}
-                          onChange={(e) =>
+                          onChange={(v) =>
                             setItemAccessories((prev) => ({
                               ...prev,
                               [item.item_id]: prev[item.item_id].map((a) =>
                                 a.name === acc.name
-                                  ? { ...a, quantity: Math.max(0, Math.floor(Number(e.target.value))) }
+                                  ? { ...a, quantity: v ?? 0 }
                                   : a,
                               ),
                             }))
@@ -828,13 +835,7 @@ export default function CheckoutWizardPage() {
                       </label>
                     ))}
                   </div>
-                  <ValidationMessage
-                    message={
-                      odo < minOdo
-                        ? `ODO bàn giao không được nhỏ hơn ODO hiện tại của xe (${minOdo.toLocaleString('vi-VN')} km).`
-                        : null
-                    }
-                  />
+                  <ValidationMessage message={odoError} />
 
                   <span className="text-xs font-medium text-muted flex items-center gap-1.5">
                     <Camera className="w-3.5 h-3.5" />
@@ -957,10 +958,17 @@ export default function CheckoutWizardPage() {
       )}
       <ConfirmModal
         open={confirmOpen}
-        variant="primary"
+        variant={odoJumps.length > 0 ? 'warning' : 'primary'}
         loading={submitting}
-        title="Xác nhận bàn giao xe cho khách?"
-        description={`Xác nhận bàn giao ${items.length} xe (${items.map((i) => i.vehicle?.license_plate).filter(Boolean).join(', ')}) cho khách hàng ${agreement?.customer?.full_name || ''}. Trạng thái xe sẽ chuyển sang Đang cho thuê.`}
+        title={odoJumps.length > 0 ? 'ODO tăng nhiều bất thường, vẫn bàn giao?' : 'Xác nhận bàn giao xe cho khách?'}
+        description={`Xác nhận bàn giao ${items.length} xe (${items
+          .map((i) => `${i.vehicle?.license_plate}: ${(itemOdos[i.item_id] ?? 0).toLocaleString('vi-VN')} km`)
+          .join(', ')}) cho khách hàng **${agreement?.customer?.full_name || 'thuê xe'}**. Trạng thái xe sẽ chuyển sang Đang cho thuê.${odoJumps
+          .map(
+            (i) =>
+              ` Xe ${i.vehicle?.license_plate} đang ghi ${(i.vehicle?.odometer ?? 0).toLocaleString('vi-VN')} km, lưu số mới thì không giảm lại được.`,
+          )
+          .join('')}`}
         confirmLabel="Xác nhận bàn giao"
         onCancel={() => setConfirmOpen(false)}
         onConfirm={async () => {

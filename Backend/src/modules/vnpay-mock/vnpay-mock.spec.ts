@@ -114,7 +114,7 @@ describe('[NV-03] Cổng thanh toán VNPAY mô phỏng', () => {
     db = {
       payment_transactions: [],
       audit_logs: [],
-      rental_agreements: [{ agreement_id: 'agr-1', status: 'PENDING_DEPOSIT', pickup_branch_id: 'b-1', remaining_amount: 700000 }],
+      rental_agreements: [{ agreement_id: 'agr-1', status: 'PENDING_DEPOSIT', pickup_branch_id: 'b-1', deposit_amount: 300000, remaining_amount: 700000 }],
     };
   });
   afterEach(async () => {

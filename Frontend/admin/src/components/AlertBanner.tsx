@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { AlertCircle, AlertTriangle, CheckCircle2, Info } from 'lucide-react';
+import Highlight from '@/components/Highlight';
 
 interface AlertBannerProps {
   variant: 'info' | 'success' | 'warning' | 'danger';
@@ -40,7 +41,9 @@ export function AlertBanner({ variant, title, children, action }: AlertBannerPro
         <Icon className="w-4 h-4 shrink-0 mt-0.5" />
         <div className="space-y-0.5 leading-relaxed">
           {title && <strong className="block font-semibold">{title}</strong>}
-          <div>{children}</div>
+          <div>
+            <Highlight>{children}</Highlight>
+          </div>
         </div>
       </div>
       {action && <div className="shrink-0">{action}</div>}
@@ -53,7 +56,9 @@ export function ValidationMessage({ message }: { message?: string | null }) {
   return (
     <p role="alert" className="text-[11px] text-danger font-medium flex items-center gap-1 mt-1 animate-page-enter">
       <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-      <span>{message}</span>
+      <span>
+        <Highlight>{message}</Highlight>
+      </span>
     </p>
   );
 }

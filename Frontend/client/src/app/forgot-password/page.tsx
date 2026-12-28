@@ -9,6 +9,8 @@ import Footer from '@/components/Footer';
 import { useToast } from '@/components/ToastProvider';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { forgotPasswordApi, resetPasswordApi, verifyResetOtpApi } from '@/services/api';
+import Highlight from '@/components/Highlight';
+import { isEmail } from '@/lib/input-rules';
 
 const inputClass =
   'w-full text-sm px-3.5 py-2.5 rounded-xl border border-[#ced4da] bg-[#fafafa] focus:bg-white focus:outline-none focus:border-[#ffc709] focus:ring-2 focus:ring-[#ffc709]/30 transition';
@@ -63,7 +65,7 @@ export default function ForgotPasswordPage() {
     setError('');
 
     if (step === 'email') {
-      if (!email.trim().includes('@')) return setError(f.errEmail);
+      if (!isEmail(email)) return setError(f.errEmail);
       return void sendOtp();
     }
 
@@ -101,7 +103,9 @@ export default function ForgotPasswordPage() {
           <div className="mb-6 space-y-1.5">
             <span className="text-xs font-bold uppercase tracking-wider text-[#ff8800]">{f.kicker}</span>
             <h1 className="text-2xl sm:text-3xl font-bold">{f.title}</h1>
-            <p className="text-sm text-[#6a6a74]">{description}</p>
+            <p className="text-sm text-[#6a6a74]">
+              <Highlight>{description}</Highlight>
+            </p>
           </div>
 
           {error && (

@@ -71,9 +71,11 @@ export default function DateTimeField({ value, onChange, min, label, controlClas
       <select
         aria-label={tdt.timeAria(label)}
         value={time}
+        disabled={!date}
         onChange={(e) => onChange(`${date}T${e.target.value}`)}
-        className={`grow ${controlClassName}`}
+        className={`grow disabled:opacity-50 ${controlClassName}`}
       >
+        {!time && <option value="">--:--</option>}
         {times.map((t) => (
           <option key={t} value={t} disabled={date === minDate && !!minTime && t < minTime && t !== time}>
             {t}

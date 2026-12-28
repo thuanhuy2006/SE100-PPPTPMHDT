@@ -13,6 +13,8 @@ import { StatusBadge } from '@/lib/labels';
 import Modal from '@/components/Modal';
 import RowActionMenu from '@/components/RowActionMenu';
 import { useToast } from '@/components/ToastProvider';
+import NumberInput from '@/components/NumberInput';
+import { codeChars, MAX_MONEY, NOT_BLANK_PATTERN, NOT_BLANK_TITLE } from '@/lib/input-rules';
 import type { Branch, SurchargeCategory, SurchargePolicy } from '@shared/types';
 
 const CATEGORY_LABELS: Record<SurchargeCategory, string> = {
@@ -25,7 +27,7 @@ export default function SurchargesSettingsPage() {
   const toast = useToast();
   const [policies, setPolicies] = useState<SurchargePolicy[]>([]);
   const [branches, setBranches] = useState<Branch[]>([]);
-  const [amounts, setAmounts] = useState<Record<string, number>>({});
+  const [amounts, setAmounts] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -48,8 +50,8 @@ export default function SurchargesSettingsPage() {
       const [list, branchList] = await Promise.all([fetchSurchargePolicies(), fetchBranches()]);
       setPolicies(list);
       setBranches(branchList);
-      const map: Record<string, number> = {};
-      list.forEach((p) => (map[p.policy_id] = p.amount));
+      const map: Record<string, string> = {};
+      list.forEach((p) => (map[p.policy_id] = String(p.amount)));
       setAmounts(map);
     } catch (err: any) {
       toast.error('Lỗi tải biểu phí phụ thu', err.message);
@@ -90,11 +92,18 @@ export default function SurchargesSettingsPage() {
     setModalOpen(true);
   };
 
+  const amountText = (p: SurchargePolicy) => amounts[p.policy_id] ?? String(p.amount);
+  const isAmountValid = (text: string) =>
+    text.trim() !== '' && Number(text) >= 0 && Number(text) <= MAX_MONEY;
+
   const handleSaveInline = async (policy: SurchargePolicy) => {
+    const text = amountText(policy);
+    if (!isAmountValid(text)) {
+      toast.error('Mức phí chưa hợp lệ', `Nhập số từ 0 trở lên cho ${policy.policy_code}.`);
+      return;
+    }
     try {
-      await updateSurchargePolicy(policy.policy_id, {
-        amount: Math.max(0, Number(amounts[policy.policy_id] ?? policy.amount)),
-      });
+      await updateSurchargePolicy(policy.policy_id, { amount: Number(text) });
       toast.success(
         `Đã cập nhật biểu phí ${policy.policy_code}`,
         'Mức phí mới sẽ áp dụng trực tiếp khi Check-in.',
@@ -116,7 +125,7 @@ export default function SurchargesSettingsPage() {
           category,
           charge_type: chargeType,
           amount: Math.max(0, Number(amount)),
-          description: description.trim() || undefined,
+          description: description.trim(),
         });
         toast.success('Đã cập nhật chính sách phụ thu', policyName.trim());
       } else {
@@ -220,12 +229,13 @@ export default function SurchargesSettingsPage() {
                   <td className="px-3 py-3 text-xs text-ink">{branchLabel(p.branch_id)}</td>
                   <td className="px-3 py-3 text-xs text-right whitespace-nowrap">
                     {editable ? (
-                      <input
-                        type="number"
+                      <NumberInput
                         min={0}
-                        value={amounts[p.policy_id] ?? p.amount}
-                        onChange={(e) =>
-                          setAmounts((prev) => ({ ...prev, [p.policy_id]: Number(e.target.value) }))
+                        max={MAX_MONEY}
+                        aria-invalid={!isAmountValid(amountText(p))}
+                        value={amountText(p)}
+                        onChange={(v) =>
+                          setAmounts((prev) => ({ ...prev, [p.policy_id]: v?.toString() ?? '' }))
                         }
                         className="w-28 h-8 px-2 border border-hairline rounded-xs text-right font-mono tabular-nums text-ink bg-canvas"
                       />
@@ -314,8 +324,9 @@ export default function SurchargesSettingsPage() {
               <input
                 required
                 disabled={!!editing}
+                maxLength={50}
                 value={policyCode}
-                onChange={(e) => setPolicyCode(e.target.value)}
+                onChange={(e) => setPolicyCode(codeChars(e.target.value))}
                 placeholder="VD: KEY_LOST"
                 className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono uppercase disabled:opacity-60"
               />
@@ -324,6 +335,9 @@ export default function SurchargesSettingsPage() {
               <label className="block font-medium text-muted mb-1">Tên khoản phụ thu *</label>
               <input
                 required
+                maxLength={150}
+                pattern={NOT_BLANK_PATTERN}
+                title={NOT_BLANK_TITLE}
                 value={policyName}
                 onChange={(e) => setPolicyName(e.target.value)}
                 placeholder="VD: Mất chìa khóa Smartkey"
@@ -378,12 +392,12 @@ export default function SurchargesSettingsPage() {
               </div>
               <div>
                 <label className="block font-medium text-muted mb-1">Đơn giá *</label>
-                <input
-                  type="number"
+                <NumberInput
                   min={0}
                   required
+                  max={MAX_MONEY}
                   value={amount}
-                  onChange={(e) => setAmount(Number(e.target.value))}
+                  onChange={(v) => setAmount(v ?? 0)}
                   className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
                 />
               </div>

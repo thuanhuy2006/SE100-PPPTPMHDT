@@ -40,6 +40,7 @@ import { AlertBanner } from '@/components/AlertBanner';
 import ConfirmModal from '@/components/ConfirmModal';
 import Modal from '@/components/Modal';
 import { useToast } from '@/components/ToastProvider';
+import NumberInput from '@/components/NumberInput';
 import ModifyBookingModal from './ModifyBookingModal';
 import WalkInBookingModal from './WalkInBookingModal';
 import type {
@@ -869,7 +870,14 @@ function RentalsContent() {
                   Gán xe vật lý cho hợp đồng #{selectedAgreement.agreement_id.slice(0, 8).toUpperCase()}
                 </h3>
                 <p className="text-xs text-muted">
-                  Khách: {selectedAgreement.customer?.full_name || 'Khách hàng'} &middot; Dòng xe: {selectedAgreement.items?.[0]?.model?.model_name || 'Xe máy'}
+                  Khách:{' '}
+                  <strong className="font-semibold text-ink">
+                    {selectedAgreement.customer?.full_name || 'Khách hàng'}
+                  </strong>{' '}
+                  &middot; Dòng xe:{' '}
+                  <strong className="font-semibold text-ink">
+                    {selectedAgreement.items?.[0]?.model?.model_name || 'Xe máy'}
+                  </strong>
                 </p>
               </div>
               <button
@@ -1037,12 +1045,11 @@ function RentalsContent() {
               </p>
               <div>
                 <label className="block font-medium text-muted mb-1">Số ngày gia hạn thêm</label>
-                <input
-                  type="number"
+                <NumberInput
                   min={1}
                   max={14}
                   value={extraDays}
-                  onChange={(e) => setExtraDays(Number(e.target.value))}
+                  onChange={(v) => setExtraDays(v ?? 0)}
                   className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
                 />
               </div>
