@@ -44,9 +44,8 @@ interface VnpayPayment {
   status: TransactionStatus;
 }
 
-/** POST /payments trả về giao dịch phẳng (API thật) hoặc { transaction } (chế độ demo) */
-function extractTransaction(payment: any): { transaction_id: string; status: TransactionStatus } {
-  const tx = payment?.transaction ?? payment;
+/** POST /payments trả về giao dịch phẳng */
+function extractTransaction(tx: any): { transaction_id: string; status: TransactionStatus } {
   return { transaction_id: tx?.transaction_id, status: tx?.status ?? 'PENDING' };
 }
 

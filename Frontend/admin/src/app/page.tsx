@@ -11,17 +11,13 @@ import {
   Bike,
   TrendingUp,
   FileText,
-  RotateCcw,
 } from 'lucide-react';
 import { fetchDashboardSummary, fetchSchedulerAlerts } from '@/services/report.service';
 import { fetchBranches, fetchBranchCapacity } from '@/services/branch.service';
 import { fetchRentalAgreements } from '@/services/rental.service';
 import { getAdminUser, getLockedBranchId } from '@/services/api-client';
-import { IS_DEMO_MODE, resetDemoDb } from '@/services/demo-store';
 import { AGREEMENT_STATUS_META, DEBT_TYPE_META, StatusBadge } from '@/lib/labels';
 import { AlertBanner } from '@/components/AlertBanner';
-import ConfirmModal from '@/components/ConfirmModal';
-import { useToast } from '@/components/ToastProvider';
 import type {
   DashboardSummaryResponse,
   Branch,
@@ -138,10 +134,8 @@ function buildAlertCards(
 }
 
 export default function AdminDashboardPage() {
-  const toast = useToast();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
 
   const [summary, setSummary] = useState<DashboardSummaryResponse | null>(null);
   const [branches, setBranches] = useState<Branch[]>([]);
@@ -155,8 +149,8 @@ export default function AdminDashboardPage() {
   const [canSeeAlerts, setCanSeeAlerts] = useState(false);
 
   const loadAlerts = async () => {
-    // Backend không cho STAFF xem; chế độ demo không có tác vụ định kỳ nên không có cảnh báo
-    const allowed = !IS_DEMO_MODE && ['ADMIN', 'MANAGER'].includes(getAdminUser()?.role);
+    // Backend không cho STAFF xem
+    const allowed = ['ADMIN', 'MANAGER'].includes(getAdminUser()?.role);
     setCanSeeAlerts(allowed);
     if (!allowed) return;
     try {
@@ -228,15 +222,6 @@ export default function AdminDashboardPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {IS_DEMO_MODE && (
-            <button
-              onClick={() => setResetConfirmOpen(true)}
-              className="h-10 px-3 rounded-md bg-canvas border border-hairline hover:bg-surface-soft text-muted hover:text-ink text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Reset dữ liệu Demo</span>
-            </button>
-          )}
           <button
             onClick={refresh}
             disabled={loading}
@@ -556,20 +541,6 @@ export default function AdminDashboardPage() {
         </div>
       </section>
 
-      <ConfirmModal
-        open={resetConfirmOpen}
-        variant="warning"
-        title="Khôi phục dữ liệu Demo ban đầu?"
-        description="Toàn bộ các thay đổi bạn vừa thao tác (hợp đồng mới, Check-out, Check-in, công nợ, điều chuyển) sẽ được đặt lại về dữ liệu mẫu ban đầu của 3 trạm Đà Lạt."
-        confirmLabel="Khôi phục ngay"
-        onCancel={() => setResetConfirmOpen(false)}
-        onConfirm={() => {
-          resetDemoDb();
-          setResetConfirmOpen(false);
-          refresh();
-          toast.success('Đã khôi phục dữ liệu mẫu Đà Lạt', 'Toàn bộ hợp đồng, xe và công nợ đã trở về trạng thái ban đầu.');
-        }}
-      />
     </div>
   );
 }
