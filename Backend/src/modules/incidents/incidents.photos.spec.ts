@@ -26,6 +26,7 @@ describe('IncidentsService incident photos (BE1-13)', () => {
       { getClient: () => client } as any,
       { prepareSwapVehicle: jest.fn() } as any,
       { create: jest.fn() } as any,
+      { get: async () => ({ debt_due_days: 7 }) } as any,
       storage as any,
     );
   }

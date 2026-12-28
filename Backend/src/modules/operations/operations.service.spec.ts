@@ -650,6 +650,33 @@ describe('OperationsService (Field Inspection & Turnover)', () => {
         });
       });
 
+      it('[NV-06] ghi nhật ký giao xe trong cùng lần ghi: xe, ODO, người giao', async () => {
+        await service.checkoutAgreement(
+          {
+            agreement_id: 'agr-1',
+            originals_verified: true,
+            items: [{ item_id: 'item-1', vehicle_id: 'veh-1', checkout_odometer: 12500, checkout_photos: FOUR_CHECKOUT_PHOTOS }],
+          } as any,
+          'staff-1',
+          { role: 'STAFF', branch_id: 'branch-1', profile: { id: 'staff-1', fullName: 'Nhân viên A' } } as any,
+        );
+        expect(rpcCalls).toHaveLength(1);
+        expect(rpcCalls[0].ops.filter((o: any) => o.table === 'audit_logs').map((o: any) => o.values)).toEqual([
+          expect.objectContaining({
+            actor_id: 'staff-1',
+            action: 'HANDOVER_VEHICLE',
+            entity_type: 'RENTAL_AGREEMENT',
+            entity_id: 'agr-1',
+            branch_id: 'branch-1',
+            before_data: { status: 'CONFIRMED' },
+            after_data: {
+              status: 'CHECKED_OUT',
+              items: [{ item_id: 'item-1', vehicle_id: 'veh-1', checkout_odometer: 12500 }],
+            },
+          }),
+        ]);
+      });
+
       it('khách có hồ sơ PENDING: xem bản gốc tại quầy thì giao được', async () => {
         customer.kyc_status = 'PENDING';
         await expect(checkout()).resolves.toMatchObject({ success: true });
@@ -657,6 +684,9 @@ describe('OperationsService (Field Inspection & Turnover)', () => {
 
       it.each([
         ['bằng lái hết hạn trước ngày trả', () => (customer.license_expiry_date = '2099-03-02'), /GPLX hết hạn/],
+        ['hộ chiếu hết hạn đúng ngày trả', () => {
+          Object.assign(customer, { id_type: 'PASSPORT', id_expiry_date: '2099-03-03' });
+        }, /Hộ chiếu phải còn hạn/],
         ['khách đang bị khóa quyền thuê', () => (customer.is_restricted = true), /hạn chế/],
         ['khách còn công nợ', () => unpaidDebts.push({ debt_id: 'debt-1' }), /công nợ/],
         ['bằng A1 mới không lái được xe 150cc', () => {

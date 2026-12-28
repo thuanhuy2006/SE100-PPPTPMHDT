@@ -58,6 +58,14 @@ export class DebtsController {
     return this.debtsService.getSummary(customerId, user);
   }
 
+  @Get('traffic-fine-fee')
+  @Roles('ADMIN', 'MANAGER')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Phí xử lý phạt nguội đang áp dụng, để form nhập tay hiện tổng nợ (ADMIN, MANAGER)' })
+  async getTrafficFineFee() {
+    return this.debtsService.getTrafficFineFee();
+  }
+
   @Get(':id')
   @Roles('ADMIN', 'MANAGER', 'STAFF', 'CUSTOMER')
   @ApiBearerAuth()
@@ -98,7 +106,7 @@ export class DebtsController {
   @Roles('ADMIN')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Hủy khoản nợ nhập sai, bắt buộc có lý do; tự mở khóa khách nếu hết nợ (ADMIN)' })
-  async cancel(@Param('id') id: string, @Body() dto: CancelDebtDto) {
-    return this.debtsService.cancel(id, dto);
+  async cancel(@Param('id') id: string, @Body() dto: CancelDebtDto, @CurrentUser() user: any) {
+    return this.debtsService.cancel(id, dto, user);
   }
 }

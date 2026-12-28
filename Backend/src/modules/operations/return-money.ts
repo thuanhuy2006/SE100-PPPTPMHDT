@@ -3,11 +3,11 @@ import { ReturnChargeInput, ReturnChargeLine, SurchargePolicy } from '@shared/ty
 import { WritePlanOp } from '../../core/supabase/write-plan';
 import { toVietnamDateKey } from '../../core/time/vietnam-date';
 
-const DEBT_DUE_MS = 7 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** Hạn trả của công nợ mới: 7 ngày, tính theo ngày Việt Nam. */
-export function debtDueDate(now: Date): string {
-  return toVietnamDateKey(new Date(now.getTime() + DEBT_DUE_MS));
+/** Hạn trả của công nợ mới, tính theo ngày Việt Nam. [NV-06] `dueDays` lấy từ cấu hình `debt_due_days`. */
+export function debtDueDate(now: Date, dueDays = 7): string {
+  return toVietnamDateKey(new Date(now.getTime() + dueDays * DAY_MS));
 }
 
 export const formatVnd = (amount: number): string => `${amount.toLocaleString('vi-VN')} đ`;
@@ -17,6 +17,7 @@ export function unpaidRentalDebtOp(
   agreement: { agreement_id: string; customer_id: string; remaining_amount: number | string },
   branchId: string,
   now: Date,
+  dueDays?: number,
 ): WritePlanOp {
   return {
     op: 'insert',
@@ -28,7 +29,7 @@ export function unpaidRentalDebtOp(
       source: 'RULE',
       debt_type: 'UNPAID_RENTAL',
       amount: Number(agreement.remaining_amount),
-      due_date: debtDueDate(now),
+      due_date: debtDueDate(now, dueDays),
       description: 'Tiền thuê còn thiếu khi kết thúc hợp đồng',
       status: 'UNPAID',
     },
@@ -77,7 +78,7 @@ export function priceReturnCharges(input: {
     const prefix = ACCESSORY_NAME_PREFIX[policy_code];
     if (prefix) {
       const handedOver = (input.accessories || [])
-        .filter((a) => a.name.trim().toLowerCase().startsWith(prefix))
+        .filter((a) => typeof a?.name === 'string' && a.name.trim().toLowerCase().startsWith(prefix))
         .reduce((sum, a) => sum + (Number(a.quantity) || 0), 0);
       if (quantity > handedOver) {
         throw new BadRequestException(

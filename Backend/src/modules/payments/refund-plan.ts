@@ -65,19 +65,27 @@ export function refundInsertOps(
   }));
 }
 
-/** Đọc các giao dịch của hợp đồng rồi chia khoản hoàn. */
+/**
+ * Đọc các giao dịch liên quan rồi chia khoản hoàn.
+ * [NV-04] Hoàn một khoản nợ (`debt_id`) chỉ đọc giao dịch của chính khoản nợ đó, không trộn tiền cọc /
+ * tiền thuê VNPAY của hợp đồng vào khoản hoàn công nợ.
+ */
 export async function planAgreementRefund(
   client: any,
   amount: number,
-  base: { agreement_id: string; branch_id: string | null; reason: string },
+  base: { agreement_id: string; debt_id?: string; branch_id: string | null; reason: string },
 ): Promise<WritePlanOp[]> {
   if (amount <= 0) return [];
-  const { data, error } = await client
-    .from('payment_transactions')
-    .select('*')
-    .eq('agreement_id', base.agreement_id);
-  if (error) {
-    throw new BadRequestException(`Không đọc được giao dịch của hợp đồng để chia khoản hoàn: ${error.message}`);
-  }
-  return refundInsertOps(splitRefund(amount, Array.isArray(data) ? data : []), base);
+  const read = async (column: string, value: string): Promise<RefundTransaction[]> => {
+    const { data, error } = await client.from('payment_transactions').select('*').eq(column, value);
+    if (error) {
+      throw new BadRequestException(`Không đọc được giao dịch của hợp đồng để chia khoản hoàn: ${error.message}`);
+    }
+    return Array.isArray(data) ? data : [];
+  };
+  const rows = base.debt_id
+    ? await read('debt_id', base.debt_id)
+    : await read('agreement_id', base.agreement_id);
+  const unique = [...new Map(rows.map((tx) => [tx.transaction_id, tx])).values()];
+  return refundInsertOps(splitRefund(amount, unique), base);
 }

@@ -1,5 +1,5 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsBoolean, IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
 import { ConfirmRefundDto as IConfirmRefundDto } from '@shared/types';
 
 export class ConfirmRefundDto implements IConfirmRefundDto {
@@ -19,6 +19,14 @@ export class ConfirmRefundDto implements IConfirmRefundDto {
   @IsString()
   @MaxLength(140)
   provider_transaction_id?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Bắt buộc true khi trả tại quầy một khoản đã gửi lệnh hoàn sang VNPAY mà chưa rõ kết quả: đã xem trang của VNPAY và tiền chưa được hoàn ở đó',
+  })
+  @IsOptional()
+  @IsBoolean()
+  vnpay_checked?: boolean;
 
   @ApiPropertyOptional({
     description: 'Ghi chú xác nhận hoàn tiền',

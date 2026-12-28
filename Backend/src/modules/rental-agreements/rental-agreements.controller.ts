@@ -79,7 +79,7 @@ export class RentalAgreementsController {
   @ApiBearerAuth()
   @ApiOperation({
     summary:
-      'Tạo đơn đặt xe mới (Khách: đặt trực tuyến cho chính mình, giữ chỗ 15p; Nhân viên: Walk-in nhận xe ngay tại quầy chi nhánh mình)',
+      'Tạo đơn đặt xe mới (Khách: đặt trực tuyến cho chính mình, giữ chỗ và cọc theo cấu hình; Nhân viên: Walk-in nhận xe ngay tại quầy chi nhánh mình)',
   })
   async createBooking(@Body() dto: CreateBookingDto, @CurrentUser() user: any) {
     return this.rentalAgreementsService.createBooking(dto, user);
@@ -172,7 +172,7 @@ export class RentalAgreementsController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('ADMIN', 'MANAGER', 'STAFF')
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Quét hợp đồng quá hạn (sau giờ trả đã hẹn 2 giờ) và mở hồ sơ sự cố khi quá thêm 24 giờ' })
+  @ApiOperation({ summary: 'Quét mọi hợp đồng quá hạn (giờ trả đã hẹn cộng ân hạn) và mở hồ sơ sự cố khi quá thêm số giờ trong cấu hình' })
   async evaluateOverdue() {
     return this.rentalAgreementsService.evaluateOverdueAndIncidents();
   }

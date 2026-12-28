@@ -6,8 +6,9 @@
  * Sau đó đặt biến môi trường trong `.env` ở thư mục gốc:
  *   TRAFFIC_FINE_API_URL=http://localhost:5055/violations
  *
- * Tuỳ chọn truyền danh sách biển số vi phạm qua `DEMO_FINE_PLATES` (cách nhau bằng dấu phẩy),
- * hoặc mặc định trả về 1 vi phạm mẫu cho biển số có trong query khi cần trình diễn.
+ * Mặc định không xe nào có vi phạm. Muốn trình diễn vi phạm thì khai báo biển số qua
+ * `DEMO_FINE_PLATES` (cách nhau bằng dấu phẩy); mỗi biển số có 1 vi phạm cách đây 2 giờ.
+ * Khoản nợ sinh ra là dòng thật trong database mà backend đang kết nối.
  */
 const http = require('http');
 
@@ -27,8 +28,7 @@ const server = http.createServer((req, res) => {
   }
 
   const plate = (url.searchParams.get('license_plate') || '').trim();
-  const shouldEmit =
-    Boolean(plate) && (configuredPlates.length === 0 || configuredPlates.includes(plate));
+  const shouldEmit = configuredPlates.includes(plate);
 
   const violatedAt =
     process.env.DEMO_FINE_VIOLATED_AT ||
@@ -54,6 +54,6 @@ const server = http.createServer((req, res) => {
 
 server.listen(PORT, () => {
   console.log(
-    `[BE2-26] Demo Traffic Fine API running at http://localhost:${PORT}/violations`,
+    `[BE2-26] Demo Traffic Fine API running at http://localhost:${server.address().port}/violations`,
   );
 });

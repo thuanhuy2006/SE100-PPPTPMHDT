@@ -18,6 +18,7 @@ import { IncidentsService } from './incidents.service';
 import { CreateIncidentDto } from './dto/create-incident.dto';
 import { UpdateIncidentDto } from './dto/update-incident.dto';
 import { ResolveIncidentDto } from './dto/resolve-incident.dto';
+import { RecoverVehicleDto } from './dto/recover-vehicle.dto';
 import { QueryIncidentDto } from './dto/query-incident.dto';
 import { CreateIncidentPhotoUploadUrlDto } from './dto/create-incident-photo-upload-url.dto';
 
@@ -85,6 +86,17 @@ export class IncidentsController {
     @CurrentUser() user: any,
   ) {
     return this.incidentsService.resolve(id, dto, user);
+  }
+
+  @Post(':id/vehicle-found')
+  @Roles('ADMIN', 'MANAGER')
+  @ApiOperation({ summary: 'Nhận lại xe tìm thấy sau khi đã chốt mất (Admin / Quản lý)' })
+  async recoverVehicle(
+    @Param('id') id: string,
+    @Body() dto: RecoverVehicleDto,
+    @CurrentUser() user: any,
+  ) {
+    return this.incidentsService.recoverVehicle(id, dto, user);
   }
 
   @Delete(':id')

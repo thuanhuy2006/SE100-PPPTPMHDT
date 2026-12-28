@@ -192,12 +192,30 @@ export function isLicenseExpiryMissing(c: any): boolean {
   return !c.license_expiry_date && String(c.license_class || '').toUpperCase() === 'INTERNATIONAL';
 }
 
+/** [NV-06] Khách dùng hộ chiếu phải khai ngày hết hạn; CCCD không xét. */
+function isPassportExpiryMissing(c: any): boolean {
+  return c.id_type === 'PASSPORT' && !c.id_expiry_date;
+}
+
+/** [NV-06] Vì sao hộ chiếu không dùng được tới ngày trả xe; null khi hợp lệ hoặc khách dùng CCCD. */
+export function passportProblem(c: any, returnAt: string): string | null {
+  if (isPassportExpiryMissing(c)) {
+    return 'Hồ sơ khách hàng còn thiếu ngày hết hạn hộ chiếu; vui lòng bổ sung trước';
+  }
+  // Hết hạn đúng ngày trả xe (giờ Việt Nam) cũng không nhận
+  if (c.id_type === 'PASSPORT' && String(c.id_expiry_date).slice(0, 10) <= toVietnamDateKey(returnAt)) {
+    return 'Hộ chiếu phải còn hạn sau ngày trả xe dự kiến';
+  }
+  return null;
+}
+
 /** Hồ sơ KYC online đủ giấy tờ (số + ảnh CCCD/Hộ chiếu, GPLX, ngày sinh) để tự xác minh sơ bộ. */
 export function isKycComplete(c: any): boolean {
   if (!c) return false;
   const needBack = (c.id_type || 'CCCD') === 'CCCD';
   return !!(
     c.id_number &&
+    !isPassportExpiryMissing(c) &&
     c.id_front_image_url &&
     (!needBack || c.id_back_image_url) &&
     c.date_of_birth &&
@@ -211,6 +229,7 @@ export function isKycComplete(c: any): boolean {
 /**
  * Validates customer legal profile, unpaid debts, age >= 18, license expiry > returnAt,
  * and 2025 Driver License Class A1/A displacement rules (Section 7.3).
+ * [NV-06] Passport holders also need a passport that expires after the return date.
  */
 export function validateCustomerLegalAndLicenseEligibility(params: {
   customer: any;
@@ -237,6 +256,12 @@ export function validateCustomerLegalAndLicenseEligibility(params: {
       eligible: false,
       reason: 'Bạn còn công nợ chưa thanh toán, vui lòng tất toán trước khi đặt xe',
     };
+  }
+
+  // [NV-06] Xét trước KYC để hồ sơ hộ chiếu cũ chưa có ngày hết hạn được báo đúng chỗ còn thiếu
+  const passportReason = passportProblem(customer, returnAt);
+  if (passportReason) {
+    return { eligible: false, reason: passportReason };
   }
 
   // ORIGINAL_VERIFIED: nhân viên đã đối chiếu bản gốc. PRE_VERIFIED chỉ hợp lệ khi đủ giấy tờ online.
@@ -490,7 +515,7 @@ export function selectBestPromotion(params: {
 
 /**
  * [FR-08 / Section 6.6] Computes deposit and remaining balance when modifying a booking:
- * - Booking not yet deposited: deposit is 30% of the new price.
+ * - Booking not yet deposited: the rate agreed at booking time applies to the new price.
  * - Booking already deposited (BE1-15): keep the paid deposit; whatever is still unpaid,
  *   including a price increase, goes into remaining_amount and is collected at check-out.
  */
@@ -500,17 +525,16 @@ export function computeModificationDeposit(params: {
   paidAmount: number;
   /** Tiền cọc đã thu (deposit_amount) khi đơn đã cọc. */
   paidDeposit: number;
-  depositRate?: number;
+  /** Tỷ lệ cọc đã chốt lúc đặt, 0..1. */
+  depositRate: number;
 }): {
   deposit_amount: number;
   additional_deposit_required: number;
   remaining_amount: number;
 } {
-  const rate = params.depositRate ?? 0.3;
-
-  // Đơn chưa cọc: cọc vẫn là 30% của giá mới như lúc đặt
+  // Đơn chưa cọc: cọc vẫn theo tỷ lệ lúc đặt, tính trên giá mới
   if (params.paidAmount <= 0) {
-    const deposit = Math.round(params.newNetAmount * rate);
+    const deposit = Math.round(params.newNetAmount * params.depositRate);
     return {
       deposit_amount: deposit,
       additional_deposit_required: 0,

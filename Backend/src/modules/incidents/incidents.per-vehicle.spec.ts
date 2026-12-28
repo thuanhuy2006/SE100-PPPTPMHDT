@@ -1,6 +1,7 @@
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { ROLES_KEY } from '../../core/auth/decorators/roles.decorator';
-import { AUTO_OVERDUE_INCIDENT_DESCRIPTION } from './incident.constants';
+import { debtDueDate } from '../operations/return-money';
+import { AUTO_OVERDUE_INCIDENT_DESCRIPTIONS } from './incident.constants';
 import { IncidentsController } from './incidents.controller';
 import { IncidentsService } from './incidents.service';
 
@@ -43,6 +44,7 @@ describe('IncidentsService: sự cố chỉ tác động lên một xe (NV-01)',
   let plans: any[][];
   let rpcError: any;
   let rental: { prepareSwapVehicle: jest.Mock };
+  let settings: { debt_due_days: number };
   let service: IncidentsService;
 
   const plan = () => plans[plans.length - 1];
@@ -91,7 +93,11 @@ describe('IncidentsService: sự cố chỉ tác động lên một xe (NV-01)',
                   .map((i) => ({
                     ...i,
                     agreement,
-                    vehicle: i.vehicle_id && { current_branch_id: i.vehicle_branch || 'branch-1' },
+                    vehicle: i.vehicle_id && {
+                      current_branch_id: i.vehicle_branch || 'branch-1',
+                      status: i.vehicle_status || 'RENTED',
+                      odometer: i.vehicle_odometer ?? 0,
+                    },
                   }))
               : table === 'rental_agreements'
                 ? [agreement]
@@ -128,7 +134,13 @@ describe('IncidentsService: sự cố chỉ tác động lên một xe (NV-01)',
         result: { success: true },
       }),
     };
-    service = new IncidentsService({ getClient: () => client } as any, rental as any, {} as any);
+    settings = { debt_due_days: 7 };
+    service = new IncidentsService(
+      { getClient: () => client } as any,
+      rental as any,
+      {} as any,
+      { get: async () => settings } as any,
+    );
   });
 
   describe('lập biên bản', () => {
@@ -239,11 +251,11 @@ describe('IncidentsService: sự cố chỉ tác động lên một xe (NV-01)',
     const stop = (over: Record<string, any> = {}) =>
       service.resolve('inc-1', { resolution_type: 'TERMINATE_TRIP', ...over }, MANAGER);
 
-    it('hồ sơ quá hạn tự mở: tính phí trễ tới lúc xử lý, theo mục trả trễ', async () => {
+    it.each(AUTO_OVERDUE_INCIDENT_DESCRIPTIONS)('hồ sơ quá hạn tự mở: tính phí trễ tới lúc xử lý (%s)', async (description) => {
       agreement.expected_return_at = hoursAgo(30);
       incidents[0] = newIncident(1, {
-        description: AUTO_OVERDUE_INCIDENT_DESCRIPTION,
-        occurred_at: hoursAgo(4),
+        description,
+        occurred_at: hoursAgo(27),
       });
       await stop();
       // Trễ 30 giờ: 2 ngày thuê x 150000
@@ -384,16 +396,84 @@ describe('IncidentsService: sự cố chỉ tác động lên một xe (NV-01)',
       expect(opsOn('rental_agreement_items')).toEqual([]);
     });
 
-    it('xe đã trả, tiền thuê còn thiếu đã thành công nợ: vẫn hoàn đủ phần không dùng', async () => {
-      agreement.status = 'COMPLETED';
-      agreement.items = [
-        newItem(1, { status: 'CHECKED_IN', actual_return_at: hoursAgo(1) }),
-        newItem(2, { status: 'CHECKED_IN' }),
-      ];
-      payments[0].amount = '800000.00';
-      debts = [{ agreement_id: 'agr-1', debt_type: 'UNPAID_RENTAL', amount: '100000.00', status: 'UNPAID' }];
-      await service.resolve('inc-1', technical, MANAGER);
-      expect(valuesOn('payment_transactions')[0]).toMatchObject({ amount: 150000 });
+    describe('xe đã trả, tiền thuê còn thiếu đã thành công nợ UNPAID_RENTAL', () => {
+      const rentalDebt = (amount: number, over: Record<string, any> = {}) => ({
+        debt_id: 'debt-1',
+        customer_id: 'cust-1',
+        agreement_id: 'agr-1',
+        branch_id: 'branch-3',
+        debt_type: 'UNPAID_RENTAL',
+        amount: `${amount}.00`,
+        due_date: '2027-01-10',
+        status: 'UNPAID',
+        ...over,
+      });
+
+      beforeEach(() => {
+        agreement.status = 'COMPLETED';
+        agreement.items = [
+          newItem(1, { status: 'CHECKED_IN', actual_return_at: hoursAgo(1) }),
+          newItem(2, { status: 'CHECKED_IN' }),
+        ];
+      });
+
+      it('nợ nhỏ hơn phần chưa dùng: hủy nợ, mở khóa khách, chỉ hoàn phần còn dư', async () => {
+        payments[0].amount = '800000.00';
+        debts = [rentalDebt(100000)];
+        await service.resolve('inc-1', technical, MANAGER);
+        expect(opsOn('receivable_debts')).toEqual([
+          expect.objectContaining({
+            op: 'update',
+            match: { debt_id: 'debt-1', status: 'UNPAID' },
+            min_rows: 1,
+            values: expect.objectContaining({
+              status: 'CANCELLED',
+              cancel_reason: 'Trừ vào tiền thuê chưa dùng của xe lỗi kỹ thuật',
+            }),
+          }),
+        ]);
+        expect(valuesOn('payment_transactions')).toEqual([expect.objectContaining({ amount: 50000 })]);
+        expect(valuesOn('customers')).toEqual([expect.objectContaining({ is_restricted: false })]);
+        expect(valuesOn('incident_reports')[0]).toMatchObject({ refund_amount: 50000 });
+      });
+
+      it('nợ lớn hơn phần chưa dùng: không hoàn, ghi lại khoản nợ với số còn thiếu', async () => {
+        payments[0].amount = '700000.00';
+        debts = [rentalDebt(200000)];
+        await service.resolve('inc-1', technical, MANAGER);
+        expect(opsOn('payment_transactions')).toEqual([]);
+        expect(valuesOn('receivable_debts')).toEqual([
+          expect.objectContaining({ status: 'CANCELLED' }),
+          {
+            customer_id: 'cust-1',
+            agreement_id: 'agr-1',
+            branch_id: 'branch-3',
+            source: 'RULE',
+            debt_type: 'UNPAID_RENTAL',
+            amount: 50000,
+            due_date: '2027-01-10',
+            description: 'Tiền thuê còn thiếu, đã trừ phần chưa dùng của xe lỗi kỹ thuật',
+            status: 'UNPAID',
+          },
+        ]);
+        expect(valuesOn('customers')).toEqual([{ is_restricted: true }]);
+      });
+
+      it('khách còn khoản nợ khác: trừ nợ tiền thuê nhưng không mở khóa', async () => {
+        payments[0].amount = '800000.00';
+        debts = [rentalDebt(100000), rentalDebt(30000, { debt_id: 'debt-2', debt_type: 'OTHER' })];
+        await service.resolve('inc-1', technical, MANAGER);
+        expect(valuesOn('payment_transactions')).toEqual([expect.objectContaining({ amount: 50000 })]);
+        expect(opsOn('customers')).toEqual([]);
+      });
+
+      it('nợ tiền thuê đã trả rồi: hoàn đủ phần chưa dùng', async () => {
+        payments[0].amount = '800000.00';
+        debts = [rentalDebt(100000, { status: 'PAID' })];
+        await service.resolve('inc-1', technical, MANAGER);
+        expect(opsOn('receivable_debts')).toEqual([]);
+        expect(valuesOn('payment_transactions')).toEqual([expect.objectContaining({ amount: 150000 })]);
+      });
     });
 
     it('một xe chỉ được hoàn tiền thuê chưa dùng một lần', async () => {
@@ -424,8 +504,251 @@ describe('IncidentsService: sự cố chỉ tác động lên một xe (NV-01)',
     expect(opsOn('rental_agreement_items')).toHaveLength(1);
     expect(valuesOn('rental_agreements')).toEqual([{ status: 'CHECKED_OUT' }]);
     expect(valuesOn('receivable_debts')).toEqual([
-      expect.objectContaining({ amount: 25000000, source: 'ENTERED' }),
+      expect.objectContaining({ amount: 25000000, source: 'ENTERED', incident_id: 'inc-1' }),
     ]);
+  });
+
+  it('[NV-04] VEHICLE_LOST khi đã quá hẹn trả: hai công nợ riêng, tiền trễ tính tới lúc chốt', async () => {
+    agreement.expected_return_at = hoursAgo(50);
+    // Nhân viên lập biên bản từ lúc mới trễ 5 giờ, nhưng xe chưa về nên vẫn tính tiếp
+    incidents[0] = newIncident(1, { occurred_at: hoursAgo(45) });
+    await service.resolve('inc-1', { resolution_type: 'VEHICLE_LOST', compensation_amount: 25000000 }, MANAGER);
+    expect(valuesOn('receivable_debts')).toEqual([
+      expect.objectContaining({ debt_type: 'LATE_RETURN', source: 'RULE', amount: 450000, item_id: 'item-1' }),
+      expect.objectContaining({ debt_type: 'DAMAGE_COMPENSATION', source: 'ENTERED', amount: 25000000 }),
+    ]);
+    expect(valuesOn('rental_agreement_items')[0]).toMatchObject({ late_fee: 450000 });
+  });
+
+  describe('[NV-06] tham số tiền và hạn nợ', () => {
+    it('ân hạn trả trễ lấy từ hợp đồng, không lấy 2 giờ cố định', async () => {
+      agreement.expected_return_at = hoursAgo(5);
+      agreement.late_grace_hours = 6;
+      await service.resolve('inc-1', { resolution_type: 'TERMINATE_TRIP' }, MANAGER);
+      expect(opsOn('receivable_debts')).toEqual([]);
+    });
+
+    it('hạn trả của mọi công nợ sinh từ sự cố theo debt_due_days trong cấu hình', async () => {
+      settings.debt_due_days = 30;
+      agreement.items[1].status = 'CHECKED_IN';
+      agreement.remaining_amount = '120000.00';
+      agreement.expected_return_at = hoursAgo(5);
+      await service.resolve('inc-1', { resolution_type: 'TERMINATE_TRIP', compensation_amount: 1000 }, MANAGER);
+      const due = debtDueDate(new Date(), 30);
+      expect(valuesOn('receivable_debts').map((d) => [d.debt_type, d.due_date])).toEqual([
+        ['LATE_RETURN', due],
+        ['UNPAID_RENTAL', due],
+        ['DAMAGE_COMPENSATION', due],
+      ]);
+    });
+  });
+
+  describe('[NV-04] tìm lại xe sau khi chốt mất', () => {
+    const PHOTO = 'agr-1/item-1/checkin/front-1.jpg';
+    const dto = { odometer: 12500, photos: [PHOTO] };
+    const compensation = (over: Record<string, any> = {}) => ({
+      debt_id: 'debt-c',
+      customer_id: 'cust-1',
+      agreement_id: 'agr-1',
+      incident_id: 'inc-1',
+      branch_id: 'branch-1',
+      debt_type: 'DAMAGE_COMPENSATION',
+      amount: '25000000.00',
+      status: 'UNPAID',
+      ...over,
+    });
+    const recover = (over: Record<string, any> = {}, user: any = MANAGER) =>
+      service.recoverVehicle('inc-1', { ...dto, ...over }, user);
+
+    beforeEach(() => {
+      agreement.status = 'COMPLETED';
+      agreement.items[0] = newItem(1, { status: 'CHECKED_IN', checkout_odometer: 12000 });
+      incidents[0] = newIncident(1, {
+        status: 'RESOLVED',
+        resolution_type: 'VEHICLE_LOST',
+        compensation_amount: '25000000.00',
+        vehicle_found_at: null,
+        vehicle_status: 'LOST',
+        vehicle_odometer: 12000,
+      });
+      debts = [
+        compensation(),
+        compensation({ debt_id: 'debt-late', debt_type: 'LATE_RETURN', incident_id: null, amount: '450000.00' }),
+      ];
+    });
+
+    it('xe về CLEANING tại trạm của quản lý, ghi ODO và ảnh, hồ sơ ghi lúc tìm thấy', async () => {
+      await recover();
+      expect(opsOn('incident_reports')).toEqual([
+        expect.objectContaining({
+          match: { incident_id: 'inc-1', status: 'RESOLVED', resolution_type: 'VEHICLE_LOST', vehicle_found_at: null },
+          min_rows: 1,
+          values: { vehicle_found_at: expect.any(String) },
+        }),
+      ]);
+      expect(opsOn('vehicles')).toEqual([
+        expect.objectContaining({
+          match: { vehicle_id: 'veh-1', status: { in: ['LOST', 'DECOMMISSIONED'] } },
+          min_rows: 1,
+          values: expect.objectContaining({ status: 'CLEANING', current_branch_id: 'branch-1', odometer: 12500 }),
+        }),
+      ]);
+      expect(opsOn('rental_agreement_items')).toEqual([
+        expect.objectContaining({
+          match: { item_id: 'item-1' },
+          values: {
+            checkin_odometer: 12500,
+            checkin_photos: [PHOTO],
+            checkin_staff_id: 'staff-m',
+            actual_return_branch_id: 'branch-1',
+          },
+        }),
+      ]);
+      expect(opsOn('rental_agreements')).toEqual([]);
+    });
+
+    it('xe hỏng thì vào MAINTENANCE, ghi chú nằm trong tình trạng xe lúc nhận', async () => {
+      await recover({ is_damaged: true, note: 'Vỡ yếm' });
+      expect(valuesOn('vehicles')[0]).toMatchObject({ status: 'MAINTENANCE' });
+      expect(valuesOn('rental_agreement_items')[0]).toMatchObject({ checkin_condition: 'Vỡ yếm' });
+    });
+
+    it('bồi thường chưa trả: hủy với lý do "Đã tìm lại xe", tiền thuê quá hạn giữ nguyên nên khách vẫn bị khóa', async () => {
+      await recover();
+      expect(opsOn('receivable_debts')).toEqual([
+        expect.objectContaining({
+          match: { debt_id: 'debt-c', status: 'UNPAID' },
+          min_rows: 1,
+          values: expect.objectContaining({ status: 'CANCELLED', cancel_reason: 'Đã tìm lại xe' }),
+        }),
+      ]);
+      expect(opsOn('customers')).toEqual([]);
+      expect(opsOn('payment_transactions')).toEqual([]);
+    });
+
+    it('hết nợ sau khi hủy bồi thường thì mở khóa khách', async () => {
+      debts[1].status = 'PAID';
+      await recover();
+      expect(valuesOn('customers')).toEqual([expect.objectContaining({ is_restricted: false })]);
+    });
+
+    it('bồi thường đã trả: tạo khoản hoàn theo nơi đã thu, giữ debt_id, kể cả giao dịch không ghi mã hợp đồng', async () => {
+      debts[0].status = 'PAID';
+      payments = [
+        { transaction_id: 't-dep', agreement_id: 'agr-1', debt_id: null, transaction_type: 'DEPOSIT', payment_method: 'CASH', amount: '900000.00', status: 'SUCCESS' },
+        { transaction_id: 't-debt', agreement_id: null, debt_id: 'debt-c', transaction_type: 'DEBT_PAYMENT', payment_method: 'VNPAY', amount: '20000000.00', status: 'SUCCESS' },
+      ];
+      await recover();
+      expect(valuesOn('payment_transactions')).toEqual([
+        expect.objectContaining({
+          transaction_type: 'REFUND',
+          status: 'PENDING',
+          agreement_id: 'agr-1',
+          debt_id: 'debt-c',
+          amount: 20000000,
+          payment_method: 'VNPAY',
+          refund_source_transaction_id: 't-debt',
+        }),
+        expect.objectContaining({ debt_id: 'debt-c', amount: 5000000, payment_method: 'CASH' }),
+      ]);
+      // Khoản nợ vừa bị đảo ở nơi khác thì dừng, không hoàn tiền đã trả lại
+      expect(opsOn('receivable_debts')).toEqual([
+        expect.objectContaining({ match: { debt_id: 'debt-c', status: 'PAID' }, min_rows: 1 }),
+      ]);
+      expect(valuesOn('receivable_debts')[0]).not.toHaveProperty('status');
+    });
+
+    it('bồi thường trả tiền mặt, cọc thuê trả VNPAY: hoàn bồi thường chỉ dùng giao dịch của khoản nợ, không hoàn nhầm cọc VNPAY', async () => {
+      debts[0].status = 'PAID';
+      payments = [
+        { transaction_id: 't-dep', agreement_id: 'agr-1', debt_id: null, transaction_type: 'DEPOSIT', payment_method: 'VNPAY', amount: '300000.00', status: 'SUCCESS' },
+        { transaction_id: 't-debt', agreement_id: 'agr-1', debt_id: 'debt-c', transaction_type: 'DEBT_PAYMENT', payment_method: 'CASH', amount: '25000000.00', status: 'SUCCESS' },
+      ];
+      await recover();
+      expect(valuesOn('payment_transactions')).toEqual([
+        expect.objectContaining({
+          transaction_type: 'REFUND',
+          status: 'PENDING',
+          agreement_id: 'agr-1',
+          debt_id: 'debt-c',
+          amount: 25000000,
+          payment_method: 'CASH',
+          refund_source_transaction_id: null,
+        }),
+      ]);
+    });
+
+    it('quản lý trạm trả (khác trạm nhận) nhận lại xe tìm thấy: khoản hoàn ghi cho trạm nhận lại xe', async () => {
+      agreement.pickup_branch_id = 'branch-1';
+      agreement.return_branch_id = 'branch-2';
+      debts[0].status = 'PAID';
+      payments = [
+        { transaction_id: 't-debt', agreement_id: null, debt_id: 'debt-c', transaction_type: 'DEBT_PAYMENT', payment_method: 'CASH', amount: '25000000.00', status: 'SUCCESS' },
+      ];
+      const manager2 = {
+        role: 'MANAGER',
+        branch_id: 'branch-2',
+        profile: { id: 'staff-m2', fullName: 'Quản lý B' },
+      };
+      await recover({}, manager2);
+      expect(valuesOn('payment_transactions')[0]).toMatchObject({
+        branch_id: 'branch-2',
+        debt_id: 'debt-c',
+        amount: 25000000,
+      });
+    });
+
+    it('khoản bồi thường ADMIN đã hủy thì không động tới nữa', async () => {
+      debts[0].status = 'CANCELLED';
+      await recover();
+      expect(opsOn('receivable_debts')).toEqual([]);
+      expect(opsOn('payment_transactions')).toEqual([]);
+    });
+
+    it('ghi nhật ký RECOVER_VEHICLE kèm khoản bồi thường đã hủy', async () => {
+      await recover();
+      expect(valuesOn('audit_logs')).toEqual([
+        expect.objectContaining({
+          action: 'RECOVER_VEHICLE',
+          entity_type: 'VEHICLE',
+          entity_id: 'veh-1',
+          branch_id: 'branch-1',
+          before_data: { status: 'LOST' },
+          after_data: {
+            status: 'CLEANING',
+            odometer: 12500,
+            incident_id: 'inc-1',
+            cancelled_compensation: 25000000,
+          },
+        }),
+      ]);
+    });
+
+    it('ADMIN phải chọn trạm nhận xe; quản lý không nhận hộ trạm khác', async () => {
+      await expect(recover({}, { role: 'ADMIN' })).rejects.toThrow('Chọn trạm nhận xe');
+      await expect(recover({ branch_id: 'branch-3' })).rejects.toBeInstanceOf(ForbiddenException);
+      expect(plans).toHaveLength(0);
+      await recover({ branch_id: 'branch-3' }, { role: 'ADMIN' });
+      expect(valuesOn('vehicles')[0]).toMatchObject({ current_branch_id: 'branch-3' });
+    });
+
+    it('ODO nhỏ hơn lúc giao, thiếu ảnh, hồ sơ không phải mất xe hoặc đã tìm thấy: 400', async () => {
+      await expect(recover({ odometer: 11999 })).rejects.toThrow('ODO');
+      await expect(recover({ photos: [] })).rejects.toThrow('ảnh');
+      incidents[0].vehicle_found_at = hoursAgo(1);
+      await expect(recover()).rejects.toThrow('đã được ghi nhận tìm thấy');
+      incidents[0].vehicle_found_at = null;
+      incidents[0].resolution_type = 'TERMINATE_TRIP';
+      await expect(recover()).rejects.toThrow('chốt mất');
+      expect(plans).toHaveLength(0);
+    });
+
+    it('STAFF không gọi được POST /incidents/:id/vehicle-found', () => {
+      expect(Reflect.getMetadata(ROLES_KEY, IncidentsController.prototype.recoverVehicle)).toEqual([
+        'ADMIN',
+        'MANAGER',
+      ]);
+    });
   });
 
   it('SWAP_VEHICLE khi xe khác còn sự cố mở: hợp đồng giữ INCIDENT_PROCESSING', async () => {
@@ -511,6 +834,14 @@ describe('IncidentsService: sự cố chỉ tác động lên một xe (NV-01)',
         'customers',
       ]);
       expect(valuesOn('receivable_debts')[0]).toMatchObject({ amount: 700000, branch_id: 'branch-3' });
+    });
+
+    it('công nợ bồi thường ghi cho trạm đã nhận xe, dù xe đã được chuyển đi trạm khác', async () => {
+      agreement.items[0].actual_return_branch_id = 'branch-1';
+      await service.resolve('inc-1', { resolution_type: 'CONTINUE', compensation_amount: 700000 }, {
+        role: 'ADMIN',
+      });
+      expect(valuesOn('receivable_debts')[0]).toMatchObject({ branch_id: 'branch-1' });
     });
 
     it('sự cố của xe đã trả: SWAP_VEHICLE và VEHICLE_LOST bị 400', async () => {

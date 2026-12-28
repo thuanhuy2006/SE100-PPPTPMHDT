@@ -7,7 +7,7 @@ import {
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { SurchargePolicy } from '@shared/types';
-import { AUTO_OVERDUE_INCIDENT_DESCRIPTION } from '../incidents/incident.constants';
+import { AUTO_OVERDUE_INCIDENT_DESCRIPTIONS } from '../incidents/incident.constants';
 import { CheckinAgreementDto } from './dto/checkin.dto';
 import { VehicleReturnService } from './vehicle-return.service';
 
@@ -55,6 +55,7 @@ describe('VehicleReturnService', () => {
   let capacity: any;
   let policyBranch: string | undefined;
   let service: VehicleReturnService;
+  let settings: { debt_due_days: number };
 
   const rowsOf = (table: string) =>
     table === 'incident_reports'
@@ -80,6 +81,7 @@ describe('VehicleReturnService', () => {
     rpcCalls = [];
     rpcError = null;
     policyBranch = undefined;
+    settings = { debt_due_days: 7 };
     policies = [
       policy('HELMET_LOST', 'ACCESSORY', 150000),
       policy('HEAVY_DIRT_CLEANING', 'CLEANING', 70000),
@@ -122,6 +124,7 @@ describe('VehicleReturnService', () => {
         },
       } as any,
       { checkBranchCapacity: async () => capacity } as any,
+      { get: async () => settings } as any,
     );
   });
 
@@ -223,7 +226,8 @@ describe('VehicleReturnService', () => {
           agreement_id: 'agr-1',
           item_id: 'item-1',
           status: 'OPEN',
-          description: AUTO_OVERDUE_INCIDENT_DESCRIPTION,
+          // Cả hồ sơ mở trước khi bỏ con số 24 giờ khỏi câu mô tả
+          description: { in: AUTO_OVERDUE_INCIDENT_DESCRIPTIONS },
         },
         values: { status: 'RESOLVED' },
       });
@@ -374,6 +378,13 @@ describe('VehicleReturnService', () => {
       expect(opsOf('vehicles')[0].values.status).toBe('MAINTENANCE');
     });
 
+    it('hư hỏng có đơn giá 0 đ vẫn đưa xe vào MAINTENANCE và không tạo nợ 0 đ', async () => {
+      policies.push(policy('MINOR_CHECK_DAMAGE', 'DAMAGE', 0));
+      await checkin({}, { charges: [{ policy_code: 'MINOR_CHECK_DAMAGE', quantity: 1 }] });
+      expect(opsOf('vehicles')[0].values.status).toBe('MAINTENANCE');
+      expect(opsOf('receivable_debts')).toHaveLength(0);
+    });
+
     it('không có phụ thu: không tạo nợ, không khóa khách', async () => {
       await checkin();
       expect(opsOf('receivable_debts')).toHaveLength(0);
@@ -383,6 +394,91 @@ describe('VehicleReturnService', () => {
     it('trễ tới 2 giờ không tính phí', async () => {
       lateBy(1.9);
       expect((await checkin()).preview.total).toBe(0);
+    });
+
+    it.each([
+      ['ân hạn 0, trễ 1 giờ', 0, 1, 75000],
+      ['ân hạn 5, trễ 4 giờ', 5, 4, 0],
+      ['ân hạn 5, trễ 5,5 giờ', 5, 5.5, 75000],
+    ])('[NV-06] phí trễ theo ân hạn ghi trên hợp đồng: %s', async (_name, grace, hours, fee) => {
+      agreement.late_grace_hours = grace;
+      lateBy(hours);
+      const res = await checkin();
+      expect(res.preview.late_grace_hours).toBe(grace);
+      expect(res.preview.items[0].late_fee).toBe(fee);
+    });
+
+    it('[NV-06] xem trước trả về ân hạn mặc định 2 giờ khi hợp đồng cũ không có cột này', async () => {
+      const preview = await service.preview(
+        { agreement_id: 'agr-1', items: [{ item_id: 'item-1' }] },
+        STAFF_1,
+      );
+      expect(preview.late_grace_hours).toBe(2);
+    });
+  });
+
+  describe('[NV-06] cấu hình và nhật ký', () => {
+    it('mọi khoản nợ lúc trả xe có hạn theo cấu hình', async () => {
+      settings = { debt_due_days: 10 };
+      agreement.remaining_amount = '300000.00';
+      lateBy(30);
+      await checkin({ unpaid_rent: 'DEBT' });
+      const due = new Date(Date.now() + 10 * 24 * HOUR_MS + 7 * HOUR_MS).toISOString().slice(0, 10);
+      expect(opsOf('receivable_debts').map((o) => [o.values.debt_type, o.values.due_date])).toEqual([
+        ['LATE_RETURN', due],
+        ['UNPAID_RENTAL', due],
+      ]);
+    });
+
+    it('một lần nhận xe có đúng một dòng nhật ký, kèm xe, phụ thu và công nợ', async () => {
+      const user = { ...STAFF_3, profile: { id: 'staff-3', fullName: 'Nhân viên C' } };
+      await checkin({}, { charges: [{ policy_code: 'LIGHT_SCRATCH', quantity: 2 }] }, user);
+
+      const audits = opsOf('audit_logs');
+      expect(audits).toHaveLength(1);
+      expect(audits[0].values).toEqual({
+        actor_id: 'staff-3',
+        actor_name: 'Nhân viên C',
+        actor_role: 'STAFF',
+        action: 'RETURN_VEHICLE',
+        entity_type: 'RENTAL_AGREEMENT',
+        entity_id: 'agr-1',
+        branch_id: 'branch-3',
+        before_data: { status: 'CHECKED_OUT', remaining_amount: 0 },
+        after_data: {
+          status: 'COMPLETED',
+          remaining_amount: 0,
+          late_hours: 0,
+          items: [
+            {
+              item_id: 'item-1',
+              vehicle_id: 'veh-1',
+              checkin_odometer: 12650,
+              late_fee: 0,
+              charges: ['Mục LIGHT_SCRATCH x2: 200.000 đ'],
+              heavy_damage: false,
+            },
+          ],
+          debts: [{ debt_type: 'DAMAGE_COMPENSATION', amount: 200000 }],
+        },
+      });
+    });
+
+    it('xe cuối còn thiếu tiền thuê đã thu tại quầy: nhật ký ghi số đã thu', async () => {
+      agreement.remaining_amount = '300000.00';
+      await checkin({ unpaid_rent: 'COLLECTED', unpaid_rent_method: 'CASH' });
+      expect(opsOf('audit_logs')[0].values).toMatchObject({
+        before_data: { remaining_amount: 300000 },
+        after_data: { remaining_amount: 0, rent_collected: 300000 },
+      });
+    });
+
+    it('không đọc được cấu hình thì dừng, không ghi gì', async () => {
+      Object.defineProperty(service, 'systemSettingsService', {
+        value: { get: async () => Promise.reject(new Error('mất kết nối')) },
+      });
+      await expect(checkin()).rejects.toThrow('mất kết nối');
+      expect(rpcCalls).toHaveLength(0);
     });
   });
 

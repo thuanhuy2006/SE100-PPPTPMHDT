@@ -28,7 +28,7 @@ const CARD = {
 describe('[NV-03] Cổng thanh toán VNPAY mô phỏng', () => {
   let app: INestApplication;
   let base: string;
-  let db: { payment_transactions: any[]; rental_agreements: any[] };
+  let db: { payment_transactions: any[]; rental_agreements: any[]; audit_logs: any[] };
   let payments: PaymentsService;
   const savedEnv = { ...process.env };
   const testDir = join(os.tmpdir(), 'se100-vnpay-mock-test');
@@ -110,6 +110,7 @@ describe('[NV-03] Cổng thanh toán VNPAY mô phỏng', () => {
     Object.assign(process.env, ENV);
     db = {
       payment_transactions: [],
+      audit_logs: [],
       rental_agreements: [{ agreement_id: 'agr-1', status: 'PENDING_DEPOSIT', pickup_branch_id: 'b-1', remaining_amount: 700000 }],
     };
   });

@@ -259,6 +259,13 @@ describe('SchedulerService (Cron Job 15m Expiration, Daily VN Schedule & Scoped 
       expect(mockVehicleGpsService.evaluateSignalLostVehicles).toHaveBeenCalled();
     });
 
+    it('[NV-06] quét quá hạn lỗi (ví dụ không đọc được cấu hình): các việc khác vẫn chạy', async () => {
+      mockRentalService.evaluateOverdueAndIncidents.mockRejectedValue(new Error('mất kết nối'));
+      mockSupabaseService.getClient.mockReturnValue({ from: () => chainResolving({ data: [], error: null }) });
+      await service.runTenMinuteJobs();
+      expect(mockRentalService.handleNoShows).toHaveBeenCalled();
+    });
+
     it('[BE2-13 #5 & BE2-24] Đóng mọi giao dịch VNPAY PENDING sau khi link hết hạn (kể cả đơn còn CONFIRMED/CHECKED_OUT) nhưng giữ nguyên link chưa hết hạn', async () => {
       const now = new Date('2026-12-23T10:30:00Z');
       const txUpdates: any[] = [];
@@ -342,16 +349,30 @@ describe('SchedulerService (Cron Job 15m Expiration, Daily VN Schedule & Scoped 
       expect(txUpdates[0].payload.status).toBe('CANCELLED');
     });
 
-    it('cảnh báo quá hạn trên trang chủ chỉ gồm đơn trễ hơn 2 giờ', async () => {
+    it('[NV-06] cảnh báo quá hạn trên trang chủ theo ân hạn của từng hợp đồng', async () => {
       jest.useFakeTimers({ now: new Date('2026-12-23T10:00:00Z') });
       try {
         const agreementCalls: any[] = [];
+        const late = (agreement_id: string, expected_return_at: string, late_grace_hours: number) => ({
+          agreement_id,
+          expected_return_at,
+          late_grace_hours,
+        });
+        const data = [
+          late('trễ 3 giờ, ân hạn 2', '2026-12-23T07:00:00Z', 2),
+          late('trễ 1 giờ, ân hạn 2', '2026-12-23T09:00:00Z', 2),
+          late('trễ 3 giờ, ân hạn 5', '2026-12-23T07:00:00Z', 5),
+          late('trễ 1 giờ, ân hạn 0', '2026-12-23T09:00:00Z', 0),
+        ];
         mockSupabaseService.getClient.mockReturnValue({
           from: (table: string) =>
-            chainResolving({ data: [], error: null }, table === 'rental_agreements' ? agreementCalls : []),
+            table === 'rental_agreements'
+              ? chainResolving({ data, error: null }, agreementCalls)
+              : chainResolving({ data: [], error: null }),
         });
-        await service.getAlertsSummary({ role: 'ADMIN' });
-        expect(agreementCalls).toContainEqual(['lt', 'expected_return_at', '2026-12-23T08:00:00.000Z']);
+        const { overdueAgreements } = await service.getAlertsSummary({ role: 'ADMIN' });
+        expect(overdueAgreements.map((ag) => ag.agreement_id)).toEqual(['trễ 3 giờ, ân hạn 2', 'trễ 1 giờ, ân hạn 0']);
+        expect(agreementCalls).toContainEqual(['lt', 'expected_return_at', '2026-12-23T10:00:00.000Z']);
       } finally {
         jest.useRealTimers();
       }

@@ -45,10 +45,18 @@ function createMockSupabase(initialState?: Partial<Record<string, any[]>>) {
     incident_reports: [],
     rental_item_vehicle_history: [],
     payment_transactions: [],
+    audit_logs: [],
     ...(initialState || {}),
   };
 
   let idSeq = 1;
+  const settings = {
+    deposit_rate_percent: 30,
+    booking_hold_minutes: 15,
+    buffer_days: 1,
+    late_grace_hours: 2,
+    overdue_incident_hours: 24,
+  };
 
   function buildQuery(table: string) {
     let op: 'SELECT' | 'INSERT' | 'UPDATE' | 'DELETE' = 'SELECT';
@@ -193,6 +201,8 @@ function createMockSupabase(initialState?: Partial<Record<string, any[]>>) {
 
   return {
     db,
+    settings,
+    systemSettingsService: { get: jest.fn(async () => ({ ...settings })) },
     supabaseService: {
       getClient: () => ({
         from: (table: string) => buildQuery(table),
@@ -238,6 +248,7 @@ describe('RentalAgreementsService', () => {
       mock.supabaseService as any,
       mock.promotionsService as any,
       mock.customersService as any,
+      mock.systemSettingsService as any,
     );
 
     // Branch bA only has 1 Honda Vision, request 2 -> available: false, suggests Air Blade at bA and Vision at bB
@@ -271,6 +282,7 @@ describe('RentalAgreementsService', () => {
       mock.supabaseService as any,
       mock.promotionsService as any,
       mock.customersService as any,
+      mock.systemSettingsService as any,
     );
 
     // 1. Online booking (2 days * 150,000 = 300,000; auto 10% FESTIVAL10 = 30,000 discount -> net 270,000; deposit 30% = 81,000)
@@ -310,6 +322,7 @@ describe('RentalAgreementsService', () => {
       mock.supabaseService as any,
       mock.promotionsService as any,
       mock.customersService as any,
+      mock.systemSettingsService as any,
     );
 
     await assert.rejects(
@@ -332,6 +345,7 @@ describe('RentalAgreementsService', () => {
       mock.supabaseService as any,
       mock.promotionsService as any,
       mock.customersService as any,
+      mock.systemSettingsService as any,
     );
 
     const created = await service.createBooking({
@@ -417,6 +431,7 @@ describe('RentalAgreementsService', () => {
       mock.supabaseService as any,
       mock.promotionsService as any,
       mock.customersService as any,
+      mock.systemSettingsService as any,
     );
 
     // Extending to Nov 5 causes a buffer conflict with ag-upcoming -> allowed with shortageWarning: true
@@ -446,6 +461,7 @@ describe('RentalAgreementsService', () => {
       mock.supabaseService as any,
       mock.promotionsService as any,
       mock.customersService as any,
+      mock.systemSettingsService as any,
     );
 
     const b1 = await service.createBooking({
@@ -510,6 +526,7 @@ describe('RentalAgreementsService', () => {
         mock.supabaseService as any,
         mock.promotionsService as any,
         mock.customersService as any,
+        mock.systemSettingsService as any,
       );
       return { mock, service };
     };
@@ -572,6 +589,7 @@ describe('RentalAgreementsService', () => {
       mock.supabaseService as any,
       mock.promotionsService as any,
       mock.customersService as any,
+      mock.systemSettingsService as any,
     );
 
     const res = await service.cancelBooking('ag-pr', 'Đổi lịch', 'CUSTOMER_CANCELLED');
@@ -617,6 +635,7 @@ describe('RentalAgreementsService', () => {
         mock.supabaseService as any,
         mock.promotionsService as any,
         mock.customersService as any,
+        mock.systemSettingsService as any,
       );
 
       await assert.rejects(
@@ -670,6 +689,7 @@ describe('RentalAgreementsService', () => {
       mock.supabaseService as any,
       mock.promotionsService as any,
       mock.customersService as any,
+      mock.systemSettingsService as any,
     );
 
     // Swap Vision (150k) -> Air Blade (200k) due to breakdown: daily_price stays 150k, old vehicle -> MAINTENANCE
@@ -723,6 +743,7 @@ describe('RentalAgreementsService', () => {
       } as any,
       mock.promotionsService as any,
       mock.customersService as any,
+      mock.systemSettingsService as any,
     );
 
     await service.swapVehicle('ag-sw2', { item_id: 'item-sw2', new_vehicle_id: 'v-ab-1' });
@@ -760,6 +781,7 @@ describe('RentalAgreementsService', () => {
       mock.supabaseService as any,
       mock.promotionsService as any,
       mock.customersService as any,
+      mock.systemSettingsService as any,
     );
     const { ops } = await service.prepareSwapVehicle('ag-sw3', { item_id: 'item-sw3', new_vehicle_id: 'v-ab-1' });
     // Một đơn khác giành mất xe sau bước kiểm tra
@@ -771,12 +793,57 @@ describe('RentalAgreementsService', () => {
     assert.equal(mock.db.vehicles.find((v) => v.vehicle_id === 'v-vis-1')?.status, 'AVAILABLE');
   });
 
+  it('prepareSwapVehicle kiểm tra hạng mục vẫn còn CHECKED_OUT lúc ghi (tránh đè xe vừa trả)', async () => {
+    const mock = createMockSupabase({
+      rental_agreements: [
+        { agreement_id: 'ag-sw4', customer_id: 'cust-1', pickup_branch_id: 'bA', return_branch_id: 'bA', status: 'CHECKED_OUT' },
+      ],
+      rental_agreement_items: [
+        { item_id: 'item-sw4', agreement_id: 'ag-sw4', model_id: 'm-vision', vehicle_id: 'v-vis-1', daily_price: 150000, status: 'CHECKED_OUT' },
+      ],
+    });
+    const service = new RentalAgreementsService(
+      mock.supabaseService as any,
+      mock.promotionsService as any,
+      mock.customersService as any,
+      mock.systemSettingsService as any,
+    );
+    const { ops } = await service.prepareSwapVehicle('ag-sw4', { item_id: 'item-sw4', new_vehicle_id: 'v-ab-1' });
+    const itemOp = ops.find((o) => o.op === 'update' && o.table === 'rental_agreement_items') as any;
+    assert.equal(itemOp.match.status, 'CHECKED_OUT');
+    assert.equal(itemOp.min_rows, 1);
+  });
+
+  it('đổi xe trước lúc giao: xe vừa được giao ở quầy khác thì 409, không đè lên xe khách đang cầm', async () => {
+    const mock = createMockSupabase({
+      rental_agreements: [
+        { agreement_id: 'ag-sw5', customer_id: 'cust-1', pickup_branch_id: 'bA', return_branch_id: 'bA', status: 'CONFIRMED' },
+      ],
+      rental_agreement_items: [
+        { item_id: 'item-sw5', agreement_id: 'ag-sw5', model_id: 'm-vision', vehicle_id: 'v-vis-1', daily_price: 150000, status: 'RESERVED' },
+      ],
+    });
+    const service = new RentalAgreementsService(
+      mock.supabaseService as any,
+      mock.promotionsService as any,
+      mock.customersService as any,
+      mock.systemSettingsService as any,
+    );
+    const { ops } = await service.prepareSwapVehicle('ag-sw5', { item_id: 'item-sw5', new_vehicle_id: 'v-ab-1' });
+    mock.db.rental_agreement_items[0].status = 'CHECKED_OUT';
+
+    const { applyWritePlan } = await import('../../core/supabase/write-plan');
+    await assert.rejects(() => applyWritePlan(mock.supabaseService.getClient(), ops), ConflictException);
+    assert.equal(mock.db.rental_agreement_items[0].vehicle_id, 'v-vis-1');
+  });
+
   describe('BE1-16: swapping a vehicle mid-trip records the new odometer and checks the new vehicle', () => {
     function outAgreement(mock: ReturnType<typeof createMockSupabase>) {
       return new RentalAgreementsService(
         mock.supabaseService as any,
         mock.promotionsService as any,
         mock.customersService as any,
+        mock.systemSettingsService as any,
       );
     }
     const base = () =>
@@ -887,6 +954,7 @@ describe('RentalAgreementsService', () => {
       mock.supabaseService as any,
       mock.promotionsService as any,
       mock.customersService as any,
+      mock.systemSettingsService as any,
     );
 
     const cust1User = { role: 'CUSTOMER', profile: { id: 'cust-1' } };
@@ -935,7 +1003,7 @@ describe('RentalAgreementsService', () => {
         refund('r-other', { agreement_id: 'ag-khac' }),
       ],
     });
-    const service = new RentalAgreementsService(mock.supabaseService as any, mock.promotionsService as any, mock.customersService as any);
+    const service = new RentalAgreementsService(mock.supabaseService as any, mock.promotionsService as any, mock.customersService as any, mock.systemSettingsService as any);
 
     const detail = await service.findOne('ag-r', { role: 'CUSTOMER', profile: { id: 'cust-1' } });
     assert.deepEqual(detail.refunds, [
@@ -949,6 +1017,7 @@ describe('RentalAgreementsService', () => {
       mock.supabaseService as any,
       mock.promotionsService as any,
       mock.customersService as any,
+      mock.systemSettingsService as any,
     );
 
     const baseDto = {
@@ -1030,6 +1099,7 @@ describe('RentalAgreementsService', () => {
         (client ? { getClient: () => client } : mock.supabaseService) as any,
         mock.promotionsService as any,
         mock.customersService as any,
+        mock.systemSettingsService as any,
       );
     }
 
@@ -1288,7 +1358,7 @@ describe('RentalAgreementsService', () => {
       });
     }
     const serviceFor = (mock: ReturnType<typeof createMockSupabase>) =>
-      new RentalAgreementsService(mock.supabaseService as any, mock.promotionsService as any, mock.customersService as any);
+      new RentalAgreementsService(mock.supabaseService as any, mock.promotionsService as any, mock.customersService as any, mock.systemSettingsService as any);
 
     it('hẹn trả 10:00 giờ VN: 11:59 chưa quá hạn, 12:01 quá hạn', async () => {
       const mock = checkedOut('2026-11-02T03:00:00Z');
@@ -1399,6 +1469,7 @@ describe('RentalAgreementsService', () => {
         (client ? { getClient: () => client } : mock.supabaseService) as any,
         mock.promotionsService as any,
         mock.customersService as any,
+        mock.systemSettingsService as any,
       );
 
     it('gia hạn 2 ngày khi 1 trong 3 xe đã trả: chỉ cộng tiền 2 xe còn ở ngoài', async () => {
@@ -1505,7 +1576,7 @@ describe('RentalAgreementsService', () => {
       });
       return {
         mock,
-        service: new RentalAgreementsService(mock.supabaseService as any, mock.promotionsService as any, mock.customersService as any),
+        service: new RentalAgreementsService(mock.supabaseService as any, mock.promotionsService as any, mock.customersService as any, mock.systemSettingsService as any),
       };
     }
     const ids = (list: any[]) => list.map((v) => v.vehicle_id);
@@ -1562,6 +1633,7 @@ describe('RentalAgreementsService', () => {
         { getClient: () => ({ ...base, rpc }) } as any,
         mock.promotionsService as any,
         mock.customersService as any,
+        mock.systemSettingsService as any,
       );
     }
 
@@ -1643,6 +1715,7 @@ describe('RentalAgreementsService', () => {
         mock.supabaseService as any,
         mock.promotionsService as any,
         mock.customersService as any,
+        mock.systemSettingsService as any,
       );
 
       const res = await service.createBooking(
@@ -1670,6 +1743,7 @@ describe('RentalAgreementsService', () => {
         mock.supabaseService as any,
         mock.promotionsService as any,
         mock.customersService as any,
+        mock.systemSettingsService as any,
       );
       const created = await service.createBooking({
         customer_id: 'cust-1',
@@ -1727,6 +1801,7 @@ describe('RentalAgreementsService', () => {
         mock.supabaseService as any,
         mock.promotionsService as any,
         mock.customersService as any,
+        mock.systemSettingsService as any,
       );
 
       await service.modifyBooking('ag-full', {
@@ -1762,6 +1837,7 @@ describe('RentalAgreementsService', () => {
         mock.supabaseService as any,
         mock.promotionsService as any,
         mock.customersService as any,
+        mock.systemSettingsService as any,
       );
 
       // 3 ngày -> 1 ngày: giá mới 150.000, khách đã trả 450.000
@@ -1784,7 +1860,7 @@ describe('RentalAgreementsService', () => {
   });
   describe('BE1-18: past pickup times, late cancellation and no-shows', () => {
     const svc = (mock: ReturnType<typeof createMockSupabase>) =>
-      new RentalAgreementsService(mock.supabaseService as any, mock.promotionsService as any, mock.customersService as any);
+      new RentalAgreementsService(mock.supabaseService as any, mock.promotionsService as any, mock.customersService as any, mock.systemSettingsService as any);
     const dto = (extra: any = {}) => ({
       customer_id: 'cust-1',
       pickup_branch_id: 'bA',
@@ -1872,6 +1948,7 @@ describe('RentalAgreementsService', () => {
         client ? ({ getClient: () => client } as any) : (mock.supabaseService as any),
         mock.promotionsService as any,
         mock.customersService as any,
+        mock.systemSettingsService as any,
       );
     const confirmed = (extra: any = {}) =>
       createMockSupabase({
@@ -1948,6 +2025,7 @@ describe('RentalAgreementsService', () => {
         client ? ({ getClient: () => client } as any) : (mock.supabaseService as any),
         mock.promotionsService as any,
         mock.customersService as any,
+        mock.systemSettingsService as any,
       );
     const N = [1, 2, 3, 4, 5];
     /** Đơn 5 xe Vision, 2 ngày, giá chốt 150.000 đ/ngày, đã trả đủ 1.500.000 đ. Giá niêm yết nay là 180.000 đ. */
@@ -2185,6 +2263,7 @@ describe('RentalAgreementsService', () => {
           mock.supabaseService as any,
           mock.promotionsService as any,
           mock.customersService as any,
+          mock.systemSettingsService as any,
         ),
       );
     };
@@ -2214,7 +2293,7 @@ describe('RentalAgreementsService', () => {
 
   describe('BE1-23: cancelling a deposited booking gives the promotion use back; extend message is honest', () => {
     const svc = (mock: ReturnType<typeof createMockSupabase>) =>
-      new RentalAgreementsService(mock.supabaseService as any, mock.promotionsService as any, mock.customersService as any);
+      new RentalAgreementsService(mock.supabaseService as any, mock.promotionsService as any, mock.customersService as any, mock.systemSettingsService as any);
     const withPromo = (status: string) =>
       createMockSupabase({
         rental_agreements: [
@@ -2260,7 +2339,7 @@ describe('RentalAgreementsService', () => {
         ],
       });
       mock.db.vehicles.find((v) => v.vehicle_id === 'v-vis-1')!.status = 'RENTED';
-      const service = new RentalAgreementsService(mock.supabaseService as any, mock.promotionsService as any, mock.customersService as any);
+      const service = new RentalAgreementsService(mock.supabaseService as any, mock.promotionsService as any, mock.customersService as any, mock.systemSettingsService as any);
 
       await service.swapVehicle('ag-h', { item_id: 'it-h', new_vehicle_id: 'v-ab-1', reason: 'Hỏng phanh' });
       const [first] = mock.db.rental_item_vehicle_history;
@@ -2279,6 +2358,193 @@ describe('RentalAgreementsService', () => {
       assert.equal(second.vehicle_id, 'v-ab-1');
       assert.equal(second.started_at, FIXED_NOW.toISOString());
       assert.equal(second.ended_at, '2026-10-02T00:00:00.000Z');
+    });
+  });
+
+  describe('[NV-06] tham số đặt xe lấy từ cấu hình', () => {
+    const PICKUP = '2026-11-10T01:00:00Z';
+    const RETURN = '2026-11-12T01:00:00Z';
+    const serviceFor = (mock: ReturnType<typeof createMockSupabase>, client?: any) =>
+      new RentalAgreementsService(
+        (client ? { getClient: () => client } : mock.supabaseService) as any,
+        mock.promotionsService as any,
+        mock.customersService as any,
+        mock.systemSettingsService as any,
+      );
+    const booking = {
+      customer_id: 'cust-1',
+      pickup_branch_id: 'bA',
+      return_branch_id: 'bA',
+      expected_pickup_at: PICKUP,
+      expected_return_at: RETURN,
+      items: [{ model_id: 'm-vision' }],
+    };
+
+    it('đơn mới dùng tỷ lệ cọc và thời gian giữ chỗ hiện hành, chép ân hạn vào hợp đồng', async () => {
+      const mock = createMockSupabase({ promotions: [] });
+      Object.assign(mock.settings, { deposit_rate_percent: 40, booking_hold_minutes: 30, late_grace_hours: 5 });
+      const res = await serviceFor(mock).createBooking(booking);
+
+      assert.equal(res.deposit_amount, 120000);
+      assert.equal(res.remaining_amount, 180000);
+      assert.equal(res.booking_expires_at, new Date(FIXED_NOW.getTime() + 30 * 60_000).toISOString());
+      assert.match(res.message, /cọc 40% trong vòng 30 phút/);
+      assert.equal(mock.db.rental_agreements[0].late_grace_hours, 5);
+    });
+
+    it('không đọc được cấu hình thì không tạo đơn', async () => {
+      const mock = createMockSupabase();
+      mock.systemSettingsService.get.mockRejectedValue(new ServiceUnavailableException('mất kết nối'));
+      await assert.rejects(() => serviceFor(mock).createBooking(booking), ServiceUnavailableException);
+      assert.equal(mock.db.rental_agreements.length, 0);
+    });
+
+    it('sửa đơn chờ cọc giữ tỷ lệ cọc lúc đặt dù cấu hình đã đổi', async () => {
+      const mock = createMockSupabase({ promotions: [] });
+      const service = serviceFor(mock);
+      mock.settings.deposit_rate_percent = 40;
+      const { agreement_id } = await service.createBooking(booking);
+      mock.settings.deposit_rate_percent = 30;
+
+      const res = await service.modifyBooking(agreement_id, { items: [{ model_id: 'm-airblade' }] });
+      assert.equal(res.total_rental_amount, 400000);
+      assert.equal(res.deposit_amount, 160000);
+    });
+
+    it('số ngày đệm quyết định xe còn trống, và được gửi vào bước kiểm tra có khóa', async () => {
+      // Xe Vision duy nhất của trạm bận tới 01:00 ngày 09/11; đơn mới nhận 12 giờ sau đó
+      const busy = () =>
+        createMockSupabase({
+          rental_agreements: [
+            {
+              agreement_id: 'ag-truoc', customer_id: 'cust-1', pickup_branch_id: 'bA', return_branch_id: 'bA',
+              expected_pickup_at: '2026-11-07T01:00:00Z', expected_return_at: '2026-11-09T01:00:00Z', status: 'CONFIRMED',
+            },
+          ],
+          rental_agreement_items: [
+            { item_id: 'it-truoc', agreement_id: 'ag-truoc', model_id: 'm-vision', vehicle_id: null, status: 'RESERVED' },
+          ],
+        });
+      const early = { ...booking, expected_pickup_at: '2026-11-09T13:00:00Z' };
+
+      await assert.rejects(() => serviceFor(busy()).createBooking(early), ConflictException);
+
+      const mock = busy();
+      mock.settings.buffer_days = 0;
+      const rpc = jest.fn().mockResolvedValue({ data: [], error: null });
+      await serviceFor(mock, { ...mock.supabaseService.getClient(), rpc }).createBooking(early);
+      assert.equal(rpc.mock.calls[0][1].p_slot_checks[0].buffer_days, 0);
+    });
+
+    it('xác nhận cọc ghi nhật ký trong cùng lần ghi', async () => {
+      const mock = createMockSupabase({
+        rental_agreements: [{ agreement_id: 'ag-coc', pickup_branch_id: 'bA', deposit_amount: 81000, status: 'PENDING_DEPOSIT' }],
+        audit_logs: [],
+      });
+      const user = { role: 'STAFF', branch_id: 'bA', profile: { id: 'nv-1', fullName: 'Nhân viên A' } } as any;
+      await serviceFor(mock).confirmDeposit('ag-coc', undefined, user);
+      assert.equal(mock.db.audit_logs.length, 1);
+      const [log] = mock.db.audit_logs;
+      assert.equal(log.action, 'COLLECT_PAYMENT');
+      assert.equal(log.entity_type, 'RENTAL_AGREEMENT');
+      assert.equal(log.entity_id, 'ag-coc');
+      assert.equal(log.actor_id, 'nv-1');
+      assert.deepEqual(log.after_data, { transaction_type: 'DEPOSIT', amount: 81000 });
+    });
+
+    describe('quét quá hạn', () => {
+      const late = (over: Record<string, any> = {}) =>
+        createMockSupabase({
+          rental_agreements: [
+            {
+              agreement_id: 'ag-tre', customer_id: 'cust-1', pickup_branch_id: 'bA', return_branch_id: 'bA',
+              expected_pickup_at: '2026-11-01T01:00:00Z', expected_return_at: '2026-11-02T03:00:00Z',
+              status: 'CHECKED_OUT', lock_version: 7, ...over,
+            },
+          ],
+          rental_agreement_items: [
+            { item_id: 'it-tre', agreement_id: 'ag-tre', model_id: 'm-vision', vehicle_id: 'v-vis-1', status: 'CHECKED_OUT' },
+          ],
+        });
+
+      it('mốc quá hạn theo ân hạn đã chép vào hợp đồng, không theo cấu hình hiện hành', async () => {
+        const at = { nowIso: '2026-11-02T06:00:00Z' }; // trễ 3 giờ
+        const flagged = async (graceHours: number) =>
+          (await serviceFor(late({ late_grace_hours: graceHours })).evaluateOverdueAndIncidents(at)).flaggedOverdue;
+        assert.deepEqual(await flagged(0), ['ag-tre']);
+        assert.deepEqual(await flagged(5), []);
+      });
+
+      it('mở hồ sơ sự cố theo số giờ trong cấu hình', async () => {
+        const at = { nowIso: '2026-11-03T06:00:00Z' }; // quá ân hạn 25 giờ
+        const mock = late();
+        mock.settings.overdue_incident_hours = 48;
+        assert.deepEqual(await serviceFor(mock).evaluateOverdueAndIncidents(at), {
+          flaggedOverdue: ['ag-tre'],
+          incidentAgreements: [],
+        });
+        mock.settings.overdue_incident_hours = 25;
+        assert.deepEqual((await serviceFor(mock).evaluateOverdueAndIncidents(at)).incidentAgreements, ['ag-tre']);
+        assert.equal(mock.db.incident_reports[0].occurred_at, '2026-11-03T06:00:00.000Z');
+        assert.doesNotMatch(mock.db.incident_reports[0].description, /24 giờ/);
+      });
+
+      it('khớp phiên bản hợp đồng đã đọc, nên không ghi đè lượt gia hạn vừa xong', async () => {
+        const mock = late();
+        const rpc = jest.fn().mockResolvedValue({ data: null, error: { message: 'WRITE_PLAN_GUARD: flag' } });
+        const res = await serviceFor(mock, { ...mock.supabaseService.getClient(), rpc }).evaluateOverdueAndIncidents({
+          nowIso: '2026-11-04T03:00:00Z',
+        });
+        assert.deepEqual(rpc.mock.calls[0][1].p_ops[0].match, {
+          agreement_id: 'ag-tre',
+          status: 'CHECKED_OUT',
+          lock_version: 7,
+        });
+        assert.deepEqual(res.incidentAgreements, []);
+      });
+    });
+
+    describe('gia hạn khi khách dùng hộ chiếu', () => {
+      const renting = (customer: Record<string, any>) => {
+        const mock = createMockSupabase({
+          rental_agreements: [
+            {
+              agreement_id: 'ag-hc', customer_id: 'cust-1', pickup_branch_id: 'bA', return_branch_id: 'bA',
+              expected_pickup_at: '2026-09-30T01:00:00Z', expected_return_at: '2026-10-03T01:00:00Z',
+              total_rental_amount: 450000, remaining_amount: 0, status: 'CHECKED_OUT',
+            },
+          ],
+          rental_agreement_items: [
+            { item_id: 'it-hc', agreement_id: 'ag-hc', model_id: 'm-vision', vehicle_id: 'v-vis-1', daily_price: 150000, rental_days: 3, status: 'CHECKED_OUT' },
+          ],
+        });
+        Object.assign(mock.db.customers[0], customer);
+        return mock;
+      };
+      // 17:30Z ngày 05 là 00:30 ngày 06 giờ Việt Nam
+      const extend = (mock: ReturnType<typeof createMockSupabase>) =>
+        serviceFor(mock).extendRental('ag-hc', { new_expected_return_at: '2026-10-05T17:30:00Z' });
+
+      it('hộ chiếu hết hạn vào hoặc trước ngày trả mới: 400, không cộng tiền', async () => {
+        const mock = renting({ id_type: 'PASSPORT', id_expiry_date: '2026-10-06' });
+        await assert.rejects(
+          () => extend(mock),
+          (err: any) => err instanceof BadRequestException && /Hộ chiếu/.test(err.message),
+        );
+        assert.equal(mock.db.rental_agreements[0].total_rental_amount, 450000);
+      });
+
+      it('hồ sơ hộ chiếu cũ chưa khai ngày hết hạn: 400, báo cần bổ sung', async () => {
+        await assert.rejects(
+          () => extend(renting({ id_type: 'PASSPORT', id_expiry_date: null })),
+          (err: any) => err instanceof BadRequestException && /thiếu ngày hết hạn hộ chiếu/.test(err.message),
+        );
+      });
+
+      it('hộ chiếu còn hạn sau ngày trả mới, hoặc khách dùng CCCD: gia hạn được', async () => {
+        await extend(renting({ id_type: 'PASSPORT', id_expiry_date: '2026-10-07' }));
+        await extend(renting({ id_type: 'CCCD', id_expiry_date: null }));
+      });
     });
   });
 });
