@@ -2276,7 +2276,7 @@ export class RentalAgreementsService {
     let req = client
       .from('rental_agreements')
       .select(
-        '*, items:rental_agreement_items(*), customer:customers(*), pickup_branch:branches!pickup_branch_id(*), return_branch:branches!return_branch_id(*)',
+        '*, items:rental_agreement_items(*, model:vehicle_models(*), vehicle:vehicles(*)), customer:customers(*), pickup_branch:branches!pickup_branch_id(*), return_branch:branches!return_branch_id(*)',
       );
 
     if (scopedCustomerId) {

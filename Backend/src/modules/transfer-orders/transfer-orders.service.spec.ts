@@ -1,6 +1,8 @@
 import * as assert from 'node:assert/strict';
 import { BadRequestException, ConflictException, NotImplementedException } from '@nestjs/common';
 import { TransferOrdersService } from './transfer-orders.service';
+import { TransferOrdersController } from './transfer-orders.controller';
+import { BranchesService } from '../branches/branches.service';
 
 function createMockTransferSupabase(initialState?: Partial<Record<string, any[]>>) {
   const db: Record<string, any[]> = {
@@ -153,11 +155,32 @@ function createMockTransferSupabase(initialState?: Partial<Record<string, any[]>
       checkBranchCapacity: async () => {
         throw new NotImplementedException();
       },
+      countIncomingVehicles: (branchId: string, excludeOrderId?: string) =>
+        new BranchesService({ getClient: () => ({ from: buildQuery }) } as any).countIncomingVehicles(branchId, excludeOrderId),
     },
   };
 }
 
 describe('TransferOrdersService', () => {
+  it('lọc theo branchId lấy lệnh đi hoặc đến trạm đó, vẫn trong phạm vi trạm của nhân viên (FIX-09)', async () => {
+    const order = (id: string, from: string, to: string) => ({ transfer_order_id: id, from_branch_id: from, to_branch_id: to, status: 'PENDING' });
+    const mock = createMockTransferSupabase({
+      transfer_orders: [order('t-ab', 'bA', 'bB'), order('t-bc', 'bB', 'bC'), order('t-ca', 'bC', 'bA')],
+    });
+    const controller = new TransferOrdersController(
+      new TransferOrdersService(mock.supabaseService as any, mock.branchesService as any),
+    );
+    const ids = async (query: Record<string, string>, user: any) =>
+      (await controller.findAll(query.branchId, query.fromBranchId, query.toBranchId, query.status, user)).map((o: any) => o.transfer_order_id);
+
+    const admin = { role: 'ADMIN' };
+    assert.deepEqual(await ids({}, admin), ['t-ab', 't-bc', 't-ca']);
+    assert.deepEqual(await ids({ branchId: 'bA' }, admin), ['t-ab', 't-ca']);
+    assert.deepEqual(await ids({ branchId: 'bA', toBranchId: 'bA' }, admin), ['t-ca']);
+    // Nhân viên trạm B lọc theo trạm A: chỉ thấy lệnh giữa hai trạm, không thấy lệnh C -> A
+    assert.deepEqual(await ids({ branchId: 'bA' }, { role: 'STAFF', branch_id: 'bB' }), ['t-ab']);
+  });
+
   it('blocks transfer creation when removing vehicles from source branch would cause slot shortage for upcoming bookings (FR-22)', async () => {
     const tomorrowIso = new Date(Date.now() + 2 * 86_400_000).toISOString();
     const afterTomorrowIso = new Date(Date.now() + 4 * 86_400_000).toISOString();

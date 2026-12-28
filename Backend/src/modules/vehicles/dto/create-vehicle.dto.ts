@@ -40,11 +40,9 @@ export class CreateVehicleDto {
   @Min(0)
   last_maintenance_odo?: number;
 
-  @ApiPropertyOptional({
-    enum: ['AVAILABLE', 'RESERVED', 'RENTED', 'MAINTENANCE', 'IN_TRANSIT', 'CLEANING', 'DECOMMISSIONED'],
-    default: 'AVAILABLE',
-  })
+  /** [FIX-05] Xe mới chưa có hợp đồng hay lệnh điều chuyển nên không thể đang giữ chỗ, đang thuê hay đang chuyển. */
+  @ApiPropertyOptional({ enum: ['AVAILABLE', 'CLEANING', 'MAINTENANCE'], default: 'AVAILABLE' })
   @IsOptional()
-  @IsIn(['AVAILABLE', 'RESERVED', 'RENTED', 'MAINTENANCE', 'IN_TRANSIT', 'CLEANING', 'DECOMMISSIONED'])
+  @IsIn(['AVAILABLE', 'CLEANING', 'MAINTENANCE'])
   status?: string;
 }

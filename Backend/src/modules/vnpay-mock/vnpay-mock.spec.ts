@@ -25,6 +25,9 @@ const CARD = {
   offline: '9704 0000 0000 0004',
 };
 
+// Mỗi test dựng cả ứng dụng NestJS; lần đầu còn phải nạp thư viện nên có thể quá 5 giây khi máy chạy nặng
+jest.setTimeout(30_000);
+
 describe('[NV-03] Cổng thanh toán VNPAY mô phỏng', () => {
   let app: INestApplication;
   let base: string;
