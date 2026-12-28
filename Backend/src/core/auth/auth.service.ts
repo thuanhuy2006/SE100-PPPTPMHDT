@@ -371,27 +371,8 @@ export class AuthService {
    */
   async forgotPassword(email: string): Promise<{ message: string }> {
     const message = 'Nếu email đã đăng ký, mã OTP đặt lại mật khẩu đã được gửi tới email này';
-    const client = this.supabaseService.getClient();
-    const { data: cust } = await client
-      .from('customers')
-      .select('customer_id')
-      .eq('email', email)
-      .limit(1)
-      .maybeSingle();
-
-    let exists = Boolean(cust);
-    if (!exists) {
-      const { data: staff } = await client
-        .from('staffs')
-        .select('staff_id')
-        .eq('email', email)
-        .eq('status', 'ACTIVE')
-        .limit(1)
-        .maybeSingle();
-      exists = Boolean(staff);
-    }
-
-    if (!exists) return { message };
+    const targetUserId = await this.findPasswordResetUserId(email);
+    if (!targetUserId) return { message };
     try {
       await this.otpService.send(email, 'RESET_PASSWORD');
     } catch (e) {
@@ -399,6 +380,41 @@ export class AuthService {
       if (!(e instanceof BadRequestException)) throw e;
     }
     return { message };
+  }
+
+  /**
+   * Tìm tài khoản đăng nhập cần đặt lại mật khẩu theo email.
+   * Email trong hồ sơ (customers.email, staffs.email) chỉ dùng để tìm ứng viên: tài khoản chỉ được chọn
+   * khi email đăng nhập thật trên Supabase Auth trùng với email đó. Nếu không, nhân viên đổi email trong
+   * hồ sơ khách sang hộp thư của mình là nhận được OTP và đặt lại mật khẩu tài khoản của khách.
+   */
+  private async findPasswordResetUserId(email: string): Promise<string | null> {
+    const normalized = String(email || '').trim().toLowerCase();
+    if (!normalized) return null;
+    const client = this.supabaseService.getClient();
+
+    const { data: customers } = await client
+      .from('customers')
+      .select('user_id')
+      .eq('email', email)
+      .limit(5);
+    const { data: staffs } = await client
+      .from('staffs')
+      .select('user_id')
+      .eq('email', email)
+      .eq('status', 'ACTIVE')
+      .limit(5);
+
+    const candidateIds = [...(customers || []), ...(staffs || [])]
+      .map((row: any) => row?.user_id)
+      .filter((id: any, i: number, arr: any[]) => Boolean(id) && arr.indexOf(id) === i);
+
+    for (const userId of candidateIds) {
+      const { data, error } = await client.auth.admin.getUserById(userId);
+      const authEmail = String(data?.user?.email || '').trim().toLowerCase();
+      if (!error && authEmail && authEmail === normalized) return userId;
+    }
+    return null;
   }
 
   /**
@@ -416,29 +432,7 @@ export class AuthService {
     await this.otpService.verify(dto.email, 'RESET_PASSWORD', dto.otpCode);
 
     const client = this.supabaseService.getClient();
-    let targetUserId: string | null = null;
-
-    const { data: cust } = await client
-      .from('customers')
-      .select('user_id')
-      .eq('email', dto.email)
-      .limit(1)
-      .maybeSingle();
-
-    if (cust?.user_id) {
-      targetUserId = cust.user_id;
-    } else {
-      const { data: staff } = await client
-        .from('staffs')
-        .select('user_id')
-        .eq('email', dto.email)
-        .eq('status', 'ACTIVE')
-        .limit(1)
-        .maybeSingle();
-      if (staff?.user_id) {
-        targetUserId = staff.user_id;
-      }
-    }
+    const targetUserId = await this.findPasswordResetUserId(dto.email);
 
     if (!targetUserId) {
       throw new BadRequestException('Mã OTP không hợp lệ hoặc đã hết hạn, vui lòng gửi lại mã');

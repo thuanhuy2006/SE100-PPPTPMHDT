@@ -292,6 +292,11 @@ export class CustomersService {
       }
     }
 
+    // Chỉ ADMIN được gắn hồ sơ khách sang tài khoản đăng nhập khác (user_id)
+    if (callerUser?.role !== 'ADMIN') {
+      delete updatePayload.user_id;
+    }
+
     // Khách không được tự mở khóa, tự duyệt KYC hay gắn hồ sơ sang tài khoản khác
     if (isCustomerCaller && existing) {
       delete updatePayload.is_restricted;

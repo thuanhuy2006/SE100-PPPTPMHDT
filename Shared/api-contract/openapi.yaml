@@ -4488,6 +4488,9 @@ components:
             properties:
               item_id: { type: string, format: uuid }
               late_fee: { type: number }
+              late_hours:
+                type: number
+                description: Số giờ trễ tính phí của riêng xe này; dừng ở lúc xảy ra sự cố nếu xe có biên bản sự cố đang mở (lỗi kỹ thuật của xe thì 0)
               lines:
                 type: array
                 items: { $ref: '#/components/schemas/ReturnChargeLine' }

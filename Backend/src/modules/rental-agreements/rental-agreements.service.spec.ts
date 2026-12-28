@@ -603,6 +603,69 @@ describe('RentalAgreementsService', () => {
     assert.equal(refund.status, 'PENDING');
   });
 
+  describe('hủy do hết hạn giữ chỗ (DEPOSIT_EXPIRED) chỉ áp dụng cho đơn còn chờ cọc', () => {
+    const build = (agreement: any) => {
+      const mock = createMockSupabase({
+        rental_agreements: [
+          {
+            agreement_id: 'ag-exp', customer_id: 'cust-1', pickup_branch_id: 'bA', return_branch_id: 'bA',
+            expected_pickup_at: '2099-01-10T01:00:00Z', expected_return_at: '2099-01-12T01:00:00Z',
+            total_rental_amount: 300000, discount_amount: 0, deposit_amount: 90000, remaining_amount: 210000,
+            ...agreement,
+          },
+        ],
+        rental_agreement_items: [
+          { item_id: 'it-exp', agreement_id: 'ag-exp', model_id: 'm-vision', vehicle_id: null, daily_price: 150000, status: 'RESERVED' },
+        ],
+        payment_transactions: agreement.status === 'CONFIRMED'
+          ? [{ transaction_id: 't-dep', agreement_id: 'ag-exp', transaction_type: 'DEPOSIT', amount: 90000, status: 'SUCCESS' }]
+          : [],
+      });
+      const service = new RentalAgreementsService(
+        mock.supabaseService as any,
+        mock.promotionsService as any,
+        mock.customersService as any,
+        mock.systemSettingsService as any,
+      );
+      return { mock, service };
+    };
+
+    it('đơn vừa được xác nhận cọc (CONFIRMED) thì job không hủy được, khách giữ cọc', async () => {
+      const { mock, service } = build({
+        status: 'CONFIRMED', payment_status: 'DEPOSITED', booking_expires_at: null,
+      });
+      await assert.rejects(
+        () => service.cancelBooking('ag-exp', 'Auto-canceled', 'DEPOSIT_EXPIRED'),
+        ConflictException,
+      );
+      assert.equal(mock.db.rental_agreements[0].status, 'CONFIRMED');
+      assert.equal(mock.db.payment_transactions.filter((t: any) => t.transaction_type === 'REFUND').length, 0);
+    });
+
+    it('đơn chờ cọc nhưng chưa tới hạn giữ chỗ thì không hủy', async () => {
+      const { mock, service } = build({
+        status: 'PENDING_DEPOSIT', payment_status: 'UNPAID',
+        booking_expires_at: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+      });
+      await assert.rejects(
+        () => service.cancelBooking('ag-exp', 'Auto-canceled', 'DEPOSIT_EXPIRED'),
+        ConflictException,
+      );
+      assert.equal(mock.db.rental_agreements[0].status, 'PENDING_DEPOSIT');
+    });
+
+    it('đơn chờ cọc đã quá hạn thì hủy như cũ', async () => {
+      const { mock, service } = build({
+        status: 'PENDING_DEPOSIT', payment_status: 'UNPAID',
+        booking_expires_at: new Date(Date.now() - 60 * 1000).toISOString(),
+      });
+      const res = await service.cancelBooking('ag-exp', 'Auto-canceled', 'DEPOSIT_EXPIRED');
+      assert.equal(res.refund_amount, 0);
+      assert.equal(mock.db.rental_agreements[0].status, 'CANCELLED');
+      assert.equal(mock.db.rental_agreements[0].cancel_reason, 'DEPOSIT_EXPIRED');
+    });
+  });
+
   it('blocks cancelling an agreement after the vehicle was handed over (CHECKED_OUT / INCIDENT_PROCESSING)', async () => {
     for (const status of ['CHECKED_OUT', 'INCIDENT_PROCESSING']) {
       const mock = createMockSupabase({

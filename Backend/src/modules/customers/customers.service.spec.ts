@@ -174,6 +174,29 @@ describe('CustomersService (UTC-01 to UTC-06 & Customer Eligibility)', () => {
       expect(created.customer_id).toBeDefined();
     });
 
+    it('Chỉ ADMIN được đổi user_id của hồ sơ khách; STAFF gửi user_id thì bị bỏ qua', async () => {
+      const updates: any[] = [];
+      mockSupabaseService.getClient.mockReturnValue({
+        from: jest.fn().mockReturnValue({
+          update: jest.fn((payload: any) => {
+            updates.push(payload);
+            const chain: any = {};
+            chain.eq = () => chain;
+            chain.select = () => chain;
+            chain.single = async () => ({ data: { customer_id: 'c-1', ...payload }, error: null });
+            return chain;
+          }),
+        }),
+      });
+
+      await service.update('c-1', { full_name: 'A', user_id: 'u-other' } as any, { role: 'STAFF', profile: {} });
+      expect(updates[0]).not.toHaveProperty('user_id');
+      expect(updates[0].full_name).toBe('A');
+
+      await service.update('c-1', { user_id: 'u-new' } as any, { role: 'ADMIN', profile: {} });
+      expect(updates[1].user_id).toBe('u-new');
+    });
+
     it('Phải chặn CUSTOMER xem/cập nhật/kiểm tra tín nhiệm hồ sơ của khách hàng khác (IDOR)', async () => {
       const caller = { role: 'CUSTOMER', profile: { id: 'c-1' } };
       await expect(service.findOne('c-other', caller)).rejects.toThrow('chính mình');

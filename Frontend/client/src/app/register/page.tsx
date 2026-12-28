@@ -14,6 +14,7 @@ import { useLanguage } from '@/i18n/LanguageContext';
 import { formatPublicSettingsLabels, usePublicSettings } from '@/lib/use-public-settings';
 import { sendRegisterOtpApi } from '@/services/api';
 import { isEmail, isIdNumber, isPersonName, isPhone, normalizePhone, phoneChars } from '@/lib/input-rules';
+import { safeRedirectPath } from '@/lib/safe-redirect';
 
 function RegisterForm() {
   const { t } = useLanguage();
@@ -24,7 +25,7 @@ function RegisterForm() {
   const searchParams = useSearchParams();
   // `next` (from api-client 401) or `redirect`; only same-site paths are honoured.
   const target = searchParams.get('next') || searchParams.get('redirect') || '/';
-  const redirectUrl = target.startsWith('/') && !target.startsWith('//') ? target : '/';
+  const redirectUrl = safeRedirectPath(target);
 
   const { register } = useAuth();
   const toast = useToast();

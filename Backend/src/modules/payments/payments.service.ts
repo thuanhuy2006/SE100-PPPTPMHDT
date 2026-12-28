@@ -1373,7 +1373,7 @@ export class PaymentsService {
     if (transaction.transaction_type === 'DEPOSIT' && transaction.agreement_id) {
       const { data: agreement } = await client
         .from('rental_agreements')
-        .select('agreement_id, status, pickup_branch_id, remaining_amount')
+        .select('agreement_id, status, pickup_branch_id, remaining_amount, deposit_amount')
         .eq('agreement_id', transaction.agreement_id)
         .single();
 
@@ -1389,6 +1389,19 @@ export class PaymentsService {
           transaction,
           branchId: transaction.branch_id || agreement?.pickup_branch_id || null,
           reason: refundReason,
+        });
+      }
+
+      // Đơn được sửa (đổi xe, đổi ngày) sau khi khách mở link cọc: số tiền cọc của đơn đã khác số tiền của link.
+      // Không xác nhận cọc bằng số tiền cũ; ghi nhận tiền đã thu, tạo phiếu chờ hoàn, đơn vẫn chờ cọc
+      // để khách trả đúng số mới bằng link mới.
+      const currentDeposit = Math.round(Number(agreement.deposit_amount) || 0);
+      if (currentDeposit !== Math.round(Number(transaction.amount) || 0)) {
+        return this.recordLatePaymentAndRefund({
+          claimTxOp,
+          transaction,
+          branchId: transaction.branch_id || agreement.pickup_branch_id || null,
+          reason: `REFUND_REQUIRED: Tiền cọc VNPAY (${Math.round(Number(transaction.amount) || 0)} đ) khác số tiền cọc hiện tại của đơn (${currentDeposit} đ) do đơn đã được sửa`,
         });
       }
 

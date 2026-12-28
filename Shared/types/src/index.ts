@@ -716,6 +716,8 @@ export interface ReturnPreviewDto {
 export interface ReturnItemQuote {
   item_id: string;
   late_fee: number;
+  /** Số giờ trễ tính phí của riêng xe này (dừng ở lúc xảy ra sự cố nếu xe có biên bản sự cố đang mở) */
+  late_hours?: number;
   lines: ReturnChargeLine[];
   total: number;
 }
