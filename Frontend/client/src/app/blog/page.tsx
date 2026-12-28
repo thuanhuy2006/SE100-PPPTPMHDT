@@ -17,6 +17,7 @@ import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import { BLOG_CATEGORIES, BLOG_POSTS, BlogPost, formatBlogDate, localizePost } from '@/data/blogs';
 import { useLanguage } from '@/i18n/LanguageContext';
+import { formatPublicSettingsLabels, usePublicSettings } from '@/lib/use-public-settings';
 
 export default function BlogListPage({
   searchParams,
@@ -25,6 +26,7 @@ export default function BlogListPage({
 }) {
   const { t, lang } = useLanguage();
   const b = t.public.blog;
+  const pubLabels = formatPublicSettingsLabels(usePublicSettings());
   const catLabel = (c: string) => b.categories[c] || c;
   const current = BLOG_CATEGORIES.find((c) => c === searchParams.category);
   const posts: BlogPost[] = (current ? BLOG_POSTS.filter((p) => p.category === current) : BLOG_POSTS).map((p) => localizePost(p, lang));
@@ -142,7 +144,7 @@ export default function BlogListPage({
         <section className="bg-[#141419] text-white rounded-2xl p-8 flex flex-col md:flex-row md:items-center justify-between gap-5">
           <div className="space-y-1.5">
             <h2 className="text-xl font-bold uppercase">{b.ctaTitle}</h2>
-            <p className="text-sm text-white/75">{b.ctaDesc}</p>
+            <p className="text-sm text-white/75">{b.ctaDesc(pubLabels.rate, pubLabels.mins)}</p>
           </div>
           <Link
             href="/vehicles"

@@ -29,8 +29,6 @@ const VN_OFFSET_MS = 7 * 60 * ONE_MINUTE;
 const DEFAULT_DAILY_HOUR_VN = 8; // 08:00 sáng giờ Việt Nam (UTC+7)
 const DEFAULT_VNPAY_TTL_MS = 15 * ONE_MINUTE;
 const VNPAY_EXPIRE_GRACE_MS = 2 * ONE_MINUTE;
-/** [NV-01] Trễ trong 2 giờ chưa tính phí nên chưa cảnh báo. */
-const RETURN_GRACE_MS = 2 * 60 * ONE_MINUTE;
 
 /** Trả về ngày hiện tại dạng YYYY-MM-DD theo múi giờ Việt Nam (UTC+7). */
 export function getVietnamDateKey(date = new Date()): string {
@@ -83,7 +81,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * [BE2-08] + [BE1-07] + [BE2-17] Lịch chạy định kỳ:
-   * - Mỗi 1 phút: hủy đơn giữ chỗ quá 15 phút (lý do DEPOSIT_EXPIRED).
+   * - Mỗi 1 phút: hủy đơn quá hạn giữ chỗ chưa cọc (lý do DEPOSIT_EXPIRED).
    * - Mỗi 10 phút: quét quá hạn trả xe, mất tín hiệu GPS & đóng giao dịch VNPAY PENDING đã hết hạn link.
    * - Hàng ngày: chạy theo giờ cố định (08:00 sáng giờ Việt Nam UTC+7) + chạy bù ngay khi khởi động.
    */
@@ -440,7 +438,6 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
     const effectiveBranchId = resolveScopedBranchId(callerUser, requestedBranchId);
     const client = this.supabaseService.getClient();
     const now = new Date();
-    const overdueBeforeIso = new Date(now.getTime() - RETURN_GRACE_MS).toISOString();
     const todayStr = getVietnamDateKey(now);
 
     let pendingRefundQuery = client
@@ -458,9 +455,11 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
       this.checkOdometerMaintenanceWarnings(2000, effectiveBranchId),
       client
         .from('rental_agreements')
-        .select('agreement_id, customer_id, status, expected_return_at, pickup_branch_id, return_branch_id')
+        .select(
+          'agreement_id, customer_id, status, expected_return_at, late_grace_hours, pickup_branch_id, return_branch_id',
+        )
         .in('status', ['CHECKED_OUT', 'INCIDENT_PROCESSING'])
-        .lt('expected_return_at', overdueBeforeIso),
+        .lt('expected_return_at', now.toISOString()),
       client
         .from('receivable_debts')
         .select(
@@ -487,11 +486,14 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
-    const overdueAgreements = (agreementsRes.data || []).filter((ag: any) =>
-      effectiveBranchId
+    const overdueAgreements = (agreementsRes.data || []).filter((ag: any) => {
+      // [NV-01] Trễ trong thời gian ân hạn của hợp đồng thì chưa tính phí nên chưa cảnh báo
+      const graceMs = ag.late_grace_hours * 60 * ONE_MINUTE;
+      if (now.getTime() - new Date(ag.expected_return_at).getTime() <= graceMs) return false;
+      return effectiveBranchId
         ? ag.return_branch_id === effectiveBranchId || ag.pickup_branch_id === effectiveBranchId
-        : true,
-    );
+        : true;
+    });
 
     const overdueDebts = (debtsRes.data || []).filter((d: any) =>
       effectiveBranchId

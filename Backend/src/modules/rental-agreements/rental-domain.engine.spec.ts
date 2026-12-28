@@ -206,6 +206,36 @@ describe('rental-domain.engine', () => {
     assert.equal(check({ ...base, kyc_status: 'ORIGINAL_VERIFIED', id_front_image_url: null }), true);
   });
 
+  it('[NV-06] hộ chiếu phải còn hạn sau ngày trả xe, tính theo ngày Việt Nam', () => {
+    const check = (id_expiry_date: string | null, returnAt: string, over: object = {}) =>
+      validateCustomerLegalAndLicenseEligibility({
+        customer: {
+          is_restricted: false,
+          kyc_status: 'ORIGINAL_VERIFIED',
+          id_type: 'PASSPORT',
+          id_expiry_date,
+          date_of_birth: '2000-01-01',
+          license_class: 'A',
+          ...over,
+        },
+        unpaidDebts: [],
+        models: [],
+        pickupAt: '2026-11-10T01:00:00Z',
+        returnAt,
+      });
+    const lateEvening = '2026-11-12T16:30:00Z'; // 23:30 ngày 12 giờ Việt Nam
+    const afterMidnight = '2026-11-12T17:30:00Z'; // 00:30 ngày 13 giờ Việt Nam
+
+    assert.equal(check('2026-11-11', lateEvening).eligible, false);
+    assert.equal(check('2026-11-12', lateEvening).eligible, false);
+    assert.equal(check('2026-11-13', lateEvening).eligible, true);
+    assert.equal(check('2026-11-13', afterMidnight).eligible, false);
+    // Hồ sơ hộ chiếu cũ chưa có ngày: nói rõ thiếu gì, kể cả khi mới duyệt online
+    for (const kyc_status of ['ORIGINAL_VERIFIED', 'PRE_VERIFIED']) {
+      assert.match(check(null, lateEvening, { kyc_status }).reason || '', /ngày hết hạn hộ chiếu/);
+    }
+  });
+
   it('auto-selects highest discount promotion and retains deposit when modification price decreases', () => {
     const best = selectBestPromotion({
       promotions: [

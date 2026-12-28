@@ -24,6 +24,8 @@ import { SurchargePoliciesModule } from './modules/surcharge-policies/surcharge-
 import { IncidentsModule } from './modules/incidents/incidents.module';
 import { MaintenanceRecordsModule } from './modules/maintenance-records/maintenance-records.module';
 import { registerVnPayMock } from './modules/vnpay-mock/vnpay-mock.module';
+import { SystemSettingsModule } from './modules/system-settings/system-settings.module';
+import { AuditLogsModule } from './modules/audit-logs/audit-logs.module';
 
 // Background Jobs
 import { SchedulerModule } from './jobs/scheduler/scheduler.module';
@@ -52,6 +54,8 @@ import { SchedulerModule } from './jobs/scheduler/scheduler.module';
     IncidentsModule,
     MaintenanceRecordsModule,
     registerVnPayMock(),
+    SystemSettingsModule,
+    AuditLogsModule,
     SchedulerModule,
   ],
   controllers: [AppController],

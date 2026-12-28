@@ -66,6 +66,7 @@ export default function CustomersAdminPage() {
   const [email, setEmail] = useState('');
   const [idType, setIdType] = useState<'CCCD' | 'PASSPORT'>('CCCD');
   const [idNumber, setIdNumber] = useState('');
+  const [idExpiryDate, setIdExpiryDate] = useState('');
   const [dateOfBirth, setDateOfBirth] = useState('');
   const [address, setAddress] = useState('');
   const [licenseClass, setLicenseClass] = useState<LicenseClass>('A1');
@@ -102,6 +103,7 @@ export default function CustomersAdminPage() {
     setEmail('');
     setIdType('CCCD');
     setIdNumber('');
+    setIdExpiryDate('');
     setDateOfBirth('');
     setAddress('');
     setLicenseClass('A1');
@@ -119,6 +121,7 @@ export default function CustomersAdminPage() {
     setEmail(c.email || '');
     setIdType(c.id_type);
     setIdNumber(c.id_number || '');
+    setIdExpiryDate(c.id_expiry_date?.slice(0, 10) || '');
     setDateOfBirth(c.date_of_birth?.slice(0, 10) || '');
     setAddress(c.address || '');
     setLicenseClass(c.license_class || 'A1');
@@ -162,7 +165,7 @@ export default function CustomersAdminPage() {
       const res = await extractCustomerOcr(documentType, file);
       if (res.full_name) setFullName(res.full_name);
       if (res.date_of_birth) setDateOfBirth(res.date_of_birth);
-      // issue_date / expiry_date là của giấy tờ vừa quét, nên chỉ lấy khi quét GPLX
+      // issue_date / expiry_date là của giấy tờ vừa quét, nên điền theo đúng loại giấy tờ
       if (documentType === 'DRIVER_LICENSE') {
         if (res.license_number) setLicenseNumber(res.license_number);
         if (res.license_class) setLicenseClass(res.license_class);
@@ -170,6 +173,7 @@ export default function CustomersAdminPage() {
         if (res.expiry_date) setLicenseExpiryDate(res.expiry_date);
       } else {
         setIdType(documentType);
+        if (documentType === 'PASSPORT' && res.expiry_date) setIdExpiryDate(res.expiry_date);
         if (res.id_number) setIdNumber(res.id_number);
         if (res.address) setAddress(res.address);
       }
@@ -201,6 +205,8 @@ export default function CustomersAdminPage() {
         date_of_birth: dateOfBirth || undefined,
         id_type: idType,
         id_number: idNumber.trim(),
+        // Đổi sang CCCD thì xóa ngày hết hạn của hộ chiếu cũ
+        id_expiry_date: idType === 'PASSPORT' ? idExpiryDate || null : null,
         license_class: licenseClass,
         license_number: licenseNumber.trim() || undefined,
         license_issue_date: licenseIssueDate || undefined,
@@ -573,6 +579,24 @@ export default function CustomersAdminPage() {
                 />
               </div>
             </div>
+            {idType === 'PASSPORT' && (
+              <div>
+                <label htmlFor="customer-id-expiry" className="block font-medium text-muted mb-1">
+                  Ngày hết hạn hộ chiếu *
+                </label>
+                <input
+                  id="customer-id-expiry"
+                  type="date"
+                  required
+                  value={idExpiryDate}
+                  onChange={(e) => setIdExpiryDate(e.target.value)}
+                  className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
+                />
+                <p className="mt-1 text-[11px] text-subtle">
+                  Hộ chiếu phải còn hạn sau ngày trả xe thì khách mới thuê được.
+                </p>
+              </div>
+            )}
             <div className="grid grid-cols-3 gap-3">
               <div>
                 <label className="block font-medium text-muted mb-1">Hạng GPLX</label>

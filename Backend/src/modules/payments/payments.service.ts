@@ -9,6 +9,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { randomUUID } from 'node:crypto';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { CreatePaymentDto } from './dto/create-payment.dto';
 import { VnPayCallbackDto } from './dto/vnpay-callback.dto';
@@ -17,6 +18,7 @@ import { ConfirmRefundDto } from './dto/confirm-refund.dto';
 import { PaymentTransaction, VnPayCallbackResult, VnPayIpnResponse } from '@shared/types';
 import { RentalAgreementsService } from '../rental-agreements/rental-agreements.service';
 import { DebtsService } from '../debts/debts.service';
+import { hasOtherUnpaidDebts } from '../debts/unpaid-debts';
 import { PromotionsService } from '../promotions/promotions.service';
 import {
   assertBranchAccess,
@@ -24,6 +26,7 @@ import {
   resolveScopedBranchId,
 } from '../../core/auth/branch-scope.helper';
 import { applyWritePlan, WritePlanOp } from '../../core/supabase/write-plan';
+import { AuditActor, auditLogOp } from '../audit-logs/audit-log.op';
 import { refundInsertOps, splitRefund } from './refund-plan';
 import { formatVnPayDateGmt7, isValidVnPayQuery, vnPayHash, vnPayQuery } from './vnpay-protocol';
 import { requestVnPayRefund } from './vnpay-refund.client';
@@ -65,6 +68,24 @@ function normalizeClientIp(ip?: string): string {
   const cleaned = ip.split(',')[0].trim().replace(/^::ffff:/, '');
   if (!cleaned || cleaned === '::1') return '127.0.0.1';
   return cleaned;
+}
+
+/** [NV-06] Dòng nhật ký thu tiền, ghi cùng transaction với khoản thu. Không có `user`: VNPAY báo về. */
+function collectAuditOp(tx: any, user?: AuditActor | null): WritePlanOp {
+  return auditLogOp({
+    user,
+    action: 'COLLECT_PAYMENT',
+    entityType: 'PAYMENT_TRANSACTION',
+    entityId: tx.transaction_id,
+    branchId: tx.branch_id,
+    after: {
+      transaction_type: tx.transaction_type,
+      payment_method: tx.payment_method,
+      amount: Number(tx.amount),
+      agreement_id: tx.agreement_id ?? null,
+      debt_id: tx.debt_id ?? null,
+    },
+  });
 }
 
 type VnPayOutcomeCode =
@@ -140,7 +161,7 @@ export class PaymentsService {
       const resolvedBranchId = await this.resolveDirectPaymentBranch(dto, callerUser);
       const effectiveDto = { ...dto, branch_id: resolvedBranchId ?? undefined };
 
-      return this.processDirectPaymentAtomically(effectiveDto);
+      return this.processDirectPaymentAtomically(effectiveDto, callerUser);
     }
 
     if (dto.payment_method === 'VNPAY') {
@@ -197,7 +218,10 @@ export class PaymentsService {
    * [BE2-14] + [BE2-21] + [BE2-25] Xác thực trạng thái & số tiền trước, sau đó ghi giao dịch
    * thanh toán trực tiếp (CASH / BANK_TRANSFER) cùng cập nhật hợp đồng / công nợ trong MỘT applyWritePlan.
    */
-  private async processDirectPaymentAtomically(dto: CreatePaymentDto): Promise<PaymentTransaction> {
+  private async processDirectPaymentAtomically(
+    dto: CreatePaymentDto,
+    user?: AuditActor | null,
+  ): Promise<PaymentTransaction> {
     const client = this.supabaseService.getClient();
     const nowIso = new Date().toISOString();
     const paidAmount = Math.round(Number(dto.amount) || 0);
@@ -209,6 +233,7 @@ export class PaymentsService {
       op: 'insert',
       table: 'payment_transactions',
       values: {
+        transaction_id: randomUUID(),
         agreement_id: dto.agreement_id || null,
         debt_id: dto.debt_id || null,
         branch_id: dto.branch_id || null,
@@ -340,7 +365,7 @@ export class PaymentsService {
         );
       }
 
-      const hasOtherUnpaid = await this.hasOtherUnpaidDebts(debt.customer_id, dto.debt_id);
+      const hasOtherUnpaid = await hasOtherUnpaidDebts(client, debt.customer_id, [dto.debt_id]);
 
       ops.push({
         op: 'update',
@@ -400,7 +425,7 @@ export class PaymentsService {
 
     let results: any[];
     try {
-      results = await applyWritePlan(client, ops);
+      results = await applyWritePlan(client, [...ops, collectAuditOp(txInsertOp.values, user)]);
     } catch (err) {
       if (depositPromotionId) {
         await this.getPromotionsService()
@@ -430,26 +455,6 @@ export class PaymentsService {
         `Không thể tăng lượt dùng khuyến mãi cho hợp đồng ${agreementId}: ${err?.message || err}`,
       );
     }
-  }
-
-  /**
-   * [BE2-22] Kiểm tra khách còn công nợ UNPAID nào khác không.
-   * Lỗi truy vấn DB phải ném lỗi và dừng lại — tuyệt đối không coi là hết nợ để mở khóa khách.
-   */
-  private async hasOtherUnpaidDebts(customerId: string, excludeDebtId: string): Promise<boolean> {
-    const client = this.supabaseService.getClient();
-    const { data, error } = await client
-      .from('receivable_debts')
-      .select('debt_id')
-      .eq('customer_id', customerId)
-      .eq('status', 'UNPAID');
-
-    if (error || !Array.isArray(data)) {
-      throw new BadRequestException(
-        `Không thể kiểm tra công nợ còn lại của khách hàng: ${error?.message || 'Lỗi đọc dữ liệu công nợ'}`,
-      );
-    }
-    return data.some((row: any) => row.debt_id !== excludeDebtId);
   }
 
   /**
@@ -593,6 +598,21 @@ export class PaymentsService {
           min_rows: 1,
           values,
         },
+        auditLogOp({
+          user: callerUser,
+          action: 'REFUND_PAYMENT',
+          entityType: 'PAYMENT_TRANSACTION',
+          entityId: transactionId,
+          branchId: refund.branch_id,
+          before: { status: refund.status },
+          after: {
+            status: values.status ?? refund.status,
+            payment_method: 'VNPAY',
+            amount: Number(refund.amount),
+            agreement_id: refund.agreement_id ?? null,
+            provider_message: result.message,
+          },
+        }),
       ]);
     } catch (err: any) {
       this.logger.error(
@@ -606,6 +626,7 @@ export class PaymentsService {
   /**
    * [BE2-19] + [NV-03] Xác nhận đã hoàn tiền xong (REFUND PENDING -> SUCCESS): trả tại quầy bằng tiền mặt hoặc
    * chuyển khoản, hoặc xác nhận tay một khoản VNPAY sau khi xem trang của VNPAY.
+   * - Lệnh hoàn đã gửi sang VNPAY mà chưa rõ kết quả: trả tại quầy phải kèm `vnpay_checked` để không hoàn hai lần.
    * - Chỉ ADMIN và MANAGER (MANAGER bị giới hạn theo chi nhánh).
    * - Xác nhận lần hai bị chặn (409 Conflict).
    */
@@ -634,6 +655,12 @@ export class PaymentsService {
       Date.now() - new Date(existing.refund_requested_at).getTime() < REFUND_IN_FLIGHT_MS
     ) {
       throw new ConflictException('Đang chờ VNPAY trả lời lệnh hoàn, vui lòng thử lại sau một phút');
+    }
+    const needsVnPayCheck = Boolean(existing.refund_requested_at) && paymentMethod !== 'VNPAY';
+    if (needsVnPayCheck && dto.vnpay_checked !== true) {
+      throw new BadRequestException(
+        'Đã gửi lệnh hoàn sang VNPAY mà chưa rõ kết quả. Chỉ trả tại quầy khi xác nhận đã kiểm tra trên trang của VNPAY và tiền chưa được hoàn ở đó',
+      );
     }
 
     const nowIso = new Date().toISOString();
@@ -668,6 +695,22 @@ export class PaymentsService {
         min_rows: 1,
         values: updateValues,
       },
+      auditLogOp({
+        user: callerUser,
+        action: 'REFUND_PAYMENT',
+        entityType: 'PAYMENT_TRANSACTION',
+        entityId: transactionId,
+        branchId: existing.branch_id,
+        before: { status: existing.status, ...(needsVnPayCheck && { provider_message: existing.provider_message ?? null }) },
+        after: {
+          status: updateValues.status,
+          payment_method: paymentMethod,
+          amount: Number(existing.amount),
+          agreement_id: existing.agreement_id ?? null,
+          provider_transaction_id: refCode,
+          ...(needsVnPayCheck && { vnpay_checked: true }),
+        },
+      }),
     ]);
 
     return {
@@ -801,6 +844,23 @@ export class PaymentsService {
       );
     }
 
+    ops.push(
+      auditLogOp({
+        user: callerUser,
+        action: 'REVERSE_PAYMENT',
+        entityType: 'PAYMENT_TRANSACTION',
+        entityId: original.transaction_id,
+        branchId: original.branch_id,
+        before: {
+          transaction_type: original.transaction_type,
+          payment_method: original.payment_method,
+          amount,
+          agreement_id: original.agreement_id ?? null,
+          debt_id: original.debt_id ?? null,
+        },
+        after: { reason: reason.trim() },
+      }),
+    );
     const [reversal] = await applyWritePlan(client, ops);
     return (reversal || reversalValues) as PaymentTransaction;
   }
@@ -1006,7 +1066,7 @@ export class PaymentsService {
         const parsed = new Date(ag.booking_expires_at);
         if (!Number.isNaN(parsed.getTime())) {
           if (parsed.getTime() <= Date.now()) {
-            throw new BadRequestException('Đơn đặt xe đã quá hạn giữ chỗ 15 phút, vui lòng đặt lại');
+            throw new BadRequestException('Đơn đặt xe đã quá hạn giữ chỗ, vui lòng đặt lại');
           }
           expiresAt = parsed;
         }
@@ -1347,7 +1407,7 @@ export class PaymentsService {
       };
 
       try {
-        await applyWritePlan(client, [claimTxOp, agUpdateOp]);
+        await applyWritePlan(client, [claimTxOp, agUpdateOp, collectAuditOp(transaction)]);
         await this.incrementAgreementPromotionSafely(transaction.agreement_id);
         return { code: 'CONFIRMED_SUCCESS' };
       } catch (err: any) {
@@ -1401,7 +1461,7 @@ export class PaymentsService {
         });
       }
 
-      const hasOtherUnpaid = await this.hasOtherUnpaidDebts(debt.customer_id, transaction.debt_id);
+      const hasOtherUnpaid = await hasOtherUnpaidDebts(client, debt.customer_id, [transaction.debt_id]);
       const ops: WritePlanOp[] = [
         claimTxOp,
         {
@@ -1423,7 +1483,7 @@ export class PaymentsService {
       }
 
       try {
-        await applyWritePlan(client, ops);
+        await applyWritePlan(client, [...ops, collectAuditOp(transaction)]);
         return { code: 'CONFIRMED_SUCCESS' };
       } catch (err: any) {
         if (err instanceof ConflictException) {
@@ -1435,7 +1495,7 @@ export class PaymentsService {
 
     // Case 3: Standalone VNPAY payment (e.g. SURCHARGE)
     try {
-      await applyWritePlan(client, [claimTxOp]);
+      await applyWritePlan(client, [claimTxOp, collectAuditOp(transaction)]);
       return { code: 'CONFIRMED_SUCCESS' };
     } catch (err: any) {
       if (err instanceof ConflictException) {
@@ -1524,7 +1584,7 @@ export class PaymentsService {
     }
 
     try {
-      await applyWritePlan(client, ops);
+      await applyWritePlan(client, [...ops, collectAuditOp(transaction)]);
       if (overpaidAmount > 0) {
         this.logger.warn(
           `[VNPAY Overpayment Alert] Transaction ${transaction.transaction_id} overpaid agreement ` +
@@ -1588,7 +1648,7 @@ export class PaymentsService {
     });
 
     try {
-      await applyWritePlan(client, [params.claimTxOp, ...refundOps]);
+      await applyWritePlan(client, [params.claimTxOp, ...refundOps, collectAuditOp(params.transaction)]);
     } catch (err: any) {
       if (err instanceof ConflictException) {
         return { code: 'ALREADY_PROCESSED', transactionStatus: 'SUCCESS' };

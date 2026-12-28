@@ -75,6 +75,10 @@ const buildDb = () => {
   return { db, client };
 };
 
+const settingsWith = (over: object = {}): any => ({
+  get: async () => ({ debt_due_days: 7, traffic_fine_processing_fee: 0, ...over }),
+});
+
 describe('TrafficFineService – BE2-06 & BE2-10 (Phạt nguội tự động)', () => {
   const violations: TrafficViolation[] = [
     {
@@ -93,11 +97,12 @@ describe('TrafficFineService – BE2-06 & BE2-10 (Phạt nguội tự động)',
     },
   ];
 
-  const makeService = (withMockProvider = true) => {
+  const makeService = (withMockProvider = true, settings: object = {}) => {
     const { db, client } = buildDb();
     const service = new TrafficFineService(
       { getClient: () => client } as any,
       { get: () => undefined } as any,
+      settingsWith(settings),
     );
     if (withMockProvider) {
       service.setProvider(new MockTrafficFineAdapter(violations));
@@ -144,13 +149,56 @@ describe('TrafficFineService – BE2-06 & BE2-10 (Phạt nguội tự động)',
     expect(db.receivable_debts[0].source).toBe('RULE');
   });
 
-  it('Hạn thanh toán = hôm nay + 7 ngày', async () => {
-    const { service, db } = makeService();
-    await service.scanAndSyncTrafficFines();
+  it('[NV-06] hạn thanh toán là hôm nay cộng số ngày trong cấu hình, theo ngày Việt Nam', async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-28T18:00:00Z') }); // 01:00 ngày 29 giờ Việt Nam
+    try {
+      const { service, db } = makeService(true, { debt_due_days: 10 });
+      await service.scanAndSyncTrafficFines();
+      expect(db.receivable_debts[0].due_date).toBe('2027-01-08');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
-    const expected = new Date();
-    expected.setDate(expected.getDate() + 7);
-    expect(db.receivable_debts[0].due_date).toBe(expected.toISOString().slice(0, 10));
+  it('[NV-06] nợ gồm tiền phạt và phí xử lý, mô tả ghi rõ hai phần', async () => {
+    const { service, db } = makeService(true, { traffic_fine_processing_fee: 50000 });
+    await service.scanAndSyncTrafficFines();
+    expect(db.receivable_debts[0].amount).toBe(1050000);
+    expect(db.receivable_debts[0].description).toBe(
+      'Phạt nguội 59A1-11111 lúc 2026-12-02T08:30:00.000Z tại Q.1. Tiền phạt 1.000.000 đ, phí xử lý 50.000 đ',
+    );
+  });
+
+  it('[NV-06] nguồn không trả số tiền phạt: không tạo nợ, báo để nhân viên nhập tay', async () => {
+    const { service, db } = makeService(true, { traffic_fine_processing_fee: 50000 });
+    service.setProvider(new MockTrafficFineAdapter([{ ...violations[0], fine_amount: 0 }, violations[1]]));
+
+    const result = await service.scanAndSyncTrafficFines();
+
+    expect(result).toMatchObject({ violationsFound: 2, debtsCreated: 0, missingAmount: 1 });
+    // Đủ thông tin để nhân viên nhập tay: xe, giờ vi phạm (giờ Việt Nam), hợp đồng, mã vi phạm
+    expect(result.message).toContain('59A1-11111 lúc 15:30 02/12/2026, hợp đồng #AGR-1, mã CSGT-001');
+    expect(db.receivable_debts).toHaveLength(0);
+    expect(db.customers[0].is_restricted).toBe(false);
+  });
+
+  it('[NV-06] đã nhập tay theo mã vi phạm: không nhắc lại, nguồn trả số tiền sau cũng không ghi nợ lần hai', async () => {
+    const { service, db } = makeService();
+    db.receivable_debts.push({
+      debt_id: 'd-tay',
+      agreement_id: 'agr-1',
+      debt_type: 'TRAFFIC_FINE',
+      provider_violation_id: 'CSGT-001',
+      source: 'ENTERED',
+      status: 'PAID',
+    });
+
+    service.setProvider(new MockTrafficFineAdapter([{ ...violations[0], fine_amount: 0 }]));
+    expect((await service.scanAndSyncTrafficFines()).missingAmount).toBeUndefined();
+
+    service.setProvider(new MockTrafficFineAdapter([violations[0]]));
+    expect((await service.scanAndSyncTrafficFines()).debtsCreated).toBe(0);
+    expect(db.receivable_debts).toHaveLength(1);
   });
 
   it('Quét lại lần 2 cùng vi phạm không tạo công nợ trùng', async () => {
@@ -172,6 +220,37 @@ describe('TrafficFineService – BE2-06 & BE2-10 (Phạt nguội tự động)',
 
     expect(again.debtsCreated).toBe(0);
     expect(db.receivable_debts).toHaveLength(1);
+  });
+
+  describe('đã nhập tay không kèm mã vi phạm', () => {
+    const manual = (over: object = {}) => ({
+      debt_id: 'd-tay',
+      agreement_id: 'agr-1',
+      item_id: 'item-1',
+      debt_type: 'TRAFFIC_FINE',
+      provider_violation_id: null,
+      violated_at: '2026-12-02T08:30:00+00:00',
+      status: 'UNPAID',
+      ...over,
+    });
+    const scanWith = async (over: object) => {
+      const { service, db } = makeService();
+      db.receivable_debts.push(manual(over));
+      return (await service.scanAndSyncTrafficFines()).debtsCreated;
+    };
+
+    it('cùng xe, cùng phút: không ghi nợ lần hai, dù nguồn trả giờ có giây lẻ', async () => {
+      const { service, db } = makeService();
+      service.setProvider(new MockTrafficFineAdapter([{ ...violations[0], violated_at: '2026-12-02T08:30:42Z' }]));
+      db.receivable_debts.push(manual());
+      expect((await service.scanAndSyncTrafficFines()).debtsCreated).toBe(0);
+      expect(await scanWith({ item_id: null })).toBe(0);
+    });
+
+    it('xe khác của cùng hợp đồng vi phạm cùng phút, hoặc khoản nhập tay đã hủy: vẫn ghi nợ', async () => {
+      expect(await scanWith({ item_id: 'item-2' })).toBe(1);
+      expect(await scanWith({ status: 'CANCELLED' })).toBe(1);
+    });
   });
 
   it('Chỉ quét 1 biển số khi truyền license_plate', async () => {
@@ -198,7 +277,11 @@ describe('TrafficFineService – BE2-06 & BE2-10 (Phạt nguội tự động)',
         agreement: { customer_id: 'cust-1' },
       },
     ];
-    const service = new TrafficFineService({ getClient: () => client } as any, { get: () => undefined } as any);
+    const service = new TrafficFineService(
+      { getClient: () => client } as any,
+      { get: () => undefined } as any,
+      settingsWith(),
+    );
     service.setProvider(
       new MockTrafficFineAdapter([
         // veh-2 vi phạm lúc khách còn giữ xe -> nợ của cust-1

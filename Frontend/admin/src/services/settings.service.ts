@@ -7,6 +7,11 @@ import type {
   Staff,
   CreateStaffDto,
   UpdateStaffDto,
+  SystemSettings,
+  PublicSettings,
+  UpdateSystemSettingsDto,
+  AuditLogPage,
+  QueryAuditLogDto,
 } from '@shared/types';
 
 /** Mọi biểu phí, kể cả đã tạm ngưng, để bật lại được. */
@@ -77,6 +82,33 @@ export async function updateSurchargePolicy(
     method: 'PUT',
     body: JSON.stringify(dto),
   });
+}
+
+/** [NV-06] Tỷ lệ cọc và thời gian giữ chỗ dùng cho tạm tính tại quầy (không cần quyền ADMIN). */
+export async function fetchPublicSettings(): Promise<PublicSettings> {
+  if (IS_DEMO_MODE) {
+    return { deposit_rate_percent: 30, booking_hold_minutes: 15 };
+  }
+  return adminApiClient<PublicSettings>('/settings/public');
+}
+
+/** [NV-06] Tham số nghiệp vụ (ADMIN). */
+export async function fetchSystemSettings(): Promise<SystemSettings> {
+  return adminApiClient<SystemSettings>('/settings');
+}
+
+/** [NV-06] Gửi kèm `updated_at` của bản đang xem; có người vừa sửa thì backend trả 409. */
+export async function updateSystemSettings(dto: UpdateSystemSettingsDto): Promise<SystemSettings> {
+  return adminApiClient<SystemSettings>('/settings', { method: 'PUT', body: JSON.stringify(dto) });
+}
+
+/** [NV-06] Nhật ký thao tác (ADMIN), mới nhất trước. */
+export async function fetchAuditLogs(query: QueryAuditLogDto): Promise<AuditLogPage> {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined) params.set(key, String(value));
+  }
+  return adminApiClient<AuditLogPage>(`/audit-logs?${params}`);
 }
 
 export async function fetchStaffs(): Promise<Staff[]> {

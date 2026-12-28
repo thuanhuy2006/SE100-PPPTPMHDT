@@ -19,11 +19,13 @@ const OTHER_MANAGER = { role: 'MANAGER', branch_id: 'b-2', profile: { id: 'mgr-2
 
 describe('[NV-03] Hoàn tiền: qua VNPAY và tại quầy', () => {
   let rows: any[];
+  let audits: any[];
   let env: Record<string, string>;
   let service: PaymentsService;
   const refund = () => rows.find((r) => r.transaction_id === 'ref-1');
 
   beforeEach(() => {
+    audits = [];
     rows = [
       {
         transaction_id: 'pay-1', agreement_id: 'agr-1', branch_id: 'b-1', transaction_type: 'DEPOSIT', payment_method: 'VNPAY',
@@ -53,6 +55,10 @@ describe('[NV-03] Hoàn tiền: qua VNPAY và tại quầy', () => {
       // Áp kế hoạch ghi như fn_apply_write_plan: điều kiện không khớp thì không ghi gì
       rpc: async (_fn: string, { p_ops }: any) => {
         for (const op of p_ops) {
+          if (op.table === 'audit_logs') {
+            audits.push(op.values);
+            continue;
+          }
           const hit = rows.filter((r) => Object.entries(op.match).every(([k, v]) => r[k] === v));
           if (hit.length < (op.min_rows || 0)) {
             return { data: null, error: { message: `WRITE_PLAN_GUARD: ${op.label} matched 0 row(s)` } };
@@ -109,6 +115,26 @@ describe('[NV-03] Hoàn tiền: qua VNPAY và tại quầy', () => {
       expect(res).toMatchObject({ status: 'PENDING', refund_requested_at: expect.any(String), provider_message: expect.any(String) });
       await expect(send()).rejects.toBeInstanceOf(ConflictException);
       expect(callVnPay).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['SUCCESS', 'SUCCESS'],
+      ['REJECTED', 'PENDING'],
+      ['UNKNOWN', 'PENDING'],
+    ])('[NV-06] kết quả %s: ghi một dòng nhật ký kèm lời đáp của VNPAY', async (outcome, status) => {
+      callVnPay.mockResolvedValue({ outcome, transactionNo: '14999', message: 'Lời đáp của VNPAY' });
+      await send();
+      expect(audits).toEqual([
+        expect.objectContaining({
+          actor_id: 'mgr-1',
+          action: 'REFUND_PAYMENT',
+          entity_type: 'PAYMENT_TRANSACTION',
+          entity_id: 'ref-1',
+          branch_id: 'b-1',
+          before_data: { status: 'PENDING' },
+          after_data: { status, payment_method: 'VNPAY', amount: 200000, agreement_id: 'agr-1', provider_message: 'Lời đáp của VNPAY' },
+        }),
+      ]);
     });
 
     it('chỉ nhận khoản REFUND + VNPAY + PENDING', async () => {
@@ -196,11 +222,44 @@ describe('[NV-03] Hoàn tiền: qua VNPAY và tại quầy', () => {
       expect(refund().status).toBe('PENDING');
     });
 
+    describe('VNPAY chưa rõ kết quả mà muốn trả tại quầy', () => {
+      beforeEach(async () => {
+        callVnPay.mockResolvedValue({ outcome: 'UNKNOWN', message: 'Không nhận được trả lời của VNPAY' });
+        await send();
+        audits = [];
+      });
+
+      it.each([
+        ['tiền mặt', { payment_method: 'CASH' as const }],
+        ['chuyển khoản', { payment_method: 'BANK_TRANSFER' as const, provider_transaction_id: 'FT-9' }],
+      ])('trả %s mà không xác nhận đã kiểm tra với VNPAY: 400, không ghi gì', async (_name, dto) => {
+        await expect(confirm(dto)).rejects.toThrow('đã kiểm tra trên trang của VNPAY');
+        await expect(confirm({ ...dto, vnpay_checked: false })).rejects.toBeInstanceOf(BadRequestException);
+        expect(refund().status).toBe('PENDING');
+        expect(audits).toHaveLength(0);
+      });
+
+      it('có xác nhận: ghi được, và nhật ký lưu lời xác nhận đó', async () => {
+        await confirm({ payment_method: 'CASH', vnpay_checked: true });
+        expect(refund()).toMatchObject({ status: 'SUCCESS', payment_method: 'CASH' });
+        expect(audits).toEqual([
+          expect.objectContaining({
+            action: 'REFUND_PAYMENT',
+            entity_id: 'ref-1',
+            before_data: { status: 'PENDING', provider_message: 'Không nhận được trả lời của VNPAY' },
+            after_data: expect.objectContaining({ status: 'SUCCESS', payment_method: 'CASH', amount: 200000, vnpay_checked: true }),
+          }),
+        ]);
+      });
+    });
+
     it('DTO chỉ nhận CASH hoặc BANK_TRANSFER', async () => {
       const parse = (body: any) =>
         new ValidationPipe({ whitelist: true, transform: true }).transform(body, { type: 'body', metatype: ConfirmRefundDto });
       await expect(parse({ payment_method: 'VNPAY' })).rejects.toBeInstanceOf(BadRequestException);
       await expect(parse({ payment_method: 'CASH' })).resolves.toMatchObject({ payment_method: 'CASH' });
+      await expect(parse({ vnpay_checked: 'true' })).rejects.toBeInstanceOf(BadRequestException);
+      await expect(parse({ vnpay_checked: true })).resolves.toMatchObject({ vnpay_checked: true });
     });
   });
 });

@@ -39,6 +39,7 @@ import { pickBestPromotion } from '@/lib/promotion';
 import { ApiError } from '@/services/api-client';
 import { SoldOutDialog } from '@/components/AvailabilityResult';
 import { localized } from '@/lib/localized';
+import { formatPublicSettingsLabels, usePublicSettings } from '@/lib/use-public-settings';
 
 // Backend rejection messages about KYC / license class / age / debt / restriction -> CTA to /profile/kyc
 const PROFILE_ISSUE_RE =
@@ -292,9 +293,11 @@ function BookingContent() {
     };
   }, [voucherCode, typedCode, autoCode, canUsePromo, promoOrder, tb]);
 
+  const publicSettings = usePublicSettings();
+  const pubLabels = formatPublicSettingsLabels(publicSettings);
   const netAmount = Math.max(0, totalRentalAmount - discountAmount);
-  const depositAmount = Math.round(netAmount * 0.3);
-  const remainingAmount = netAmount - depositAmount;
+  const depositAmount = publicSettings ? Math.round((netAmount * publicSettings.deposit_rate_percent) / 100) : null;
+  const remainingAmount = depositAmount === null ? null : netAmount - depositAmount;
 
   const handleSubmitBooking = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -385,7 +388,7 @@ function BookingContent() {
 
     try {
       const response = await createBooking(payload);
-      toast.success(tb.holdCreatedTitle, tb.holdCreatedDesc);
+      toast.success(tb.holdCreatedTitle(pubLabels.mins), tb.holdCreatedDesc(pubLabels.rate));
       router.push(`/booking/${response.agreement_id}/payment`);
     } catch (err) {
       const msg = (err instanceof Error && err.message) || tb.createFailedFallback;
@@ -531,8 +534,8 @@ function BookingContent() {
                 3
               </span>
               <div className="min-w-0">
-                <p className="font-bold text-[#6a6a74] truncate">{tb.stepDeposit}</p>
-                <p className="hidden sm:block text-[11px] text-[#8a8a94]">{tb.holdMinutes}</p>
+                <p className="font-bold text-[#6a6a74] truncate">{tb.stepDeposit(pubLabels.rate)}</p>
+                <p className="hidden sm:block text-[11px] text-[#8a8a94]">{tb.holdMinutes(pubLabels.mins)}</p>
               </div>
             </li>
           </ol>
@@ -1064,17 +1067,17 @@ function BookingContent() {
                   {/* Deposit Callout */}
                   <div className="p-4 bg-[#ffc709]/15 border border-[#ffc709] rounded-2xl space-y-1.5">
                     <div className="flex justify-between text-[#141419] font-bold">
-                      <span>{tb.depositLabel}</span>
+                      <span>{tb.depositLabel(pubLabels.rate)}</span>
                       <span className="text-[#141419] font-extrabold">
-                        {depositAmount.toLocaleString('vi-VN')}đ
+                        {depositAmount === null ? '…' : `${depositAmount.toLocaleString('vi-VN')}đ`}
                       </span>
                     </div>
                     <p className="text-[11px] text-[#6a6a74] leading-relaxed flex items-start gap-1.5">
                       <Clock className="w-3.5 h-3.5 text-[#ff8800] shrink-0 mt-0.5" />
                       <span>
-                        {tb.depositNotePre}
+                        {tb.depositNotePre(pubLabels.mins)}
                         <strong className="text-[#141419]">
-                          {remainingAmount.toLocaleString('vi-VN')}đ
+                          {remainingAmount === null ? '…' : `${remainingAmount.toLocaleString('vi-VN')}đ`}
                         </strong>
                         {tb.depositNotePost}
                       </span>
@@ -1083,7 +1086,7 @@ function BookingContent() {
                 </div>
               ) : (
                 <div className="p-4 rounded-2xl bg-[#fafafa] border border-dashed border-[#ced4da] text-xs text-[#6a6a74] text-center leading-relaxed">
-                  {tb.summaryEmpty}
+                  {tb.summaryEmpty(pubLabels.rate)}
                 </div>
               )}
 
@@ -1092,7 +1095,7 @@ function BookingContent() {
                 disabled={isSubmitting || !hasValidSchedule || totalBikes === 0 || !pickupBranchId || !returnBranchId || (profileLoaded && !kycReady)}
                 className="w-full py-4 bg-[#ffc709] hover:bg-[#f2ac00] disabled:bg-zinc-200 disabled:text-zinc-500 text-[#141419] font-bold text-sm uppercase tracking-wide rounded-2xl shadow-sm transition inline-flex items-center justify-center gap-2"
               >
-                <span>{isSubmitting ? tb.submitting : tb.submit}</span>
+                <span>{isSubmitting ? tb.submitting : tb.submit(pubLabels.rate)}</span>
                 {!isSubmitting && <ArrowRight className="w-4 h-4" />}
               </button>
 

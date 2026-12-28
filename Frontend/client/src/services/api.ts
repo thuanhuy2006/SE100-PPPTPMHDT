@@ -17,6 +17,7 @@ import type {
   PaymentResponse,
   Promotion,
   PromotionCalculationResponse,
+  PublicSettings,
   ReceivableDebt,
   ResetPasswordDto,
   VerifyOtpDto,
@@ -58,6 +59,14 @@ export interface AuthResponse {
 }
 
 const errors = () => getDictionary().common.apiErrors;
+
+/** [NV-06] Tỷ lệ cọc và thời gian giữ chỗ công khai (không cần đăng nhập). */
+export async function getPublicSettings(): Promise<PublicSettings> {
+  if (IS_DEMO_MODE) {
+    return { deposit_rate_percent: 30, booking_hold_minutes: 15 };
+  }
+  return apiClient<PublicSettings>('/settings/public');
+}
 
 const DEMO_SEEDS: Record<string, User> = {
   CUSTOMER_A1: {
@@ -240,9 +249,10 @@ export async function createBooking(payload: CreateBookingDto): Promise<BookingR
     const discountAmount = promoResult?.discount_amount ?? 0;
     const promotionId = promoResult?.promotion_id;
     const netTotal = Math.max(0, total - discountAmount);
-    const deposit = Math.round(netTotal * 0.3);
+    const { deposit_rate_percent, booking_hold_minutes } = await getPublicSettings();
+    const deposit = Math.round((netTotal * deposit_rate_percent) / 100);
     const remaining = netTotal - deposit;
-    const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    const expiresAt = new Date(Date.now() + booking_hold_minutes * 60 * 1000).toISOString();
     db.agreements.unshift({
       agreement_id: agreementId,
       customer_id: payload.customer_id,
@@ -438,8 +448,9 @@ export async function modifyBooking(
     });
     const total = newItems.reduce((sum, i) => sum + i.daily_price * days, 0);
     const net = Math.max(0, total - ag.discount_amount);
-    // Như backend: đơn đã cọc giữ nguyên tiền cọc, chênh lệch vào phần còn lại hoặc khoản chờ hoàn.
-    const deposit = ag.status === 'CONFIRMED' ? ag.deposit_amount : Math.round(net * 0.3);
+    // Như backend: đơn đã cọc giữ nguyên tiền cọc; đơn chờ cọc giữ tỷ lệ của chính đơn cũ.
+    const existingRate = oldNet > 0 ? Math.round((ag.deposit_amount / oldNet) * 100) : (await getPublicSettings()).deposit_rate_percent;
+    const deposit = ag.status === 'CONFIRMED' ? ag.deposit_amount : Math.round((net * existingRate) / 100);
     const remaining = Math.max(0, net - deposit);
     Object.assign(ag, {
       pickup_branch_id: dto.pickup_branch_id || ag.pickup_branch_id,

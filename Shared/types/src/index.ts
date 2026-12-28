@@ -224,6 +224,8 @@ export interface Customer {
   nationality?: string;
   id_type: 'CCCD' | 'PASSPORT';
   id_number?: string | null;
+  /** [NV-06] Ngày hết hạn hộ chiếu, bắt buộc với PASSPORT. */
+  id_expiry_date?: string | null;
   id_front_image_url?: string;
   id_back_image_url?: string;
   license_number?: string;
@@ -246,6 +248,8 @@ export interface CreateCustomerDto {
   nationality?: string;
   id_type: 'CCCD' | 'PASSPORT';
   id_number?: string | null;
+  /** [NV-06] Ngày hết hạn hộ chiếu, gửi null để xóa. */
+  id_expiry_date?: string | null;
   id_front_image_url?: string;
   id_back_image_url?: string;
   license_number?: string;
@@ -455,6 +459,8 @@ export interface RentalAgreement {
   note?: string | null;
   /** [NV-01] Tự tăng mỗi lần hợp đồng đổi, để hai trạm không ghi đè nhau. */
   lock_version?: number;
+  /** [NV-06] Số giờ ân hạn trả trễ, chép từ cấu hình lúc tạo hợp đồng. */
+  late_grace_hours?: number;
   created_at: string;
   items?: RentalAgreementItem[];
   customer?: Customer;
@@ -696,6 +702,8 @@ export interface ReturnPreview {
   agreement_id: string;
   return_branch_id: string;
   late_hours: number;
+  /** [NV-06] Ân hạn trả trễ của hợp đồng này (giờ). */
+  late_grace_hours: number;
   items: ReturnItemQuote[];
   total: number;
   /** Sau lần trả này không còn xe nào ở ngoài. */
@@ -829,6 +837,8 @@ export interface ConfirmRefundDto {
   payment_method?: 'CASH' | 'BANK_TRANSFER';
   /** Bắt buộc khi chuyển khoản, hoặc khi xác nhận tay một khoản hoàn qua VNPAY. */
   provider_transaction_id?: string;
+  /** Bắt buộc `true` khi trả tại quầy một khoản đã gửi lệnh hoàn sang VNPAY mà chưa rõ kết quả. */
+  vnpay_checked?: boolean;
   note?: string;
 }
 
@@ -905,6 +915,8 @@ export interface ReceivableDebt {
   evidence_view_url?: string | null;
   /** [NV-01] Trạm phát sinh khoản nợ. */
   branch_id?: string | null;
+  /** [NV-04] Biên bản sự cố sinh ra khoản này. Tìm lại xe thì hủy hoặc hoàn đúng khoản đó. */
+  incident_id?: string | null;
   created_at: string;
 }
 
@@ -922,6 +934,8 @@ export interface TrafficFineScanResult {
   scannedVehicles: number;
   violationsFound: number;
   debtsCreated: number;
+  /** [NV-06] Vi phạm của khách nhưng nguồn không trả số tiền phạt: không tạo nợ, nhân viên nhập tay. */
+  missingAmount?: number;
   configured?: boolean;
   message?: string;
 }
@@ -942,10 +956,15 @@ export interface CreateDebtDto {
   agreement_id?: string;
   item_id?: string;
   debt_type: EnteredDebtType;
+  /** [NV-06] Với TRAFFIC_FINE là tiền phạt; backend cộng thêm phí xử lý vào công nợ. */
   amount: number;
   due_date?: string;
   description?: string;
   evidence_url?: string;
+  /** [NV-06] Mã vi phạm của nguồn tra cứu, chỉ dùng cho TRAFFIC_FINE: lần quét sau không ghi nợ lần hai. */
+  provider_violation_id?: string;
+  /** [NV-06] Lúc vi phạm, chỉ dùng cho TRAFFIC_FINE. Bắt buộc (cùng hợp đồng và xe) khi không có mã vi phạm. */
+  violated_at?: string;
 }
 
 /** [NV-01] Số tiền, loại, hạn và trạng thái của khoản nợ không sửa được. */
@@ -1278,6 +1297,8 @@ export interface IncidentReport {
   status: IncidentStatus;
   resolved_at?: string | null;
   resolved_by?: string | null;
+  /** [NV-04] Lúc tìm lại được xe sau khi đã chốt mất. */
+  vehicle_found_at?: string | null;
   created_at: string;
   updated_at: string;
   agreement?: RentalAgreement;
@@ -1315,6 +1336,18 @@ export interface ResolveIncidentDto {
   mark_old_vehicle_maintenance?: boolean;
   compensation_amount?: number;
   resolution_note?: string;
+}
+
+/** [NV-04] Đã tìm thấy xe sau khi chốt mất (ADMIN, MANAGER). */
+export interface RecoverVehicleDto {
+  /** Trạm nhận xe. ADMIN phải chọn; quản lý trạm luôn nhận về trạm mình. */
+  branch_id?: string;
+  odometer: number;
+  /** Đường dẫn trong bucket `inspection-photos`, tải lên với phase `checkin`. */
+  photos: string[];
+  /** Xe hỏng thì vào MAINTENANCE thay vì CLEANING. */
+  is_damaged?: boolean;
+  note?: string;
 }
 
 export interface QueryIncidentDto {
@@ -1422,4 +1455,93 @@ export interface QueryMaintenanceDto {
   status?: MaintenanceStatus;
   startDate?: string;
   endDate?: string;
+}
+
+// ----------------------------------------------------------------------------
+// [NV-06] CẤU HÌNH HỆ THỐNG
+// ----------------------------------------------------------------------------
+export interface SystemSettings {
+  /** Tỷ lệ cọc, %. */
+  deposit_rate_percent: number;
+  /** Thời gian giữ chỗ chờ cọc, phút. */
+  booking_hold_minutes: number;
+  /** Số ngày đệm giữa hai lượt thuê. */
+  buffer_days: number;
+  /** Ân hạn trả trễ, giờ. */
+  late_grace_hours: number;
+  /** Mở hồ sơ sự cố sau khi quá hạn bao nhiêu giờ. */
+  overdue_incident_hours: number;
+  /** Hạn trả công nợ, ngày. */
+  debt_due_days: number;
+  /** Phí xử lý mỗi khoản phạt nguội, đồng. */
+  traffic_fine_processing_fee: number;
+  updated_at: string;
+}
+
+/** Phần cấu hình mà web khách và trang chưa đăng nhập được đọc. */
+export type PublicSettings = Pick<SystemSettings, 'deposit_rate_percent' | 'booking_hold_minutes'>;
+
+export interface UpdateSystemSettingsDto extends Partial<Omit<SystemSettings, 'updated_at'>> {
+  /** `updated_at` của bản đang xem: có người sửa sau thời điểm này thì bị từ chối (409). */
+  updated_at: string;
+}
+
+// ----------------------------------------------------------------------------
+// [NV-06] NHẬT KÝ THAO TÁC
+// ----------------------------------------------------------------------------
+export type AuditAction =
+  | 'RETURN_VEHICLE'
+  | 'CANCEL_DEBT'
+  | 'UPDATE_MODEL_PRICE'
+  | 'CREATE_SURCHARGE_POLICY'
+  | 'UPDATE_SURCHARGE_POLICY'
+  | 'DISABLE_SURCHARGE_POLICY'
+  | 'UPDATE_SETTINGS'
+  | 'HANDOVER_VEHICLE'
+  | 'COLLECT_PAYMENT'
+  | 'REFUND_PAYMENT'
+  | 'REVERSE_PAYMENT'
+  | 'RECOVER_VEHICLE';
+
+export type AuditEntityType =
+  | 'RENTAL_AGREEMENT'
+  | 'RECEIVABLE_DEBT'
+  | 'VEHICLE_MODEL'
+  | 'SURCHARGE_POLICY'
+  | 'SYSTEM_SETTINGS'
+  | 'PAYMENT_TRANSACTION'
+  | 'VEHICLE';
+
+export interface AuditLog {
+  log_id: string;
+  /** null: hệ thống tự làm. */
+  actor_id: string | null;
+  actor_name: string;
+  actor_role: string | null;
+  action: AuditAction;
+  entity_type: AuditEntityType;
+  entity_id: string | null;
+  branch_id: string | null;
+  before_data: Record<string, unknown> | null;
+  after_data: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface QueryAuditLogDto {
+  action?: AuditAction;
+  entity_type?: AuditEntityType;
+  entity_id?: string;
+  actor_id?: string;
+  /** YYYY-MM-DD theo giờ Việt Nam, tính cả ngày này. */
+  from?: string;
+  to?: string;
+  page?: number;
+  limit?: number;
+}
+
+export interface AuditLogPage {
+  items: AuditLog[];
+  total: number;
+  page: number;
+  limit: number;
 }

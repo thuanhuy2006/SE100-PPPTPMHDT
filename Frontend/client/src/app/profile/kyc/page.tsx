@@ -225,6 +225,7 @@ export default function KycPage() {
   const [nationality, setNationality] = useState('Việt Nam');
   const [idType, setIdType] = useState<IdType>('CCCD');
   const [idNumber, setIdNumber] = useState('');
+  const [idExpiry, setIdExpiry] = useState('');
   const [licenseNumber, setLicenseNumber] = useState('');
   const [licenseClass, setLicenseClass] = useState<LicenseClass | ''>('');
   const [issueDate, setIssueDate] = useState('');
@@ -252,6 +253,7 @@ export default function KycPage() {
     setNationality(c.nationality ?? 'Việt Nam');
     setIdType(c.id_type ?? 'CCCD');
     setIdNumber(c.id_number ?? '');
+    setIdExpiry(c.id_expiry_date?.slice(0, 10) ?? '');
     setLicenseNumber(c.license_number ?? '');
     setLicenseClass(c.license_class ?? '');
     setIssueDate(c.license_issue_date?.slice(0, 10) ?? '');
@@ -320,6 +322,7 @@ export default function KycPage() {
       if (key === 'front') {
         if (res.full_name) setFullName(res.full_name);
         if (res.id_number) setIdNumber(res.id_number);
+        if (docType === 'PASSPORT' && isoDate(res.expiry_date)) setIdExpiry(isoDate(res.expiry_date));
         if (isoDate(res.date_of_birth)) setDob(isoDate(res.date_of_birth));
         if (res.nationality) setNationality(res.nationality);
         if (res.address) setAddress(res.address);
@@ -381,7 +384,8 @@ export default function KycPage() {
     return e;
   };
 
-  // Bắt buộc đủ mọi ô + ảnh giấy tờ (mặt sau chỉ với CCCD, ngày hết hạn chỉ với bằng quốc tế) mới cho gửi hồ sơ
+  // Bắt buộc đủ mọi ô + ảnh giấy tờ mới cho gửi hồ sơ. Mặt sau chỉ với CCCD, ngày hết hạn chỉ với
+  // hộ chiếu và bằng quốc tế
   const allFilled =
     [fullName, phone, email, address, dob, nationality, idNumber, licenseNumber, licenseClass, issueDate].every(
       (v) => v.trim() !== '',
@@ -389,6 +393,7 @@ export default function KycPage() {
     (!!expiryDate || !requiresLicenseExpiry(licenseClass)) &&
     !!imgs.front.url &&
     (idType !== 'CCCD' || !!imgs.back.url) &&
+    (idType !== 'PASSPORT' || !!idExpiry) &&
     !!imgs.license.url;
 
   const onSubmit = async (ev: React.FormEvent) => {
@@ -423,6 +428,8 @@ export default function KycPage() {
       nationality: nationality.trim() || undefined,
       id_type: idType,
       id_number: idNumber.trim(),
+      // Đổi sang CCCD thì xóa ngày hết hạn của hộ chiếu cũ
+      id_expiry_date: idType === 'PASSPORT' ? idExpiry || null : null,
       id_front_image_url: imgs.front.url || undefined,
       id_back_image_url: idType === 'CCCD' ? imgs.back.url || undefined : undefined,
       license_number: licenseNumber.trim(),
@@ -706,6 +713,22 @@ export default function KycPage() {
               />
               {fieldErr('idNumber')}
             </div>
+
+            {idType === 'PASSPORT' && (
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="idx" className={labelCls}>
+                  {tk.passportExpiry}
+                </label>
+                <input
+                  id="idx"
+                  type="date"
+                  value={idExpiry}
+                  onChange={(e) => setIdExpiry(e.target.value)}
+                  className={inputCls}
+                />
+                <span className="text-xs text-[#8a8a94]">{tk.passportExpiryHint}</span>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <ImageSlot

@@ -47,6 +47,10 @@ tags:
     description: Incident reports during rental trips and settlement workflows (continue, swap, terminate, lost).
   - name: Maintenance Records
     description: External garage maintenance and repair records with vehicle availability lock and ODO tracking.
+  - name: System Settings
+    description: Business parameters editable by ADMIN (deposit rate, hold time, grace hours, debt due days...).
+  - name: Audit Logs
+    description: Append-only record of who changed what, visible to ADMIN.
   - name: Reports & Analytics
     description: Business intelligence, executive KPI summaries, and branch revenue breakdowns.
 
@@ -447,6 +451,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/VehicleModel'
+        '409':
+          description: Model was changed by another request at the same time; nothing was written
     delete:
       tags: [Vehicle Models]
       summary: Delete vehicle model (Admin only — blocked if physical vehicles exist for this model)
@@ -1759,6 +1765,8 @@ paths:
           $ref: '#/components/responses/ForbiddenError'
         '404':
           $ref: '#/components/responses/NotFoundError'
+        '409':
+          description: Policy was changed by another request at the same time; nothing was written
     put:
       tags: [Surcharge Policies]
       summary: Update surcharge policy rate and description (Admin)
@@ -1784,6 +1792,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SurchargePolicy'
+        '409':
+          description: Policy was changed by another request at the same time; nothing was written
 
   # ============================================================================
   # PAYMENTS & VNPAY GATEWAY
@@ -1944,7 +1954,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaymentTransaction'
         '400':
-          description: Missing reference for a non-cash refund, or transaction is not a PENDING REFUND
+          description: Missing reference for a non-cash refund, missing vnpay_checked, or transaction is not a PENDING REFUND
         '403':
           description: STAFF not allowed or MANAGER attempting another branch's refund
         '404':
@@ -2065,13 +2075,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ReceivableDebt'
+        '409':
+          description: provider_violation_id already has a debt
 
   /debts/scan-traffic-fines:
     post:
       tags: [Debts]
       summary: Scan traffic fines now and auto-create TRAFFIC_FINE debts (ADMIN, MANAGER)
       description: |
-        Looks up fines via TRAFFIC_FINE_API_URL (or the mock adapter), matches violated_at with
+        Looks up fines via TRAFFIC_FINE_API_URL, matches violated_at with
         [actual_pickup_at, actual_return_at] of rental items and creates debts without duplicates.
       operationId: scanTrafficFines
       security:
@@ -2084,6 +2096,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TrafficFineScanResult'
+
+  /debts/traffic-fine-fee:
+    get:
+      tags: [Debts]
+      summary: Processing fee added to every traffic fine debt (ADMIN, MANAGER)
+      operationId: getTrafficFineFee
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  processing_fee: { type: integer, example: 50000 }
+                required: [processing_fee]
 
   /debts/summary:
     get:
@@ -2716,8 +2745,10 @@ paths:
       summary: Resolve and settle incident report (CONTINUE / SWAP_VEHICLE / TERMINATE_TRIP / VEHICLE_LOST)
       description: |
         Only the vehicle of the incident is affected. TERMINATE_TRIP past the agreed return time also creates a
-        LATE_RETURN debt unless the fault is technical. TERMINATE_TRIP is rejected with 400 when the vehicle of
-        the incident was already swapped.
+        LATE_RETURN debt unless the fault is technical. VEHICLE_LOST past the agreed return time creates the
+        LATE_RETURN debt up to the moment of settlement, separate from the compensation debt. TERMINATE_TRIP is
+        rejected with 400 when the vehicle of the incident was already swapped. A technical-fault refund first
+        reduces what the customer still owes for the rental (remaining amount, then unpaid UNPAID_RENTAL debts).
       operationId: resolveIncident
       security:
         - bearerAuth: []
@@ -2736,6 +2767,36 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/IncidentReport'
+
+  /incidents/{id}/vehicle-found:
+    post:
+      tags: [Incidents]
+      summary: Receive a vehicle that was found after being settled as lost (ADMIN, MANAGER)
+      description: |
+        The vehicle goes to CLEANING, or MAINTENANCE when damaged. An unpaid compensation debt is cancelled with
+        reason "Đã tìm lại xe"; a paid one produces pending refunds. The late-return debt is kept.
+      operationId: recoverLostVehicle
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecoverVehicleDto'
+      responses:
+        '201':
+          description: Vehicle received
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IncidentReport'
+        '400':
+          description: Not a lost-vehicle incident, already found, or odometer below the recorded value
+        '409':
+          description: The incident, vehicle or debt was changed by another request
 
   # ============================================================================
   # MAINTENANCE RECORDS (EXTERNAL GARAGE)
@@ -2892,6 +2953,90 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MaintenanceRecord'
+
+  # ============================================================================
+  # SYSTEM SETTINGS & AUDIT LOGS (NV-06)
+  # ============================================================================
+  /settings/public:
+    get:
+      tags: [System Settings]
+      summary: Settings both websites may read without signing in
+      operationId: getPublicSettings
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicSettings'
+
+  /settings:
+    get:
+      tags: [System Settings]
+      summary: All business parameters (ADMIN)
+      operationId: getSettings
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SystemSettings'
+    put:
+      tags: [System Settings]
+      summary: Change business parameters and record an audit log (ADMIN)
+      description: Send updated_at of the version being edited plus the parameters to change.
+      operationId: updateSettings
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateSystemSettingsDto'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SystemSettings'
+        '400':
+          description: A value is not an integer or is out of range
+        '409':
+          description: Someone else changed the settings after updated_at
+
+  /audit-logs:
+    get:
+      tags: [Audit Logs]
+      summary: List audit logs, newest first (ADMIN)
+      operationId: getAuditLogs
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: action, in: query, schema: { $ref: '#/components/schemas/AuditAction' } }
+        - { name: entity_type, in: query, schema: { $ref: '#/components/schemas/AuditEntityType' } }
+        - { name: entity_id, in: query, schema: { type: string } }
+        - { name: actor_id, in: query, schema: { type: string, format: uuid } }
+        - { name: from, in: query, description: Vietnam date (inclusive), schema: { type: string, format: date } }
+        - { name: to, in: query, description: Vietnam date (inclusive), schema: { type: string, format: date } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AuditLog'
+                  total: { type: integer }
+                  page: { type: integer }
+                  limit: { type: integer }
+                required: [items, total, page, limit]
 
 components:
   securitySchemes:
@@ -3420,6 +3565,7 @@ components:
         id_number:
           type: string
           example: '079201001234'
+        id_expiry_date: { type: string, format: date, nullable: true, description: Passport expiry date }
         id_front_image_url:
           type: string
         id_back_image_url:
@@ -3462,6 +3608,7 @@ components:
         id_number:
           type: string
           example: '079301005678'
+        id_expiry_date: { type: string, format: date, nullable: true, description: 'Passport expiry date, required to rent with a passport' }
         id_front_image_url:
           type: string
         id_back_image_url:
@@ -3479,6 +3626,7 @@ components:
     UpdateCustomerDto:
       type: object
       properties:
+        id_expiry_date: { type: string, format: date, nullable: true, description: 'Passport expiry date, send null to clear' }
         full_name:
           type: string
         phone:
@@ -4036,6 +4184,9 @@ components:
         lock_version:
           type: integer
           description: Increases on every change, used to reject concurrent updates
+        late_grace_hours:
+          type: integer
+          description: Late return grace period copied from the settings when the agreement was created
         items:
           type: array
           items:
@@ -4254,11 +4405,12 @@ components:
 
     ReturnPreview:
       type: object
-      required: [agreement_id, return_branch_id, late_hours, items, total, is_last_return, unpaid_rent, capacity]
+      required: [agreement_id, return_branch_id, late_hours, late_grace_hours, items, total, is_last_return, unpaid_rent, capacity]
       properties:
         agreement_id: { type: string, format: uuid }
         return_branch_id: { type: string, format: uuid }
         late_hours: { type: number }
+        late_grace_hours: { type: integer }
         items:
           type: array
           items:
@@ -4473,6 +4625,9 @@ components:
           maxLength: 150
           description: Bank or VNPAY refund reference. Required unless paid in cash.
           example: FT26360123456789
+        vnpay_checked:
+          type: boolean
+          description: Must be true to pay at the counter when a refund request was already sent to VNPAY with no clear result. States that the manager checked the VNPAY portal and the money was not refunded there. Written to the audit log.
         note:
           type: string
           maxLength: 500
@@ -4484,6 +4639,7 @@ components:
         scannedVehicles: { type: integer, example: 42 }
         violationsFound: { type: integer, example: 3 }
         debtsCreated: { type: integer, example: 1 }
+        missingAmount: { type: integer, example: 0, description: 'Fines without an amount from the source. No debt is created and staff enter them by hand.' }
         configured: { type: boolean, example: true }
         message: { type: string }
 
@@ -4541,6 +4697,11 @@ components:
           format: uuid
           nullable: true
           description: Branch where the debt arose
+        incident_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Incident report that produced this debt
         created_at:
           type: string
           format: date-time
@@ -4564,6 +4725,15 @@ components:
         amount:
           type: number
           example: 750000
+          description: 'For TRAFFIC_FINE this is the fine only. The API adds the configured processing fee, so the stored amount is higher.'
+        provider_violation_id:
+          type: string
+          maxLength: 150
+          description: 'TRAFFIC_FINE only. Violation code from the lookup source, so a later scan does not charge it twice. 409 if that violation already has a debt.'
+        violated_at:
+          type: string
+          format: date-time
+          description: 'TRAFFIC_FINE only. Required together with agreement_id (and item_id when the agreement has several vehicles) when there is no violation code. 409 if the same vehicle already has a fine in that minute.'
         due_date:
           type: string
           format: date
@@ -5057,6 +5227,11 @@ components:
           type: string
           format: uuid
           nullable: true
+        vehicle_found_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: Set when a vehicle settled as lost was found again
         created_at:
           type: string
           format: date-time
@@ -5143,6 +5318,30 @@ components:
         resolution_note:
           type: string
       required: [resolution_type]
+
+    RecoverVehicleDto:
+      type: object
+      properties:
+        branch_id:
+          type: string
+          format: uuid
+          description: Branch receiving the vehicle. Required for ADMIN; a MANAGER always receives at their own branch.
+        odometer:
+          type: integer
+          minimum: 0
+        photos:
+          type: array
+          minItems: 1
+          description: Storage paths in bucket `inspection-photos`, uploaded with phase `checkin`
+          items:
+            type: string
+        is_damaged:
+          type: boolean
+          description: Damaged vehicles go to MAINTENANCE instead of CLEANING
+        note:
+          type: string
+          maxLength: 500
+      required: [odometer, photos]
 
     MaintenanceRecord:
       type: object
@@ -5349,6 +5548,9 @@ components:
               type: number
             surcharge_revenue:
               type: number
+              description: >-
+                Phụ thu đã thu, gồm cả khoản trả nợ phụ thu, trừ phần đã đảo hoặc hoàn. Không tính phạt nguội và
+                tiền thuê còn thiếu. Ghi cho trạm phát sinh. Có thể âm khi kỳ này chỉ đảo hoặc hoàn khoản của kỳ trước.
             total_net_revenue:
               type: number
         unapplied_deposits:
@@ -5402,3 +5604,61 @@ components:
                     type: number
                   transaction_count:
                     type: integer
+
+    # System settings & audit logs (NV-06)
+    PublicSettings:
+      type: object
+      properties:
+        deposit_rate_percent: { type: integer, example: 30 }
+        booking_hold_minutes: { type: integer, example: 15 }
+      required: [deposit_rate_percent, booking_hold_minutes]
+
+    SystemSettings:
+      type: object
+      properties:
+        deposit_rate_percent: { type: integer, minimum: 1, maximum: 100, example: 30 }
+        booking_hold_minutes: { type: integer, minimum: 5, maximum: 1440, example: 15 }
+        buffer_days: { type: integer, minimum: 0, maximum: 30, example: 1 }
+        late_grace_hours: { type: integer, minimum: 0, maximum: 24, example: 2 }
+        overdue_incident_hours: { type: integer, minimum: 1, maximum: 720, example: 24 }
+        debt_due_days: { type: integer, minimum: 1, maximum: 365, example: 7 }
+        traffic_fine_processing_fee: { type: integer, minimum: 0, maximum: 10000000, example: 0 }
+        updated_at: { type: string, format: date-time }
+      required: [deposit_rate_percent, booking_hold_minutes, buffer_days, late_grace_hours, overdue_incident_hours, debt_due_days, traffic_fine_processing_fee, updated_at]
+
+    UpdateSystemSettingsDto:
+      type: object
+      properties:
+        deposit_rate_percent: { type: integer, minimum: 1, maximum: 100, example: 30 }
+        booking_hold_minutes: { type: integer, minimum: 5, maximum: 1440, example: 15 }
+        buffer_days: { type: integer, minimum: 0, maximum: 30, example: 1 }
+        late_grace_hours: { type: integer, minimum: 0, maximum: 24, example: 2 }
+        overdue_incident_hours: { type: integer, minimum: 1, maximum: 720, example: 24 }
+        debt_due_days: { type: integer, minimum: 1, maximum: 365, example: 7 }
+        traffic_fine_processing_fee: { type: integer, minimum: 0, maximum: 10000000, example: 0 }
+        updated_at: { type: string, format: date-time, description: updated_at of the version being edited }
+      required: [updated_at]
+
+    AuditAction:
+      type: string
+      enum: [RETURN_VEHICLE, CANCEL_DEBT, UPDATE_MODEL_PRICE, CREATE_SURCHARGE_POLICY, UPDATE_SURCHARGE_POLICY, DISABLE_SURCHARGE_POLICY, UPDATE_SETTINGS, HANDOVER_VEHICLE, COLLECT_PAYMENT, REFUND_PAYMENT, REVERSE_PAYMENT, RECOVER_VEHICLE]
+
+    AuditEntityType:
+      type: string
+      enum: [RENTAL_AGREEMENT, RECEIVABLE_DEBT, VEHICLE_MODEL, SURCHARGE_POLICY, SYSTEM_SETTINGS, PAYMENT_TRANSACTION, VEHICLE]
+
+    AuditLog:
+      type: object
+      properties:
+        log_id: { type: string, format: uuid }
+        actor_id: { type: string, format: uuid, nullable: true, description: null when the system did it }
+        actor_name: { type: string }
+        actor_role: { type: string, nullable: true }
+        action: { $ref: '#/components/schemas/AuditAction' }
+        entity_type: { $ref: '#/components/schemas/AuditEntityType' }
+        entity_id: { type: string, nullable: true }
+        branch_id: { type: string, format: uuid, nullable: true }
+        before_data: { type: object, nullable: true, additionalProperties: true }
+        after_data: { type: object, nullable: true, additionalProperties: true }
+        created_at: { type: string, format: date-time }
+      required: [log_id, actor_name, action, entity_type, created_at]

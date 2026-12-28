@@ -39,11 +39,13 @@ export default function RefundModal({ refund, onClose, onDone }: RefundModalProp
   // Lệnh đã gửi mà chưa rõ kết quả thì để người dùng tự chọn, tránh trả hai lần
   const [way, setWay] = useState<RefundWay | null>(alreadySent ? null : ways[0]);
   const [reference, setReference] = useState('');
+  const [vnPayChecked, setVnPayChecked] = useState(false);
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
 
   const needsReference = way === 'BANK_TRANSFER' || way === 'VNPAY_DONE';
   const atCounter = way === 'CASH' || way === 'BANK_TRANSFER';
+  const needsVnPayCheck = alreadySent && atCounter;
   const amount = `${Number(refund.amount).toLocaleString('vi-VN')} đ`;
 
   const sendToVnPay = async () => {
@@ -68,6 +70,7 @@ export default function RefundModal({ refund, onClose, onDone }: RefundModalProp
         await confirmRefund(refund.transaction_id, {
           payment_method: way === 'VNPAY_DONE' ? undefined : way,
           provider_transaction_id: needsReference ? reference.trim() : undefined,
+          vnpay_checked: needsVnPayCheck ? vnPayChecked : undefined,
           note: note.trim() || undefined,
         });
         toast.success(`Đã xác nhận hoàn ${amount}`);
@@ -123,7 +126,10 @@ export default function RefundModal({ refund, onClose, onDone }: RefundModalProp
                 type="radio"
                 name="refund-way"
                 checked={way === option}
-                onChange={() => setWay(option)}
+                onChange={() => {
+                  setWay(option);
+                  setVnPayChecked(false);
+                }}
                 disabled={saving}
               />
               {WAY_LABELS[option]}
@@ -131,11 +137,23 @@ export default function RefundModal({ refund, onClose, onDone }: RefundModalProp
           ))}
         </fieldset>
 
-        {alreadySent && atCounter && (
-          <p role="alert" className="rounded-sm border border-danger-border bg-danger-bg text-danger px-3 py-2">
-            Lệnh hoàn đã được gửi sang VNPAY. Chỉ trả tại quầy khi trang quản trị VNPAY cho thấy khoản này chưa
-            được hoàn, nếu không khách sẽ nhận tiền hai lần.
-          </p>
+        {needsVnPayCheck && (
+          <div role="alert" className="rounded-sm border border-danger-border bg-danger-bg text-danger px-3 py-2 space-y-2">
+            <p>
+              Lệnh hoàn đã được gửi sang VNPAY. Chỉ trả tại quầy khi trang quản trị VNPAY cho thấy khoản này chưa
+              được hoàn, nếu không khách sẽ nhận tiền hai lần.
+            </p>
+            <label className="flex items-start gap-2 text-ink cursor-pointer">
+              <input
+                type="checkbox"
+                checked={vnPayChecked}
+                onChange={(e) => setVnPayChecked(e.target.checked)}
+                disabled={saving}
+                className="mt-0.5"
+              />
+              <span>Tôi đã kiểm tra trên trang quản trị VNPAY và xác nhận khoản này chưa được hoàn ở đó.</span>
+            </label>
+          </div>
         )}
 
         {needsReference && (
@@ -176,7 +194,7 @@ export default function RefundModal({ refund, onClose, onDone }: RefundModalProp
           </button>
           <button
             type="submit"
-            disabled={saving || !way || (needsReference && !reference.trim())}
+            disabled={saving || !way || (needsReference && !reference.trim()) || (needsVnPayCheck && !vnPayChecked)}
             className="h-9 px-4 rounded-md bg-ink text-white font-medium disabled:opacity-60"
           >
             {saving ? 'Đang xử lý...' : way === 'VNPAY_SEND' ? `Gửi lệnh hoàn ${amount}` : `Xác nhận đã trả ${amount}`}

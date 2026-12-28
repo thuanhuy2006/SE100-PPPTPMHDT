@@ -72,7 +72,7 @@ export class CreateBookingDto {
   @IsIn(['ONLINE', 'WALK_IN'])
   rental_channel?: RentalChannel;
 
-  @ApiPropertyOptional({ description: 'Khách Walk-in nhận xe ngay tại quầy (không giữ chỗ 15p, không thu cọc riêng)' })
+  @ApiPropertyOptional({ description: 'Khách Walk-in nhận xe ngay tại quầy (không giữ chỗ có hạn, không thu cọc riêng)' })
   @IsOptional()
   @IsBoolean()
   immediate_checkout?: boolean;

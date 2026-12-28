@@ -7,7 +7,11 @@ import {
 import { IncidentReport, SignedUploadUrlResponse } from '@shared/types';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { StorageService } from '../../core/supabase/storage.service';
-import { buildStorageObjectPath } from '../../core/supabase/storage.helper';
+import {
+  buildStorageObjectPath,
+  INSPECTION_PHOTOS_BUCKET,
+  normalizeAndValidatePhotoPaths,
+} from '../../core/supabase/storage.helper';
 import { INCIDENT_PHOTOS_BUCKET, normalizeIncidentPhotos, signIncidentPhoto } from './incident-photos';
 import { CreateIncidentPhotoUploadUrlDto } from './dto/create-incident-photo-upload-url.dto';
 import { applyWritePlan, WritePlanOp } from '../../core/supabase/write-plan';
@@ -18,17 +22,21 @@ import {
   debtDueDate,
   unpaidRentalDebtOp,
 } from '../operations/return-money';
-import { AUTO_OVERDUE_INCIDENT_DESCRIPTION } from './incident.constants';
+import { AUTO_OVERDUE_INCIDENT_DESCRIPTIONS } from './incident.constants';
 import {
   agreementLock,
   agreementStatusAfterReturn,
   canReceiveAtAnyBranch,
 } from '../rental-agreements/agreement-progress';
 import { DebtsService } from '../debts/debts.service';
+import { hasOtherUnpaidDebts } from '../debts/unpaid-debts';
 import { planAgreementRefund } from '../payments/refund-plan';
+import { AuditActor, auditLogOp } from '../audit-logs/audit-log.op';
+import { SystemSettingsService } from '../system-settings/system-settings.service';
 import { CreateIncidentDto } from './dto/create-incident.dto';
 import { UpdateIncidentDto } from './dto/update-incident.dto';
 import { ResolveIncidentDto } from './dto/resolve-incident.dto';
+import { RecoverVehicleDto } from './dto/recover-vehicle.dto';
 import { QueryIncidentDto } from './dto/query-incident.dto';
 import {
   assertBranchAccess,
@@ -63,6 +71,7 @@ export class IncidentsService {
     private readonly supabaseService: SupabaseService,
     private readonly rentalAgreementsService: RentalAgreementsService,
     private readonly debtsService: DebtsService,
+    private readonly systemSettingsService: SystemSettingsService,
     @Optional() private readonly storageService?: StorageService,
   ) {}
 
@@ -382,7 +391,12 @@ export class IncidentsService {
       compensationAmount = 0;
     }
 
-    const branchId: string = existing.vehicle?.current_branch_id || agreement.pickup_branch_id;
+    // Khoản nợ thuộc trạm đã nhận xe; xe nhận rồi có thể đã được chuyển sang trạm khác
+    const branchId: string =
+      (!swapped && item?.actual_return_branch_id) ||
+      existing.vehicle?.current_branch_id ||
+      agreement.pickup_branch_id;
+    const { debt_due_days: dueDays } = await this.systemSettingsService.get();
     const agreementValues: Record<string, any> = {};
     const itemOps: WritePlanOp[] = [];
     const vehicleOps: WritePlanOp[] = [];
@@ -420,6 +434,7 @@ export class IncidentsService {
         agreementValues.remaining_amount = remaining;
         if (remaining === 0) agreementValues.payment_status = 'FULLY_PAID';
       }
+      moneyOps.push(...(await this.offsetRentalDebtOps(agreement.customer_id, refund, resolvedAtIso)));
       // BE1-17: khoản chờ hoàn, quản lý hoàn qua VNPAY hoặc tại quầy xong mới thành SUCCESS
       moneyOps.push(
         ...(await planAgreementRefund(this.supabaseService.getClient(), refundAmount, {
@@ -431,8 +446,8 @@ export class IncidentsService {
     }
 
     const late =
-      endsTrip && action === 'TERMINATE_TRIP' && !technicalFault
-        ? this.lateFeeAtIncident(existing, agreement, item, resolvedAt)
+      endsTrip && (action === 'VEHICLE_LOST' || !technicalFault)
+        ? this.lateFeeAtIncident(existing, agreement, item, resolvedAt, action === 'VEHICLE_LOST')
         : { hours: 0, fee: 0 };
     if (late.fee > 0) {
       moneyOps.push({
@@ -447,7 +462,7 @@ export class IncidentsService {
           debt_type: 'LATE_RETURN',
           amount: late.fee,
           description: `Trả xe trễ ${Math.round(late.hours * 10) / 10} giờ`,
-          due_date: debtDueDate(resolvedAt),
+          due_date: debtDueDate(resolvedAt, dueDays),
           status: 'UNPAID',
         },
       });
@@ -485,7 +500,7 @@ export class IncidentsService {
       // Không còn xe nào ở ngoài mà vẫn thiếu tiền thuê: tự thành công nợ
       if (stillOutIds.length === 0 && remaining > 0) {
         moneyOps.push(
-          unpaidRentalDebtOp({ ...agreement, remaining_amount: remaining }, branchId, resolvedAt),
+          unpaidRentalDebtOp({ ...agreement, remaining_amount: remaining }, branchId, resolvedAt, dueDays),
         );
         agreementValues.remaining_amount = 0;
         agreementValues.payment_status = 'FULLY_PAID';
@@ -500,6 +515,7 @@ export class IncidentsService {
           customer_id: agreement.customer_id,
           agreement_id: agreement.agreement_id,
           item_id: item?.item_id || null,
+          incident_id: incidentId,
           branch_id: branchId,
           source: 'ENTERED',
           debt_type: 'DAMAGE_COMPENSATION',
@@ -507,14 +523,14 @@ export class IncidentsService {
           description:
             dto.resolution_note ||
             `${action === 'VEHICLE_LOST' ? 'Bồi thường xe thất lạc' : 'Bồi thường sự cố'}: ${existing.description}`,
-          due_date: debtDueDate(resolvedAt),
+          due_date: debtDueDate(resolvedAt, dueDays),
           status: 'UNPAID',
         },
       });
     }
 
     // [BE1-22] Có công nợ sự cố thì khóa khách như công nợ lúc trả xe
-    if (moneyOps.some((o) => o.table === 'receivable_debts')) {
+    if (moneyOps.some((o) => o.op === 'insert' && o.table === 'receivable_debts')) {
       moneyOps.push({
         op: 'update',
         table: 'customers',
@@ -583,34 +599,229 @@ export class IncidentsService {
   }
 
   /**
+   * [NV-04] Tìm lại được xe sau khi đã chốt mất: xe về trạm, khoản bồi thường chưa trả thì hủy,
+   * đã trả thì tạo khoản hoàn. Tiền thuê quá hạn giữ nguyên vì khách đã giữ xe tới lúc chốt.
+   */
+  async recoverVehicle(
+    incidentId: string,
+    dto: RecoverVehicleDto,
+    user?: AuditActor,
+  ): Promise<IncidentReport> {
+    const incident = await this.loadIncident(incidentId, user);
+    if (incident.status !== 'RESOLVED' || incident.resolution_type !== 'VEHICLE_LOST') {
+      throw new BadRequestException('Chỉ dùng cho xe đã chốt mất');
+    }
+    if (incident.vehicle_found_at) {
+      throw new BadRequestException('Xe này đã được ghi nhận tìm thấy trước đó');
+    }
+    const agreement: any = incident.agreement;
+    const item = findIncidentItem(incident, agreement?.items || []);
+    if (!item?.vehicle_id) {
+      throw new BadRequestException('Hồ sơ này không còn gắn với xe nào');
+    }
+
+    const branchId = resolveScopedBranchId(user, dto.branch_id);
+    if (!branchId) {
+      throw new BadRequestException('Chọn trạm nhận xe');
+    }
+    const lastOdometer = Math.max(
+      Number(item.checkout_odometer) || 0,
+      Number(incident.vehicle?.odometer) || 0,
+    );
+    if (dto.odometer < lastOdometer) {
+      throw new BadRequestException(
+        `Số ODO (${dto.odometer}) không được nhỏ hơn lần ghi gần nhất (${lastOdometer})`,
+      );
+    }
+    const photos = normalizeAndValidatePhotoPaths(dto.photos, INSPECTION_PHOTOS_BUCKET);
+    if (photos.length === 0) {
+      throw new BadRequestException('Cần ít nhất một ảnh của xe');
+    }
+
+    const client = this.supabaseService.getClient();
+    const nowIso = new Date().toISOString();
+    const vehicleStatus = dto.is_damaged ? 'MAINTENANCE' : 'CLEANING';
+    const compensation = await this.undoCompensation(incident, agreement, branchId, nowIso);
+
+    await applyWritePlan(client, [
+      {
+        op: 'update',
+        table: 'incident_reports',
+        label: 'vehicle found',
+        match: {
+          incident_id: incidentId,
+          status: 'RESOLVED',
+          resolution_type: 'VEHICLE_LOST',
+          vehicle_found_at: null,
+        },
+        min_rows: 1,
+        values: { vehicle_found_at: nowIso },
+      },
+      {
+        op: 'update',
+        table: 'vehicles',
+        label: 'vehicle back to branch',
+        // ADMIN có thể đã thanh lý xe trong lúc chưa tìm thấy
+        match: { vehicle_id: item.vehicle_id, status: { in: ['LOST', 'DECOMMISSIONED'] } },
+        min_rows: 1,
+        values: {
+          status: vehicleStatus,
+          current_branch_id: branchId,
+          odometer: dto.odometer,
+          updated_at: nowIso,
+        },
+      },
+      {
+        op: 'update',
+        table: 'rental_agreement_items',
+        match: { item_id: item.item_id },
+        values: {
+          checkin_odometer: dto.odometer,
+          checkin_photos: photos,
+          checkin_staff_id: user?.profile?.id || null,
+          actual_return_branch_id: branchId,
+          ...(dto.note && { checkin_condition: dto.note }),
+        },
+      },
+      ...compensation.ops,
+      auditLogOp({
+        user,
+        action: 'RECOVER_VEHICLE',
+        entityType: 'VEHICLE',
+        entityId: item.vehicle_id,
+        branchId,
+        before: { status: incident.vehicle?.status },
+        after: {
+          status: vehicleStatus,
+          odometer: dto.odometer,
+          incident_id: incidentId,
+          ...(compensation.cancelled > 0 && { cancelled_compensation: compensation.cancelled }),
+          ...(compensation.refunded > 0 && { refund_amount: compensation.refunded }),
+        },
+      }),
+    ]);
+
+    return this.findOne(incidentId, user);
+  }
+
+  /** [NV-04] Các bước bỏ khoản bồi thường của xe đã tìm lại: chưa trả thì hủy, đã trả thì hoàn. */
+  private async undoCompensation(
+    incident: IncidentReport,
+    agreement: any,
+    branchId: string,
+    nowIso: string,
+  ): Promise<{ ops: WritePlanOp[]; cancelled: number; refunded: number }> {
+    const client = this.supabaseService.getClient();
+    const { data, error } = await client
+      .from('receivable_debts')
+      .select('debt_id, amount, status')
+      .eq('incident_id', incident.incident_id)
+      .eq('debt_type', 'DAMAGE_COMPENSATION')
+      .in('status', ['UNPAID', 'PAID']);
+    if (error) {
+      throw new BadRequestException(`Không đọc được khoản bồi thường của hồ sơ: ${error.message}`);
+    }
+
+    const ops: WritePlanOp[] = [];
+    const cancelledIds: string[] = [];
+    let cancelled = 0;
+    let refunded = 0;
+    for (const debt of data || []) {
+      const amount = Number(debt.amount);
+      const unpaid = debt.status === 'UNPAID';
+      ops.push({
+        op: 'update',
+        table: 'receivable_debts',
+        label: 'compensation of found vehicle',
+        // Khoản nợ vừa được trả hoặc bị đảo ở nơi khác thì 409, để không hủy nhầm hay hoàn hai lần
+        match: { debt_id: debt.debt_id, status: debt.status },
+        min_rows: 1,
+        values: {
+          ...(unpaid && { status: 'CANCELLED', cancel_reason: 'Đã tìm lại xe' }),
+          updated_at: nowIso,
+        },
+      });
+      if (unpaid) {
+        cancelledIds.push(debt.debt_id);
+        cancelled += amount;
+      } else {
+        refunded += amount;
+        ops.push(
+          ...(await planAgreementRefund(client, amount, {
+            agreement_id: agreement.agreement_id,
+            debt_id: debt.debt_id,
+            branch_id: branchId,
+            reason: `REFUND_REQUIRED: Đã tìm lại xe (${incident.incident_id})`,
+          })),
+        );
+      }
+    }
+    if (cancelledIds.length > 0) {
+      ops.push(...(await this.unlockCustomerOps(agreement.customer_id, cancelledIds, nowIso)));
+    }
+    return { ops, cancelled, refunded };
+  }
+
+  /** Mở khóa khách khi ngoài các khoản vừa hủy không còn nợ nào. */
+  private async unlockCustomerOps(
+    customerId: string,
+    clearedDebtIds: string[],
+    nowIso: string,
+  ): Promise<WritePlanOp[]> {
+    if (await hasOtherUnpaidDebts(this.supabaseService.getClient(), customerId, clearedDebtIds)) {
+      return [];
+    }
+    return [
+      {
+        op: 'update',
+        table: 'customers',
+        match: { customer_id: customerId },
+        values: { is_restricted: false, updated_at: nowIso },
+      },
+    ];
+  }
+
+  /**
    * [NV-01] Phí trả trễ của xe phải dừng chuyến khi đã quá giờ hẹn trả.
    * Biên bản do nhân viên lập: tính tới lúc xảy ra sự cố, khách không chịu thời gian trạm chờ xử lý.
-   * Hồ sơ quá hạn tự mở: xe vẫn ở tay khách nên tính tới lúc xử lý.
+   * Hồ sơ quá hạn tự mở, hoặc xe chốt mất (NV-04): xe vẫn chưa về nên tính tới lúc xử lý.
    */
   private lateFeeAtIncident(
     incident: Partial<IncidentReport>,
     agreement: any,
     item: any,
     resolvedAt: Date,
+    vehicleLost: boolean,
   ): { hours: number; fee: number } {
     const stoppedAt =
-      incident.description === AUTO_OVERDUE_INCIDENT_DESCRIPTION
+      vehicleLost || AUTO_OVERDUE_INCIDENT_DESCRIPTIONS.includes(incident.description!)
         ? resolvedAt.getTime()
         : Math.min(resolvedAt.getTime(), new Date(incident.occurred_at!).getTime());
     const hours = Math.max(0, (stoppedAt - new Date(agreement.expected_return_at).getTime()) / HOUR_MS);
-    return { hours, fee: computeLateFee(Number(item.daily_price) || 0, hours) };
+    return {
+      hours,
+      fee: computeLateFee(Number(item.daily_price) || 0, hours, agreement.late_grace_hours ?? 2),
+    };
   }
 
   /**
    * [NV-01] Xe phải dừng vì lỗi kỹ thuật: phần tiền thuê chưa dùng trừ vào số còn thiếu trước,
-   * còn dư mới hoàn. Không bao giờ hoàn quá số khách đã trả thật cho phần thuê còn lại.
+   * rồi tới công nợ tiền thuê chưa thu, còn dư mới hoàn.
+   * Không bao giờ hoàn quá số khách đã trả thật cho phần thuê còn lại.
    */
   private async computeTechnicalFaultRefund(
     agreement: any,
     item: any,
     others: any[],
     resolvedAt: Date,
-  ): Promise<{ unused: number; remaining: number; refundAmount: number }> {
+  ): Promise<{
+    unused: number;
+    remaining: number;
+    refundAmount: number;
+    /** Công nợ tiền thuê được trừ, và số còn thiếu sau khi trừ. */
+    offsetDebts: any[];
+    debtLeft: number;
+  }> {
     const alreadyRefunded = others.some(
       (i) =>
         i.item_id === item.item_id &&
@@ -632,16 +843,89 @@ export class IncidentsService {
     });
     const owed = Math.max(0, Number(agreement.remaining_amount) || 0);
     const remaining = Math.max(0, owed - unused);
-    if (unused <= owed) return { unused, remaining, refundAmount: 0 };
+    if (unused <= owed) return { unused, remaining, refundAmount: 0, offsetDebts: [], debtLeft: 0 };
+
+    const { data: rentalDebts, error } = await this.supabaseService
+      .getClient()
+      .from('receivable_debts')
+      .select('*')
+      .eq('agreement_id', agreement.agreement_id)
+      .eq('debt_type', 'UNPAID_RENTAL')
+      .neq('status', 'CANCELLED');
+    if (error) {
+      throw new BadRequestException(`Không đọc được công nợ của hợp đồng: ${error.message}`);
+    }
+    const totalOf = (status: string): number =>
+      (rentalDebts || [])
+        .filter((d: any) => d.status === status)
+        .reduce((sum: number, d: any) => sum + Number(d.amount || 0), 0);
+    const unpaidDebt = totalOf('UNPAID');
+    const surplus = unused - owed;
 
     const netRental =
       Number(agreement.total_rental_amount || 0) - Number(agreement.discount_amount || 0);
-    const paid = await this.computeAgreementPaidAmount(agreement.agreement_id, netRental - owed);
+    const paid = await this.computeAgreementPaidAmount(
+      agreement.agreement_id,
+      totalOf('PAID'),
+      netRental - owed - unpaidDebt,
+    );
     return {
       unused,
       remaining,
-      refundAmount: Math.max(0, Math.round(Math.min(unused - owed, paid - (netRental - unused)))),
+      refundAmount: Math.max(
+        0,
+        Math.round(Math.min(surplus - unpaidDebt, paid - (netRental - unused))),
+      ),
+      offsetDebts: (rentalDebts || []).filter((d: any) => d.status === 'UNPAID'),
+      debtLeft: Math.max(0, Math.round(unpaidDebt - surplus)),
     };
+  }
+
+  /**
+   * Trừ phần tiền thuê chưa dùng vào công nợ tiền thuê: hủy khoản cũ, còn thiếu thì ghi khoản mới
+   * với số còn lại (số tiền của một khoản nợ không được sửa).
+   */
+  private async offsetRentalDebtOps(
+    customerId: string,
+    { offsetDebts, debtLeft }: { offsetDebts: any[]; debtLeft: number },
+    nowIso: string,
+  ): Promise<WritePlanOp[]> {
+    if (offsetDebts.length === 0) return [];
+    const ops: WritePlanOp[] = offsetDebts.map((debt) => ({
+      op: 'update',
+      table: 'receivable_debts',
+      label: 'offset unpaid rental debt',
+      match: { debt_id: debt.debt_id, status: 'UNPAID' },
+      min_rows: 1,
+      values: {
+        status: 'CANCELLED',
+        cancel_reason: 'Trừ vào tiền thuê chưa dùng của xe lỗi kỹ thuật',
+        updated_at: nowIso,
+      },
+    }));
+    if (debtLeft > 0) {
+      const [debt] = offsetDebts;
+      ops.push({
+        op: 'insert',
+        table: 'receivable_debts',
+        values: {
+          customer_id: debt.customer_id,
+          agreement_id: debt.agreement_id,
+          branch_id: debt.branch_id,
+          source: 'RULE',
+          debt_type: 'UNPAID_RENTAL',
+          amount: debtLeft,
+          due_date: debt.due_date,
+          description: 'Tiền thuê còn thiếu, đã trừ phần chưa dùng của xe lỗi kỹ thuật',
+          status: 'UNPAID',
+        },
+      });
+      return ops;
+    }
+    return [
+      ...ops,
+      ...(await this.unlockCustomerOps(customerId, offsetDebts.map((d) => d.debt_id), nowIso)),
+    ];
   }
 
   /** Các biên bản khác của cùng hợp đồng. Lỗi đọc thì báo lỗi, không coi như "không còn sự cố nào". */
@@ -694,11 +978,12 @@ export class IncidentsService {
   /**
    * [BE1-22] Số tiền khách đã trả thực tế: DEPOSIT + RENTAL_PAYMENT thành công, trừ khoản hoàn
    * (đã chuyển hoặc đang chờ chuyển) và khoản đảo; đảo một khoản hoàn thì cộng lại.
-   * Tiền thuê còn thiếu đã chuyển thành công nợ cũng tính là đã trả, vì khách vẫn phải trả khoản nợ đó.
+   * Tiền thuê còn thiếu đã chuyển thành công nợ chỉ tính là đã trả khi khoản nợ đó đã thu (`paidDebtAmount`).
    * Không có giao dịch nào thì dùng số suy ra từ hợp đồng.
    */
   private async computeAgreementPaidAmount(
     agreementId: string,
+    paidDebtAmount: number,
     fallbackAmount: number,
   ): Promise<number> {
     const client = this.supabaseService.getClient();
@@ -735,17 +1020,7 @@ export class IncidentsService {
       return Math.max(0, fallbackAmount);
     }
 
-    const { data: debts, error: debtError } = await client
-      .from('receivable_debts')
-      .select('amount')
-      .eq('agreement_id', agreementId)
-      .eq('debt_type', 'UNPAID_RENTAL')
-      .neq('status', 'CANCELLED');
-    if (debtError) {
-      throw new BadRequestException(`Không đọc được công nợ của hợp đồng: ${debtError.message}`);
-    }
-    for (const debt of debts || []) net += Number(debt.amount || 0);
-    return Math.max(0, Math.round(net));
+    return Math.max(0, Math.round(net + paidDebtAmount));
   }
 
   /** Xóa biên bản xong: xe còn ở ngoài mà không còn sự cố nào mở thì hợp đồng trở lại đang thuê. */

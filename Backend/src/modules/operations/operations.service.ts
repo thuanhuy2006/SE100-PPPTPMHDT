@@ -13,6 +13,7 @@ import { DebtsService } from '../debts/debts.service';
 import { SignedUploadUrlResponse } from '@shared/types';
 import { assertBranchAccess, BranchScopedUser } from '../../core/auth/branch-scope.helper';
 import { applyWritePlan, WritePlanOp } from '../../core/supabase/write-plan';
+import { auditLogOp } from '../audit-logs/audit-log.op';
 import { agreementLock, canReceiveAtAnyBranch } from '../rental-agreements/agreement-progress';
 import { validateCustomerLegalAndLicenseEligibility } from '../rental-agreements/rental-domain.engine';
 import {
@@ -382,7 +383,28 @@ export class OperationsService {
     };
 
     // 3. Execute all checkout mutations atomically in a single DB transaction
-    await applyWritePlan(client, [agreementOp, ...itemOps, ...vehicleOps, customerOp]);
+    await applyWritePlan(client, [
+      agreementOp,
+      ...itemOps,
+      ...vehicleOps,
+      customerOp,
+      auditLogOp({
+        user: callerUser,
+        action: 'HANDOVER_VEHICLE',
+        entityType: 'RENTAL_AGREEMENT',
+        entityId: dto.agreement_id,
+        branchId: agreement.pickup_branch_id,
+        before: { status: agreement.status },
+        after: {
+          status: agreementValues.status,
+          items: requestItems.map((item) => ({
+            item_id: item.item_id,
+            vehicle_id: item.vehicle_id ?? dbItems.find((i: any) => i.item_id === item.item_id).vehicle_id,
+            checkout_odometer: item.checkout_odometer,
+          })),
+        },
+      }),
+    ]);
 
     return {
       success: true,

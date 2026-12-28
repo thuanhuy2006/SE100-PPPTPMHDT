@@ -9,6 +9,7 @@ import { IncidentsService } from './incidents.service';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { RentalAgreementsService } from '../rental-agreements/rental-agreements.service';
 import { DebtsService } from '../debts/debts.service';
+import { SystemSettingsService } from '../system-settings/system-settings.service';
 
 function makeQueryChain(result: any, calls: any[] = []) {
   const chain: any = {};
@@ -46,6 +47,7 @@ describe('IncidentsService (BE1-06)', () => {
         { provide: SupabaseService, useValue: mockSupabaseService },
         { provide: RentalAgreementsService, useValue: mockRentalService },
         { provide: DebtsService, useValue: mockDebtsService },
+        { provide: SystemSettingsService, useValue: { get: async () => ({ debt_due_days: 7 }) } },
       ],
     }).compile();
 

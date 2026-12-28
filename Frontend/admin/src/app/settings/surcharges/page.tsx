@@ -8,7 +8,7 @@ import {
   updateSurchargePolicy,
 } from '@/services/settings.service';
 import { fetchBranches } from '@/services/branch.service';
-import { getAdminUser } from '@/services/api-client';
+import { getAdminUser, getLockedBranchId } from '@/services/api-client';
 import { StatusBadge } from '@/lib/labels';
 import Modal from '@/components/Modal';
 import RowActionMenu from '@/components/RowActionMenu';
@@ -29,6 +29,7 @@ export default function SurchargesSettingsPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [ownBranchId, setOwnBranchId] = useState<string | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<SurchargePolicy | null>(null);
@@ -59,8 +60,11 @@ export default function SurchargesSettingsPage() {
 
   useEffect(() => {
     setIsAdmin(getAdminUser()?.role === 'ADMIN');
+    setOwnBranchId(getLockedBranchId());
     loadData();
   }, []);
+
+  const canEditPolicy = (p: SurchargePolicy) => isAdmin || (!!ownBranchId && p.branch_id === ownBranchId);
 
   const openCreateModal = () => {
     setEditing(null);
@@ -199,7 +203,9 @@ export default function SurchargesSettingsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-hairline">
-              {policies.map((p) => (
+              {policies.map((p) => {
+                const editable = canEditPolicy(p);
+                return (
                 <tr key={p.policy_id} className="hover:bg-surface-soft/60 transition-colors">
                   <td className="px-3 py-3 text-left whitespace-nowrap">
                     <span className="inline-block font-mono text-xs text-ink font-semibold bg-surface-soft border border-border-strong px-2 py-0.5 rounded-xs">
@@ -213,15 +219,21 @@ export default function SurchargesSettingsPage() {
                   <td className="px-3 py-3 text-xs text-ink whitespace-nowrap">{CATEGORY_LABELS[p.category]}</td>
                   <td className="px-3 py-3 text-xs text-ink">{branchLabel(p.branch_id)}</td>
                   <td className="px-3 py-3 text-xs text-right whitespace-nowrap">
-                    <input
-                      type="number"
-                      min={0}
-                      value={amounts[p.policy_id] ?? p.amount}
-                      onChange={(e) =>
-                        setAmounts((prev) => ({ ...prev, [p.policy_id]: Number(e.target.value) }))
-                      }
-                      className="w-28 h-8 px-2 border border-hairline rounded-xs text-right font-mono tabular-nums text-ink bg-canvas"
-                    />
+                    {editable ? (
+                      <input
+                        type="number"
+                        min={0}
+                        value={amounts[p.policy_id] ?? p.amount}
+                        onChange={(e) =>
+                          setAmounts((prev) => ({ ...prev, [p.policy_id]: Number(e.target.value) }))
+                        }
+                        className="w-28 h-8 px-2 border border-hairline rounded-xs text-right font-mono tabular-nums text-ink bg-canvas"
+                      />
+                    ) : (
+                      <span className="font-mono tabular-nums text-ink">
+                        {Number(p.amount).toLocaleString('vi-VN')}
+                      </span>
+                    )}
                     <span className="ml-1.5 text-subtle">
                       {p.charge_type === 'PERCENT_DAILY_PRICE' ? '% ngày' : 'đ'}
                     </span>
@@ -244,35 +256,40 @@ export default function SurchargesSettingsPage() {
                     />
                   </td>
                   <td className="px-3 py-3 text-xs text-right whitespace-nowrap">
-                    <RowActionMenu
-                      header={p.policy_code}
-                      ariaLabel={`Thao tác biểu phí ${p.policy_code}`}
-                      items={[
-                        {
-                          key: 'save',
-                          label: 'Lưu mức phí mới',
-                          icon: <Save className="w-3.5 h-3.5 shrink-0" />,
-                          variant: 'primary',
-                          onClick: () => handleSaveInline(p),
-                        },
-                        {
-                          key: 'edit',
-                          label: 'Sửa chi tiết chính sách',
-                          icon: <Pencil className="w-3.5 h-3.5 shrink-0" />,
-                          onClick: () => openEditModal(p),
-                        },
-                        {
-                          key: 'toggle',
-                          label: p.is_active ? 'Tạm ngưng áp dụng' : 'Kích hoạt áp dụng',
-                          icon: <Power className="w-3.5 h-3.5 shrink-0" />,
-                          variant: p.is_active ? 'warning' : 'success',
-                          onClick: () => handleToggleActive(p),
-                        },
-                      ]}
-                    />
+                    {editable ? (
+                      <RowActionMenu
+                        header={p.policy_code}
+                        ariaLabel={`Thao tác biểu phí ${p.policy_code}`}
+                        items={[
+                          {
+                            key: 'save',
+                            label: 'Lưu mức phí mới',
+                            icon: <Save className="w-3.5 h-3.5 shrink-0" />,
+                            variant: 'primary',
+                            onClick: () => handleSaveInline(p),
+                          },
+                          {
+                            key: 'edit',
+                            label: 'Sửa chi tiết chính sách',
+                            icon: <Pencil className="w-3.5 h-3.5 shrink-0" />,
+                            onClick: () => openEditModal(p),
+                          },
+                          {
+                            key: 'toggle',
+                            label: p.is_active ? 'Tạm ngưng áp dụng' : 'Kích hoạt áp dụng',
+                            icon: <Power className="w-3.5 h-3.5 shrink-0" />,
+                            variant: p.is_active ? 'warning' : 'success',
+                            onClick: () => handleToggleActive(p),
+                          },
+                        ]}
+                      />
+                    ) : (
+                      <span className="text-subtle px-2">--</span>
+                    )}
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
