@@ -3,19 +3,21 @@
 // function tự kiểm tra người gọi: chỉ nhận khóa service_role / secret của project (Backend đang giữ).
 import nodemailer from 'npm:nodemailer@6.9.16';
 
-function serverKeys(): string[] {
-  let secretKeys: string[] = [];
-  try {
-    secretKeys = Object.values(JSON.parse(Deno.env.get('SUPABASE_SECRET_KEYS') ?? '{}'));
-  } catch {
-    // Project chưa có khóa kiểu mới
-  }
-  return [Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '', ...secretKeys].filter(Boolean);
+/** Khóa có quyền quản trị không: chỉ khóa service_role / secret gọi được Auth Admin API. */
+async function isServerKey(key: string): Promise<boolean> {
+  if (!key) return false;
+  const res = await fetch(`${Deno.env.get('SUPABASE_URL')}/auth/v1/admin/users?page=1&per_page=1`, {
+    headers: { apikey: key, Authorization: `Bearer ${key}` },
+  });
+  await res.body?.cancel();
+  if (!res.ok) console.warn(`Từ chối người gọi: Auth Admin API trả ${res.status}`);
+  return res.ok;
 }
 
 Deno.serve(async (req) => {
   if (req.method !== 'POST') return Response.json({ error: 'Method not allowed' }, { status: 405 });
-  if (!serverKeys().includes(req.headers.get('apikey') ?? '')) {
+  const bearer = (req.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '');
+  if (!(await isServerKey(req.headers.get('apikey') || bearer))) {
     return Response.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
