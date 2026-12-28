@@ -146,7 +146,7 @@ export async function confirmAgreementDeposit(
       created_at: new Date().toISOString(),
     });
     saveDemoDb(db);
-    return { success: true, message: 'Đã xác nhận tiền cọc 30%' };
+    return { success: true, message: 'Đã xác nhận tiền cọc' };
   }
   let depositAmount = amount;
   if (depositAmount === undefined) {
@@ -162,7 +162,7 @@ export async function confirmAgreementDeposit(
       amount: depositAmount,
     }),
   });
-  return { success: true, message: 'Đã xác nhận tiền cọc 30%' };
+  return { success: true, message: 'Đã xác nhận tiền cọc' };
 }
 
 /**
@@ -214,7 +214,7 @@ export async function recordAgreementPayment(params: {
 /**
  * [FE-ADMIN-02] Tao hop dong Walk-in tai quay qua POST /rental-agreements/booking.
  * immediate_checkout = true: khong coc, hop dong CONFIRMED, thu 100% truoc khi giao xe.
- * immediate_checkout = false: giu cho, thu coc 30%.
+ * immediate_checkout = false: giu cho, thu coc theo cấu hình.
  */
 export async function createWalkInBooking(dto: CreateBookingDto): Promise<BookingResponse> {
   if (IS_DEMO_MODE) {
@@ -275,12 +275,13 @@ export async function createWalkInDemoAgreement(params: {
   model_id: string;
   vehicle_id?: string;
   rental_days: number;
+  deposit_rate_percent?: number;
 }): Promise<RentalAgreement> {
   const db = loadDemoDb();
   const model = db.vehicleModels.find((m) => m.model_id === params.model_id);
   const dailyPrice = model?.daily_rent_price || 150000;
   const total = dailyPrice * Math.max(1, params.rental_days);
-  const deposit = Math.round(total * 0.3);
+  const deposit = Math.round((total * (params.deposit_rate_percent ?? 30)) / 100);
   const now = new Date();
   const ret = new Date(now.getTime() + Math.max(1, params.rental_days) * 86_400_000);
   const agId = makeDemoId('ag');

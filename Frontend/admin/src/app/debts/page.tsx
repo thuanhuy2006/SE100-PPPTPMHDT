@@ -20,6 +20,7 @@ import {
   fetchDebtSummary,
   settleDebt,
   createDebt,
+  fetchTrafficFineFee,
   updateDebt,
   cancelDebt,
   scanTrafficFines,
@@ -76,18 +77,24 @@ export default function DebtsAdminPage() {
   const [customerId, setCustomerId] = useState('');
   const [debtType, setDebtType] = useState<EnteredDebtType>('DAMAGE_COMPENSATION');
   const [amount, setAmount] = useState(200000);
+  // [NV-06] null: chưa đọc được phí xử lý phạt nguội
+  const [fineFee, setFineFee] = useState<number | null>(null);
   const [dueDate, setDueDate] = useState('');
   const [description, setDescription] = useState('');
+  const [violationId, setViolationId] = useState('');
+  const [violatedAt, setViolatedAt] = useState('');
   const [saving, setSaving] = useState(false);
-  // [FE-ADMIN-19] Hợp đồng liên quan và ảnh bằng chứng của khoản nhập tay
+  // [FE-ADMIN-19] Hợp đồng liên quan, xe trong hợp đồng và ảnh bằng chứng của khoản nhập tay
   const [agreements, setAgreements] = useState<RentalAgreement[]>([]);
   const [agreementId, setAgreementId] = useState('');
+  const [itemId, setItemId] = useState('');
   const [evidence, setEvidence] = useState('');
   const [photoBusy, setPhotoBusy] = useState(false);
 
   useEffect(() => {
     setAgreements([]);
     setAgreementId('');
+    setItemId('');
     setEvidence('');
     if (!modalOpen || editing || !customerId) return;
     let stale = false;
@@ -102,6 +109,19 @@ export default function DebtsAdminPage() {
       stale = true;
     };
   }, [modalOpen, editing, customerId]);
+
+  const isNewFine = modalOpen && !editing && debtType === 'TRAFFIC_FINE';
+  useEffect(() => {
+    if (!isNewFine) return;
+    let stale = false;
+    setFineFee(null);
+    fetchTrafficFineFee()
+      .then((fee) => !stale && setFineFee(fee))
+      .catch((err: any) => !stale && toast.error('Không đọc được phí xử lý phạt nguội', err.message));
+    return () => {
+      stale = true;
+    };
+  }, [isNewFine]);
 
   const handlePickEvidence = async (file?: File) => {
     if (!file) return;
@@ -123,7 +143,13 @@ export default function DebtsAdminPage() {
         fetchDebtSummary(),
         fetchCustomers(),
       ]);
-      setDebts(debtList || []);
+      const custById = new Map((custList || []).map((c) => [c.customer_id, c]));
+      setDebts(
+        (debtList || []).map((d) => ({
+          ...d,
+          customer: d.customer || custById.get(d.customer_id),
+        })),
+      );
       setSummary(debtSummary);
       setCustomers(custList || []);
     } catch (err: any) {
@@ -140,10 +166,13 @@ export default function DebtsAdminPage() {
   const openCreateModal = () => {
     setEditing(null);
     setCustomerId('');
+    setItemId('');
     setDebtType('DAMAGE_COMPENSATION');
     setAmount(200000);
-    setDueDate(new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10));
+    setDueDate('');
     setDescription('');
+    setViolationId('');
+    setViolatedAt('');
     setModalOpen(true);
   };
 
@@ -162,19 +191,31 @@ export default function DebtsAdminPage() {
         await updateDebt(editing.debt_id, { description: description.trim() });
         toast.success('Đã sửa mô tả khoản công nợ');
       } else {
-        await createDebt({
+        const created = await createDebt({
           customer_id: customerId,
           agreement_id: agreementId || undefined,
+          item_id: itemId || undefined,
           evidence_url: evidence || undefined,
           debt_type: debtType,
           amount: Number(amount),
           due_date: dueDate || undefined,
           description: description.trim() || undefined,
+          provider_violation_id: debtType === 'TRAFFIC_FINE' ? violationId.trim() || undefined : undefined,
+          violated_at:
+            debtType === 'TRAFFIC_FINE' && violatedAt ? new Date(violatedAt).toISOString() : undefined,
         });
-        toast.success('Đã ghi nhận khoản công nợ mới', 'Khách hàng sẽ tự động bị tạm khóa đến khi tất toán.');
+        toast.success(
+          `Đã ghi nhận khoản nợ ${Number(created.amount).toLocaleString('vi-VN')} đ`,
+          'Khách hàng sẽ tự động bị tạm khóa đến khi tất toán.',
+        );
       }
       setModalOpen(false);
-      loadData();
+      // Khoản mới tạo luôn ở trạng thái UNPAID: đang lọc "Đã thanh toán" thì chuyển sang "Tất cả" để thấy ngay
+      if (!editing && statusFilter === 'PAID') {
+        setStatusFilter('ALL');
+      } else {
+        loadData();
+      }
     } catch (err: any) {
       toast.error('Không thể lưu công nợ', err.message);
     } finally {
@@ -195,6 +236,7 @@ export default function DebtsAdminPage() {
       }
       setScanResult({ ...res, at: new Date().toISOString(), plate });
       const summaryText = `Đã quét ${res.scannedVehicles} xe, phát hiện ${res.violationsFound} vi phạm, tạo ${res.debtsCreated} công nợ mới.`;
+      if (res.missingAmount) toast.warning('Có vi phạm cần nhập công nợ bằng tay', res.message);
       if (res.debtsCreated > 0) {
         toast.warning('Phát hiện vi phạm phạt nguội mới', summaryText);
       } else {
@@ -243,6 +285,10 @@ export default function DebtsAdminPage() {
       setCancelling(false);
     }
   };
+
+  const selectedAgreement = agreements.find((ag) => ag.agreement_id === agreementId);
+  const selectedAgreementItems = selectedAgreement?.items || [];
+  const needFineTimestamp = isNewFine && !violationId.trim();
 
   const filteredDebts = debts.filter((d) => {
     if (!searchQuery.trim()) return true;
@@ -317,6 +363,7 @@ export default function DebtsAdminPage() {
           <span className={scanResult.debtsCreated > 0 ? 'text-danger' : ''}>
             Công nợ mới: <b className="font-mono">{scanResult.debtsCreated}</b>
           </span>
+          {!!scanResult.missingAmount && <span className="text-warning">{scanResult.message}</span>}
           <button onClick={() => setScanResult(null)} className="ml-auto text-subtle hover:text-ink" aria-label="Đóng">
             <X className="w-4 h-4" />
           </button>
@@ -556,7 +603,7 @@ export default function DebtsAdminPage() {
       <Modal open={modalOpen} onClose={() => setModalOpen(false)} closeDisabled={saving} maxWidthClass="max-w-md">
         <form
           onSubmit={handleSaveDebt}
-          className="bg-canvas border border-hairline rounded-lg w-full p-6 space-y-4 shadow-overlay"
+          className="bg-canvas border border-hairline rounded-lg w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-overlay"
         >
           <div className="flex items-center justify-between pb-3 border-b border-hairline">
             <h3 className="text-base font-medium text-ink">
@@ -593,20 +640,26 @@ export default function DebtsAdminPage() {
                 </div>
                 <div>
                   <label htmlFor="debt-agreement" className="block font-medium text-muted mb-1">
-                    Hợp đồng liên quan{role === 'ADMIN' ? '' : ' *'}
+                    Hợp đồng liên quan{role !== 'ADMIN' || needFineTimestamp ? ' *' : ''}
                   </label>
                   <select
                     id="debt-agreement"
-                    required={role !== 'ADMIN'}
+                    required={role !== 'ADMIN' || needFineTimestamp}
                     disabled={!customerId}
                     value={agreementId}
                     onChange={(e) => {
-                      setAgreementId(e.target.value);
-                      if (!e.target.value) setEvidence('');
+                      const nextId = e.target.value;
+                      setAgreementId(nextId);
+                      const nextAg = agreements.find((ag) => ag.agreement_id === nextId);
+                      const items = nextAg?.items || [];
+                      setItemId(items.length === 1 ? items[0].item_id : '');
+                      if (!nextId) setEvidence('');
                     }}
                     className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas disabled:opacity-60"
                   >
-                    <option value="">{role === 'ADMIN' ? 'Không gắn hợp đồng' : 'Chọn hợp đồng'}</option>
+                    <option value="">
+                      {role === 'ADMIN' && !needFineTimestamp ? 'Không gắn hợp đồng' : 'Chọn hợp đồng'}
+                    </option>
                     {agreements.map((ag) => (
                       <option key={ag.agreement_id} value={ag.agreement_id}>
                         #{ag.agreement_id.slice(0, 8).toUpperCase()} · {shortDate(ag.expected_pickup_at)} đến{' '}
@@ -615,6 +668,30 @@ export default function DebtsAdminPage() {
                     ))}
                   </select>
                 </div>
+                {agreementId && selectedAgreementItems.length > 0 && (
+                  <div>
+                    <label htmlFor="debt-item" className="block font-medium text-muted mb-1">
+                      Xe trong hợp đồng{needFineTimestamp && selectedAgreementItems.length > 1 ? ' *' : ''}
+                    </label>
+                    <select
+                      id="debt-item"
+                      required={needFineTimestamp && selectedAgreementItems.length > 1}
+                      value={itemId}
+                      onChange={(e) => setItemId(e.target.value)}
+                      className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
+                    >
+                      <option value="">
+                        {selectedAgreementItems.length > 1 ? 'Chọn xe liên quan' : 'Tự gắn xe duy nhất'}
+                      </option>
+                      {selectedAgreementItems.map((it) => (
+                        <option key={it.item_id} value={it.item_id}>
+                          {it.vehicle?.license_plate || 'Chưa gán biển số'} ·{' '}
+                          {it.model?.model_name || it.item_id.slice(0, 8)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block font-medium text-muted mb-1">Loại công nợ</label>
@@ -629,8 +706,11 @@ export default function DebtsAdminPage() {
                     </select>
                   </div>
                   <div>
-                    <label className="block font-medium text-muted mb-1">Số tiền (VNĐ) *</label>
+                    <label htmlFor="debt-amount" className="block font-medium text-muted mb-1">
+                      {isNewFine ? 'Tiền phạt (VNĐ) *' : 'Số tiền (VNĐ) *'}
+                    </label>
                     <input
+                      id="debt-amount"
                       type="number"
                       min={1000}
                       step={1000}
@@ -641,14 +721,69 @@ export default function DebtsAdminPage() {
                     />
                   </div>
                 </div>
+                {isNewFine && (
+                  <dl className="p-3 rounded-sm bg-surface-soft border border-hairline space-y-1">
+                    <div className="flex justify-between text-muted">
+                      <dt>Phí xử lý</dt>
+                      <dd className="font-mono tabular-nums">
+                        {fineFee === null ? 'Chưa có' : `${fineFee.toLocaleString('vi-VN')} đ`}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between font-medium text-ink">
+                      <dt>Khách phải trả</dt>
+                      <dd className="font-mono tabular-nums">
+                        {fineFee === null ? 'Chưa tính được' : `${(amount + fineFee).toLocaleString('vi-VN')} đ`}
+                      </dd>
+                    </div>
+                  </dl>
+                )}
+                {isNewFine && (
+                  <>
+                    <div>
+                      <label htmlFor="debt-violation-id" className="block font-medium text-muted mb-1">
+                        Mã vi phạm
+                      </label>
+                      <input
+                        id="debt-violation-id"
+                        maxLength={150}
+                        value={violationId}
+                        onChange={(e) => setViolationId(e.target.value)}
+                        className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
+                      />
+                      <p className="mt-1 text-[11px] text-subtle">
+                        Nhập mã trong thông báo quét để hệ thống không ghi nợ vi phạm này lần nữa.
+                      </p>
+                    </div>
+                    <div>
+                      <label htmlFor="debt-violated-at" className="block font-medium text-muted mb-1">
+                        Thời điểm vi phạm{needFineTimestamp ? ' *' : ''}
+                      </label>
+                      <input
+                        id="debt-violated-at"
+                        type="datetime-local"
+                        required={needFineTimestamp}
+                        value={violatedAt}
+                        onChange={(e) => setViolatedAt(e.target.value)}
+                        className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
+                      />
+                      <p className="mt-1 text-[11px] text-subtle">
+                        Bắt buộc khi không có mã vi phạm để hệ thống đối chiếu trùng theo xe và thời điểm.
+                      </p>
+                    </div>
+                  </>
+                )}
                 <div>
-                  <label className="block font-medium text-muted mb-1">Hạn thanh toán</label>
+                  <label htmlFor="debt-due-date" className="block font-medium text-muted mb-1">
+                    Hạn thanh toán
+                  </label>
                   <input
+                    id="debt-due-date"
                     type="date"
                     value={dueDate}
                     onChange={(e) => setDueDate(e.target.value)}
                     className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
                   />
+                  <p className="mt-1 text-[11px] text-subtle">Để trống thì lấy hạn theo cấu hình hệ thống.</p>
                 </div>
               </>
             )}
@@ -712,7 +847,7 @@ export default function DebtsAdminPage() {
             </button>
             <button
               type="submit"
-              disabled={saving || photoBusy}
+              disabled={saving || photoBusy || (isNewFine && fineFee === null)}
               className="h-9 px-4 rounded-md bg-primary text-on-primary text-xs font-medium disabled:opacity-60"
             >
               {saving ? 'Đang lưu...' : editing ? 'Lưu thay đổi' : 'Ghi nhận nợ'}

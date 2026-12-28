@@ -122,6 +122,12 @@ export async function createDebt(dto: CreateDebtDto): Promise<ReceivableDebt> {
   });
 }
 
+/** [NV-06] Phí xử lý sẽ cộng vào khoản phạt nguội nhập tay. */
+export async function fetchTrafficFineFee(): Promise<number> {
+  const { processing_fee } = await adminApiClient<{ processing_fee: number }>('/debts/traffic-fine-fee');
+  return processing_fee;
+}
+
 /** [NV-01] Chỉ sửa được mô tả của khoản nợ chưa thu. */
 export async function updateDebt(debtId: string, dto: UpdateDebtDto): Promise<ReceivableDebt> {
   return adminApiClient<ReceivableDebt>(`/debts/${debtId}`, {

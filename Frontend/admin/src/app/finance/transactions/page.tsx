@@ -126,7 +126,7 @@ export default function FinanceTransactionsPage() {
             Nhật ký giao dịch tài chính
           </h1>
           <p className="text-sm text-muted mt-0.5">
-            Theo dõi dòng tiền đặt cọc 30%, thanh toán thuê xe, phụ thu, thu hồi công nợ và giao dịch đảo
+            Theo dõi dòng tiền đặt cọc, thanh toán thuê xe, phụ thu, thu hồi công nợ và giao dịch đảo
           </p>
         </div>
         <button

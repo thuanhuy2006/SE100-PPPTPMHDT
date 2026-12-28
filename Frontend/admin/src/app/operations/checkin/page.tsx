@@ -63,6 +63,7 @@ export default function CheckinWizardPage() {
   const [searchedFor, setSearchedFor] = useState<string | null>(null);
   const [results, setResults] = useState<ReturnableAgreement[]>([]);
   const [listError, setListError] = useState<string | null>(null);
+  const [linkError, setLinkError] = useState<string | null>(null);
 
   const [agreement, setAgreement] = useState<ReturnableAgreement | null>(null);
   const [inspection, setInspection] = useState<AgreementInspection | null>(null);
@@ -72,6 +73,7 @@ export default function CheckinWizardPage() {
   // MANAGER và STAFF luôn nhận xe về trạm mình; ADMIN phải chọn trạm
   const [isAdmin, setIsAdmin] = useState(false);
   const [branches, setBranches] = useState<Branch[]>([]);
+  const [branchesError, setBranchesError] = useState<string | null>(null);
   const [branchId, setBranchId] = useState('');
   const [policies, setPolicies] = useState<SurchargePolicy[]>([]);
   const [policiesError, setPoliciesError] = useState<string | null>(null);
@@ -130,8 +132,16 @@ export default function CheckinWizardPage() {
     } else {
       setIsAdmin(true);
       fetchBranches()
-        .then(setBranches)
-        .catch(() => setBranches([]));
+        .then((list) => {
+          setBranches(list);
+          setBranchesError(null);
+        })
+        .catch((err: any) => {
+          setBranches([]);
+          const msg = err?.message || 'Không tải được danh sách chi nhánh.';
+          setBranchesError(msg);
+          toast.error('Không tải được danh sách trạm', msg);
+        });
     }
     loadOwnList();
 
@@ -141,10 +151,23 @@ export default function CheckinWizardPage() {
       fetchReturnableAgreements(id)
         .then((list) => {
           const found = list.find((a) => a.agreement_id === id);
-          if (found) selectAgreement(found);
+          if (found) {
+            setLinkError(null);
+            selectAgreement(found);
+          } else {
+            const msg = `Không tìm thấy hợp đồng #${id.slice(0, 8).toUpperCase()} còn xe đang thuê để nhận lại.`;
+            setLinkError(msg);
+            toast.warning('Không mở được hợp đồng', msg);
+          }
         })
-        .catch(() => undefined);
+        .catch((err: any) => {
+          const msg = err?.message || 'Không tải được hợp đồng từ liên kết.';
+          setLinkError(msg);
+          toast.error('Không mở được hợp đồng', msg);
+        });
     }
+    // toast khong on dinh giua cac lan render -> khong dua vao deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadOwnList, selectAgreement]);
 
   const handleSearch = async (e: React.FormEvent) => {
@@ -437,6 +460,7 @@ export default function CheckinWizardPage() {
             </p>
           </form>
 
+          {linkError && <AlertBanner variant="danger">{linkError}</AlertBanner>}
           {listError && <AlertBanner variant="danger">{listError}</AlertBanner>}
 
           <div className="pt-4 border-t border-hairline space-y-3">
@@ -509,21 +533,28 @@ export default function CheckinWizardPage() {
           </div>
 
           {isAdmin && (
-            <label className="block space-y-1">
-              <span className="block text-xs font-medium text-muted">Trạm nhận xe *</span>
-              <select
-                value={branchId}
-                onChange={(e) => setBranchId(e.target.value)}
-                className="w-full h-10 px-3 border border-hairline rounded-sm text-sm text-ink bg-canvas"
-              >
-                <option value="">Chọn trạm đang nhận xe</option>
-                {branches.map((b) => (
-                  <option key={b.branch_id} value={b.branch_id}>
-                    {b.branch_name}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <div className="space-y-2">
+              <label className="block space-y-1">
+                <span className="block text-xs font-medium text-muted">Trạm nhận xe *</span>
+                <select
+                  value={branchId}
+                  onChange={(e) => setBranchId(e.target.value)}
+                  className="w-full h-10 px-3 border border-hairline rounded-sm text-sm text-ink bg-canvas"
+                >
+                  <option value="">Chọn trạm đang nhận xe</option>
+                  {branches.map((b) => (
+                    <option key={b.branch_id} value={b.branch_id}>
+                      {b.branch_name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {branchesError && (
+                <AlertBanner variant="danger" title="Không tải được danh sách chi nhánh">
+                  {branchesError}
+                </AlertBanner>
+              )}
+            </div>
           )}
 
           <fieldset className="space-y-3">
@@ -639,10 +670,14 @@ export default function CheckinWizardPage() {
             </h2>
             {preview && (
               <span
-                className={`text-xs ${preview.late_hours > 2 ? 'text-danger font-medium' : 'text-muted'}`}
+                className={`text-xs ${
+                  preview.late_hours > preview.late_grace_hours ? 'text-danger font-medium' : 'text-muted'
+                }`}
               >
                 {preview.late_hours > 0
-                  ? `Trễ ${formatLate(preview.late_hours)}. Trễ tới 2 giờ không tính phí.`
+                  ? preview.late_grace_hours > 0
+                    ? `Trễ ${formatLate(preview.late_hours)}. Trễ tới ${preview.late_grace_hours} giờ không tính phí.`
+                    : `Trễ ${formatLate(preview.late_hours)}. Hợp đồng không có ân hạn trả trễ.`
                   : 'Trả đúng hạn'}
               </span>
             )}

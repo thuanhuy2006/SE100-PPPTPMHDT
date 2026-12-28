@@ -15,8 +15,10 @@ import {
   Pencil,
   Trash2,
   MapPin,
+  RotateCcw,
 } from 'lucide-react';
 import type {
+  Branch,
   IncidentFaultParty,
   IncidentReport,
   IncidentResolutionType,
@@ -31,9 +33,11 @@ import {
   createIncident,
   updateIncident,
   resolveIncident,
+  recoverIncidentVehicle,
   deleteIncident,
   fetchReplacementVehicles,
 } from '@/services/incident.service';
+import { fetchBranches } from '@/services/branch.service';
 import { fetchRentalAgreements } from '@/services/rental.service';
 import { getAdminUser } from '@/services/api-client';
 import { compressImageToDataUrl } from '@/lib/image-upload';
@@ -146,6 +150,18 @@ export default function IncidentsPage() {
     incidentId: '',
   });
   const [resolving, setResolving] = useState(false);
+
+  // [NV-04] Ghi nhận tìm thấy xe đã chốt mất
+  const [recoverTarget, setRecoverTarget] = useState<IncidentReport | null>(null);
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [branchesError, setBranchesError] = useState('');
+  const [recoverBranchId, setRecoverBranchId] = useState('');
+  const [recoverOdometer, setRecoverOdometer] = useState('0');
+  const [recoverDamaged, setRecoverDamaged] = useState(false);
+  const [recoverNote, setRecoverNote] = useState('');
+  const [recoverPhotos, setRecoverPhotos] = useState<string[]>([]);
+  const [recoverPhotoBusy, setRecoverPhotoBusy] = useState(false);
+  const [recovering, setRecovering] = useState(false);
 
   const [deleteTarget, setDeleteTarget] = useState<IncidentReport | null>(null);
   const [previewPhoto, setPreviewPhoto] = useState<string | null>(null);
@@ -339,6 +355,106 @@ export default function IncidentsPage() {
     }
   };
 
+  const recoverMinOdometer = recoverTarget
+    ? Math.max(
+        Number(incidentItem(recoverTarget)?.checkout_odometer) || 0,
+        Number(recoverTarget.vehicle?.odometer) || 0,
+      )
+    : 0;
+
+  const openRecover = async (inc: IncidentReport) => {
+    const minOdo = Math.max(
+      Number(incidentItem(inc)?.checkout_odometer) || 0,
+      Number(inc.vehicle?.odometer) || 0,
+    );
+    setRecoverTarget(inc);
+    setRecoverOdometer(String(minOdo));
+    setRecoverDamaged(false);
+    setRecoverNote('');
+    setRecoverPhotos([]);
+    setBranchesError('');
+    setRecoverBranchId(inc.agreement?.return_branch_id || inc.agreement?.pickup_branch_id || '');
+    if (role !== 'ADMIN') return;
+    try {
+      const list = await fetchBranches(false);
+      setBranches(list);
+      const preferred = inc.agreement?.return_branch_id || inc.agreement?.pickup_branch_id;
+      const validPreferred = list.find((b) => b.branch_id === preferred)?.branch_id;
+      setRecoverBranchId(validPreferred || list[0]?.branch_id || '');
+    } catch (err: any) {
+      setBranchesError(err?.message || 'Không tải được danh sách chi nhánh');
+    }
+  };
+
+  const handleAddRecoverPhotos = async (files: FileList | null) => {
+    if (!files?.length) return;
+    const room = MAX_PHOTOS - recoverPhotos.length;
+    if (room <= 0) {
+      toast.warning(`Tối đa ${MAX_PHOTOS} ảnh`);
+      return;
+    }
+    setRecoverPhotoBusy(true);
+    try {
+      const picked = Array.from(files).slice(0, room);
+      const compressed = await Promise.all(picked.map((f) => compressImageToDataUrl(f)));
+      setRecoverPhotos((prev) => [...prev, ...compressed]);
+    } catch (err: any) {
+      toast.error('Không thêm được ảnh', err.message);
+    } finally {
+      setRecoverPhotoBusy(false);
+    }
+  };
+
+  const handleRecover = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!recoverTarget) return;
+    const itemId = recoverTarget.item_id || incidentItem(recoverTarget)?.item_id;
+    if (!itemId) {
+      toast.error('Không xác định được hạng mục xe của biên bản này');
+      return;
+    }
+    if (role === 'ADMIN' && !recoverBranchId) {
+      toast.error('Vui lòng chọn trạm nhận xe');
+      return;
+    }
+    const odo = Number(recoverOdometer);
+    if (!Number.isInteger(odo) || odo < recoverMinOdometer) {
+      toast.error(`Số ODO phải là số nguyên từ ${recoverMinOdometer} trở lên`);
+      return;
+    }
+    if (recoverPhotos.length === 0) {
+      toast.error('Cần tải lên ít nhất 1 ảnh chụp tình trạng xe khi tìm thấy');
+      return;
+    }
+    setRecovering(true);
+    try {
+      await recoverIncidentVehicle(
+        recoverTarget.incident_id,
+        recoverTarget.agreement_id,
+        itemId,
+        {
+          ...(role === 'ADMIN' ? { branch_id: recoverBranchId } : {}),
+          odometer: odo,
+          photos: recoverPhotos,
+          is_damaged: recoverDamaged,
+          note: recoverNote.trim() || undefined,
+        },
+      );
+      toast.success(
+        'Đã ghi nhận tìm thấy xe',
+        recoverDamaged
+          ? 'Xe đã chuyển sang Bảo dưỡng; khoản bồi thường đã được hủy hoặc tạo khoản hoàn.'
+          : 'Xe đã chuyển sang Vệ sinh; khoản bồi thường đã được hủy hoặc tạo khoản hoàn.',
+      );
+      setRecoverTarget(null);
+      loadData();
+    } catch (err: any) {
+      toast.error('Không ghi nhận được tìm thấy xe', err.message);
+    } finally {
+      setRecovering(false);
+    }
+  };
+
   const handleDelete = async () => {
     if (!deleteTarget) return;
     try {
@@ -480,6 +596,8 @@ export default function IncidentsPage() {
                               ` · bồi thường ${Number(inc.compensation_amount).toLocaleString('vi-VN')} đ`}
                             {Number(inc.refund_amount) > 0 &&
                               ` · hoàn ${Number(inc.refund_amount).toLocaleString('vi-VN')} đ`}
+                            {inc.vehicle_found_at &&
+                              ` · Đã tìm thấy xe (${new Date(inc.vehicle_found_at).toLocaleString('vi-VN')})`}
                           </div>
                         )}
                       </td>
@@ -531,6 +649,18 @@ export default function IncidentsPage() {
                                 : []),
                             ]}
                           />
+                        ) : isManagerUp &&
+                          inc.status === 'RESOLVED' &&
+                          inc.resolution_type === 'VEHICLE_LOST' &&
+                          !inc.vehicle_found_at ? (
+                          <button
+                            type="button"
+                            onClick={() => openRecover(inc)}
+                            className="h-8 px-2.5 rounded-sm bg-primary hover:bg-primary-active text-on-primary text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            Đã tìm thấy xe
+                          </button>
                         ) : (
                           <span className="text-subtle px-2">--</span>
                         )}
@@ -890,6 +1020,163 @@ export default function IncidentsPage() {
                 className="h-9 px-3 rounded-md bg-primary hover:bg-primary-active text-on-primary font-medium disabled:opacity-60"
               >
                 {resolving ? 'Đang xử lý...' : 'Xác nhận xử lý'}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      <Modal
+        open={!!recoverTarget}
+        onClose={() => setRecoverTarget(null)}
+        closeDisabled={recovering}
+        maxWidthClass="max-w-md"
+      >
+        {recoverTarget && (
+          <form
+            onSubmit={handleRecover}
+            className="bg-canvas border border-hairline rounded-lg w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-overlay text-xs"
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-hairline">
+              <h3 className="text-base font-medium text-ink inline-flex items-center gap-2">
+                <RotateCcw className="w-4 h-4 text-primary" />
+                Đã tìm thấy xe {recoverTarget.vehicle?.license_plate || shortId(recoverTarget.incident_id)}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setRecoverTarget(null)}
+                disabled={recovering}
+                className="text-subtle hover:text-ink"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-muted">
+              Xe được đưa về trạm để vệ sinh hoặc bảo dưỡng. Khoản bồi thường mất xe chưa trả sẽ tự hủy; đã trả
+              sẽ tạo khoản chờ hoàn cho khách. Tiền thuê quá hạn giữ nguyên.
+            </p>
+
+            {role === 'ADMIN' ? (
+              <div className="space-y-1">
+                <label className="block font-medium text-muted">Trạm nhận xe *</label>
+                <select
+                  required
+                  value={recoverBranchId}
+                  onChange={(e) => setRecoverBranchId(e.target.value)}
+                  className={inputCls}
+                >
+                  <option value="">Chọn chi nhánh nhận xe</option>
+                  {branches.map((b) => (
+                    <option key={b.branch_id} value={b.branch_id}>
+                      {b.branch_name}
+                    </option>
+                  ))}
+                </select>
+                {branchesError && <p className="text-danger">{branchesError}</p>}
+              </div>
+            ) : (
+              <p className="text-[11px] text-subtle">Xe sẽ được ghi nhận về chi nhánh bạn đang phụ trách.</p>
+            )}
+
+            <div className="space-y-1">
+              <label className="block font-medium text-muted">Số ODO khi nhận lại *</label>
+              <input
+                type="number"
+                required
+                min={recoverMinOdometer}
+                step={1}
+                value={recoverOdometer}
+                onChange={(e) => setRecoverOdometer(e.target.value)}
+                className={`${inputCls} font-mono`}
+              />
+              <p className="text-[11px] text-subtle">
+                Lần ghi gần nhất: {recoverMinOdometer.toLocaleString('vi-VN')} km
+              </p>
+            </div>
+
+            <label className="inline-flex items-center gap-2 text-body">
+              <input
+                type="checkbox"
+                checked={recoverDamaged}
+                onChange={(e) => setRecoverDamaged(e.target.checked)}
+              />
+              Xe bị hư hỏng (đưa vào Bảo dưỡng thay vì Vệ sinh)
+            </label>
+
+            <div className="space-y-1.5">
+              <label className="block font-medium text-muted">
+                Ảnh tình trạng xe khi tìm thấy * ({recoverPhotos.length}/{MAX_PHOTOS})
+              </label>
+              <div className="flex flex-wrap gap-2">
+                {recoverPhotos.map((src, i) => (
+                  <div key={i} className="relative">
+                    <img
+                      src={src}
+                      alt={`Ảnh xe tìm thấy ${i + 1}`}
+                      className="w-16 h-16 object-cover rounded-xs border border-hairline"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setRecoverPhotos((prev) => prev.filter((_, idx) => idx !== i))}
+                      className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-ink text-white flex items-center justify-center"
+                      aria-label="Bỏ ảnh"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+                {recoverPhotos.length < MAX_PHOTOS && (
+                  <label
+                    className={`w-16 h-16 rounded-xs border border-dashed border-hairline flex flex-col items-center justify-center text-subtle cursor-pointer hover:bg-surface-soft ${
+                      recoverPhotoBusy ? 'opacity-50 pointer-events-none' : ''
+                    }`}
+                  >
+                    <Camera className="w-4 h-4" />
+                    <span className="text-[10px] mt-0.5">{recoverPhotoBusy ? 'Đang nén' : 'Thêm ảnh'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      capture="environment"
+                      className="hidden"
+                      onChange={(e) => {
+                        handleAddRecoverPhotos(e.target.files);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="block font-medium text-muted">Ghi chú tình trạng xe</label>
+              <textarea
+                rows={2}
+                maxLength={500}
+                value={recoverNote}
+                onChange={(e) => setRecoverNote(e.target.value)}
+                placeholder="Ghi chú nơi tìm thấy, tình trạng xe, phụ kiện còn lại..."
+                className="w-full px-3 py-2 border border-hairline rounded-sm text-ink bg-canvas"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-hairline">
+              <button
+                type="button"
+                onClick={() => setRecoverTarget(null)}
+                disabled={recovering}
+                className="h-9 px-3 rounded-md border border-hairline text-ink"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                disabled={recovering || recoverPhotoBusy || recoverPhotos.length === 0}
+                className="h-9 px-3 rounded-md bg-primary hover:bg-primary-active text-on-primary font-medium disabled:opacity-60"
+              >
+                {recovering ? 'Đang lưu...' : 'Xác nhận đã tìm thấy'}
               </button>
             </div>
           </form>

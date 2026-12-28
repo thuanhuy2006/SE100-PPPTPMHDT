@@ -223,7 +223,9 @@ export default function FleetVehiclesPage() {
 
   const handleOpenStatusModal = (vehicle: Vehicle) => {
     setTargetVehicle(vehicle);
-    setNewStatus(vehicle.status === 'AVAILABLE' ? 'CLEANING' : 'AVAILABLE');
+    setNewStatus(
+      vehicle.status === 'LOST' ? 'DECOMMISSIONED' : vehicle.status === 'AVAILABLE' ? 'CLEANING' : 'AVAILABLE',
+    );
     setStatusModalOpen(true);
   };
 
@@ -631,7 +633,10 @@ export default function FleetVehiclesPage() {
                                     key: 'status',
                                     label: 'Đổi trạng thái',
                                     icon: <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />,
-                                    disabled: ['RENTED', 'IN_TRANSIT', 'RESERVED', 'MAINTENANCE'].includes(v.status),
+                                    // [NV-04] Xe thất lạc chỉ ADMIN thanh lý được
+                                    disabled:
+                                      ['RENTED', 'IN_TRANSIT', 'RESERVED', 'MAINTENANCE'].includes(v.status) ||
+                                      (v.status === 'LOST' && role !== 'ADMIN'),
                                     onClick: () => handleOpenStatusModal(v),
                                   },
                                 ]
@@ -809,13 +814,18 @@ export default function FleetVehiclesPage() {
                 onChange={(e) => setNewStatus(e.target.value as VehicleStatus)}
                 className="w-full h-10 px-3 text-sm bg-canvas border border-hairline rounded-sm text-ink focus:border-info-border"
               >
-                <option value="AVAILABLE">Sẵn sàng cho thuê</option>
-                <option value="CLEANING">Chờ rửa &amp; vệ sinh</option>
+                {targetVehicle.status !== 'LOST' && (
+                  <>
+                    <option value="AVAILABLE">Sẵn sàng cho thuê</option>
+                    <option value="CLEANING">Chờ rửa &amp; vệ sinh</option>
+                  </>
+                )}
                 <option value="DECOMMISSIONED">Ngừng khai thác (Thanh lý)</option>
               </select>
               <p className="text-[11px] text-subtle">
-                Gửi xe đi gara ngoài và nghiệm thu nhận lại xe được thực hiện qua phiếu bảo dưỡng
-                (menu thao tác của từng xe) để lưu lịch sử chi phí.
+                {targetVehicle.status === 'LOST'
+                  ? 'Chỉ thanh lý khi không tìm lại được xe. Tìm lại được thì bấm "Đã tìm thấy xe" trong hồ sơ sự cố.'
+                  : 'Gửi xe đi gara ngoài và nghiệm thu nhận lại xe được thực hiện qua phiếu bảo dưỡng (menu thao tác của từng xe) để lưu lịch sử chi phí.'}
               </p>
 
             </div>

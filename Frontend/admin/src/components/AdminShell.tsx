@@ -20,6 +20,8 @@ import {
   BarChart3,
   Sliders,
   ShieldCheck,
+  Settings,
+  History,
   Search,
   LogOut,
   Menu,
@@ -96,6 +98,8 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { label: 'Biểu phí phụ thu', href: '/settings/surcharges', icon: Sliders, allowedRoles: MANAGER_UP },
       { label: 'Tài khoản & Phân quyền', href: '/settings/staffs', icon: ShieldCheck, allowedRoles: ADMIN_ONLY },
+      { label: 'Cấu hình hệ thống', href: '/settings/system', icon: Settings, allowedRoles: ADMIN_ONLY },
+      { label: 'Nhật ký thao tác', href: '/settings/audit-logs', icon: History, allowedRoles: ADMIN_ONLY },
     ],
   },
 ];
@@ -211,7 +215,7 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
           id: `checkout-${confirmedList.length}`,
           category: 'OPERATIONS',
           severity: 'info',
-          title: `Có ${confirmedList.length} đơn đã cọc 30% chờ bàn giao`,
+          title: `Có ${confirmedList.length} đơn đã cọc chờ bàn giao`,
           message: 'Khách hàng đã hoàn tất đặt cọc, sẵn sàng đối chiếu giấy tờ và giao xe tại quầy.',
           timeLabel: 'Ca trực hiện tại',
           href: '/operations/checkout',
