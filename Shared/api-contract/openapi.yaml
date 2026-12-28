@@ -338,7 +338,7 @@ paths:
     get:
       tags: [Branches]
       summary: Check real-time branch parking capacity
-      description: Returns current vehicle count, maximum parking capacity, and available slots.
+      description: Returns current vehicle count, vehicles on APPROVED / IN_TRANSIT transfer orders heading to the branch, maximum parking capacity, and available slots (incoming vehicles already deducted).
       operationId: checkBranchCapacity
       parameters:
         - $ref: '#/components/parameters/PathUUID'
@@ -2223,6 +2223,12 @@ paths:
       security:
         - bearerAuth: []
       parameters:
+        - name: branchId
+          in: query
+          description: Orders leaving from or arriving at this branch
+          schema:
+            type: string
+            format: uuid
         - name: fromBranchId
           in: query
           schema:
@@ -3208,12 +3214,16 @@ components:
         currentCount:
           type: integer
           example: 35
+        incomingCount:
+          type: integer
+          description: Vehicles heading to the branch, already deducted from remainingSlots. Only returned by GET /branches/{id}/capacity.
+          example: 3
         maxCapacity:
           type: integer
           example: 50
         remainingSlots:
           type: integer
-          example: 15
+          example: 12
 
     # Vehicle Models
     VehicleModel:
@@ -3354,7 +3364,7 @@ components:
           minimum: 0
         status:
           type: string
-          enum: [AVAILABLE, RESERVED, RENTED, MAINTENANCE, IN_TRANSIT, CLEANING, DECOMMISSIONED]
+          enum: [AVAILABLE, CLEANING, MAINTENANCE]
           default: AVAILABLE
       required: [model_id, current_branch_id, license_plate]
 

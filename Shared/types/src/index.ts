@@ -119,6 +119,8 @@ export interface UpdateBranchDto extends Partial<CreateBranchDto> {
 export interface BranchCapacityResponse {
   canAccept: boolean;
   currentCount: number;
+  /** [FIX-09] Xe đang trên đường tới, đã trừ khỏi `remainingSlots`. Chỉ có ở GET /branches/{id}/capacity. */
+  incomingCount?: number;
   maxCapacity: number;
   remainingSlots: number;
 }
@@ -190,10 +192,13 @@ export interface CreateVehicleDto {
   insurance_expiry_date?: string;
   maintenance_interval_km?: number;
   last_maintenance_odo?: number;
-  status?: VehicleStatus;
+  /** [FIX-05] Xe mới chưa có hợp đồng hay lệnh điều chuyển nên chỉ nhận ba trạng thái này. */
+  status?: Extract<VehicleStatus, 'AVAILABLE' | 'CLEANING' | 'MAINTENANCE'>;
 }
 
-export interface UpdateVehicleDto extends Partial<CreateVehicleDto> {}
+export interface UpdateVehicleDto extends Partial<Omit<CreateVehicleDto, 'status'>> {
+  status?: VehicleStatus;
+}
 
 export interface QueryVehicleDto {
   branchId?: string;
