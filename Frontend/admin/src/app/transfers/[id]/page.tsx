@@ -27,6 +27,21 @@ import {
 } from '@/lib/labels';
 import ConfirmModal from '@/components/ConfirmModal';
 import { useToast } from '@/components/ToastProvider';
+import { ValidationMessage } from '@/components/AlertBanner';
+import NumberInput from '@/components/NumberInput';
+import {
+  MAX_ODOMETER,
+  NAME_PATTERN,
+  NAME_TITLE,
+  normalizePhone,
+  odometerError,
+  PHONE_PATTERN,
+  PHONE_TITLE,
+  phoneChars,
+  PLATE_PATTERN,
+  PLATE_TITLE,
+  plateChars,
+} from '@/lib/input-rules';
 import type { TransferOrder, UpdateTransferOrderDto } from '@shared/types';
 
 /** ISO -> giá trị cho input datetime-local (giờ máy người dùng) */
@@ -135,6 +150,24 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
   const dispatchedItems = (order?.items || []).filter((item) => item.status === 'DISPATCHED');
   const missingItems = dispatchedItems.filter((item) => missingMap[item.vehicle_id]);
 
+  // Xe đang nhập ODO ở bước hiện tại: xuất bến thì so với ODO của xe, nhập bến thì so với ODO xuất bến
+  const odoItems =
+    order?.status === 'APPROVED'
+      ? order.items || []
+      : dispatchedItems.filter((item) => !missingMap[item.vehicle_id]);
+  const minOdoOf = (item: (typeof odoItems)[number]) =>
+    Number(item.odometer_at_dispatch ?? item.vehicle?.odometer ?? 0);
+  const odoErrors = odoItems.flatMap((item) => {
+    const error = odometerError(odoInputs[item.vehicle_id], minOdoOf(item));
+    return error ? [`${item.vehicle?.license_plate || 'Xe'}: ${error}`] : [];
+  });
+  const odoSummary = odoItems
+    .map(
+      (item) =>
+        `${item.vehicle?.license_plate || 'Xe'} ${(odoInputs[item.vehicle_id] ?? 0).toLocaleString('vi-VN')} km`,
+    )
+    .join(', ');
+
   const handleReceive = async () => {
     if (!order) return;
     setProcessing(true);
@@ -189,21 +222,17 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
       toast.warning('Thời gian chưa hợp lệ', 'Giờ đến dự kiến phải sau giờ xuất phát.');
       return;
     }
-    if (editForm.driver_phone && !/^0\d{9,10}$/.test(editForm.driver_phone.trim())) {
-      toast.warning('Số điện thoại chưa hợp lệ', 'Nhập số điện thoại tài xế gồm 10–11 chữ số, bắt đầu bằng 0.');
-      return;
-    }
     const dto: UpdateTransferOrderDto = {
-      truck_license_plate: editForm.truck_license_plate.trim() || undefined,
-      driver_name: editForm.driver_name.trim() || undefined,
-      driver_phone: editForm.driver_phone.trim() || undefined,
+      truck_license_plate: editForm.truck_license_plate.trim(),
+      driver_name: editForm.driver_name.trim(),
+      driver_phone: normalizePhone(editForm.driver_phone),
       expected_departure_at: editForm.expected_departure_at
         ? new Date(editForm.expected_departure_at).toISOString()
-        : undefined,
+        : null,
       expected_arrival_at: editForm.expected_arrival_at
         ? new Date(editForm.expected_arrival_at).toISOString()
-        : undefined,
-      note: editForm.note.trim() || undefined,
+        : null,
+      note: editForm.note.trim(),
     };
     setProcessing(true);
     try {
@@ -346,13 +375,14 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono tabular-nums text-subtle">
                         {order.status === 'APPROVED' ? (
-                          <input
-                            type="number"
+                          <NumberInput
+                            min={minOdoOf(item)}
+                            max={MAX_ODOMETER}
                             value={odoInputs[item.vehicle_id] ?? 0}
-                            onChange={(e) =>
+                            onChange={(v) =>
                               setOdoInputs((prev) => ({
                                 ...prev,
-                                [item.vehicle_id]: Number(e.target.value),
+                                [item.vehicle_id]: v ?? 0,
                               }))
                             }
                             className="w-24 h-7 px-2 border border-hairline rounded-xs text-right text-ink bg-canvas"
@@ -366,14 +396,15 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
                       <td className="px-3 py-2.5 text-right font-mono tabular-nums text-subtle">
                         {order.status === 'IN_TRANSIT' && item.status === 'DISPATCHED' ? (
                           <div className="inline-flex items-center gap-2">
-                            <input
-                              type="number"
+                            <NumberInput
+                              min={minOdoOf(item)}
+                              max={MAX_ODOMETER}
                               disabled={!!missingMap[item.vehicle_id]}
                               value={odoInputs[item.vehicle_id] ?? 0}
-                              onChange={(e) =>
+                              onChange={(v) =>
                                 setOdoInputs((prev) => ({
                                   ...prev,
-                                  [item.vehicle_id]: Number(e.target.value),
+                                  [item.vehicle_id]: v ?? 0,
                                 }))
                               }
                               className="w-24 h-7 px-2 border border-hairline rounded-xs text-right text-ink bg-canvas disabled:opacity-40"
@@ -426,6 +457,9 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
                 </tbody>
               </table>
             </div>
+            {odoErrors.map((error) => (
+              <ValidationMessage key={error} message={error} />
+            ))}
           </div>
 
           {/* Workflow Action Bars */}
@@ -483,8 +517,8 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
                 )}
                 <button
                   onClick={() => setConfirmAction('DISPATCH')}
-                  disabled={processing}
-                  className="h-9 px-4 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium inline-flex items-center gap-1.5"
+                  disabled={processing || odoErrors.length > 0}
+                  className="h-9 px-4 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
                 >
                   <Truck className="w-3.5 h-3.5" />
                   <span>{processing ? 'Đang xử lý...' : 'Xác nhận Xuất bến'}</span>
@@ -514,7 +548,7 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
               )}
               <button
                 onClick={() => setConfirmAction('RECEIVE')}
-                disabled={processing || (missingItems.length > 0 && !missingNote.trim())}
+                disabled={processing || odoErrors.length > 0 || (missingItems.length > 0 && !missingNote.trim())}
                 className="h-9 px-4 rounded-md bg-primary hover:bg-primary-active text-on-primary text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
@@ -534,9 +568,12 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
                 <span className="text-xs font-medium text-muted">Biển số xe tải</span>
                 <input
                   type="text"
+                  maxLength={30}
+                  pattern={PLATE_PATTERN}
+                  title={PLATE_TITLE}
                   value={editForm.truck_license_plate}
                   placeholder="VD: 51C-123.45"
-                  onChange={(e) => setEditForm((prev) => ({ ...prev, truck_license_plate: e.target.value }))}
+                  onChange={(e) => setEditForm((prev) => ({ ...prev, truck_license_plate: plateChars(e.target.value) }))}
                   className="w-full h-9 px-3 border border-hairline rounded-sm text-xs text-ink bg-canvas"
                 />
               </label>
@@ -544,6 +581,9 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
                 <span className="text-xs font-medium text-muted">Tên tài xế</span>
                 <input
                   type="text"
+                  maxLength={150}
+                  pattern={NAME_PATTERN}
+                  title={NAME_TITLE}
                   value={editForm.driver_name}
                   placeholder=""
                   onChange={(e) => setEditForm((prev) => ({ ...prev, driver_name: e.target.value }))}
@@ -554,9 +594,12 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
                 <span className="text-xs font-medium text-muted">SĐT tài xế</span>
                 <input
                   type="tel"
+                  maxLength={20}
+                  pattern={PHONE_PATTERN}
+                  title={PHONE_TITLE}
                   value={editForm.driver_phone}
                   placeholder="VD: 0901234567"
-                  onChange={(e) => setEditForm((prev) => ({ ...prev, driver_phone: e.target.value }))}
+                  onChange={(e) => setEditForm((prev) => ({ ...prev, driver_phone: phoneChars(e.target.value) }))}
                   className="w-full h-9 px-3 border border-hairline rounded-sm text-xs text-ink bg-canvas"
                 />
               </label>
@@ -632,7 +675,7 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
           confirmAction === 'APPROVE'
             ? 'Lệnh sẽ chuyển sang trạng thái Đã duyệt để nhân viên trạm nguồn tiến hành bốc xe lên xe tải.'
             : confirmAction === 'DISPATCH'
-              ? 'Trạng thái các xe trong lệnh sẽ chuyển sang Đang chuyển trạm cùng chỉ số ODO xuất bến vừa nhập.'
+              ? `Trạng thái các xe trong lệnh sẽ chuyển sang Đang chuyển trạm. ODO xuất bến: ${odoSummary}.`
               : confirmAction === 'RECEIVE'
                 ? `Các xe nguyên vẹn sẽ cập nhật vị trí sang trạm đích ở trạng thái Sẵn sàng; xe đánh dấu hư hỏng sẽ chuyển Bảo dưỡng.${
                     missingItems.length > 0
@@ -640,7 +683,7 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
                           .map((i) => i.vehicle?.license_plate || i.vehicle_id.slice(0, 8))
                           .join(', ')}) sẽ bị ghi nhận là Thất lạc.`
                       : ''
-                  }`
+                  }${odoSummary ? ` ODO nhập bến: ${odoSummary}.` : ''}`
                 : 'Lệnh điều chuyển sẽ bị hủy và giải phóng toàn bộ xe đang giữ trong lệnh.'
         }
         confirmLabel={confirmAction === 'CANCEL' ? 'Hủy lệnh' : 'Xác nhận'}

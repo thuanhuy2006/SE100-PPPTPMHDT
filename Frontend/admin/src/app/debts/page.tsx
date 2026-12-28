@@ -33,6 +33,8 @@ import { AGREEMENT_STATUS_META, DEBT_STATUS_META, DEBT_TYPE_META, StatusBadge } 
 import Modal from '@/components/Modal';
 import RowActionMenu from '@/components/RowActionMenu';
 import { useToast } from '@/components/ToastProvider';
+import NumberInput from '@/components/NumberInput';
+import { MAX_MONEY, todayInput, toLocalInput } from '@/lib/input-rules';
 import { getAdminUser } from '@/services/api-client';
 import type {
   Customer,
@@ -253,14 +255,14 @@ export default function DebtsAdminPage() {
   const handleConfirmSettle = async () => {
     if (!settleTarget) return;
     try {
-      const custName = settleTarget.customer?.full_name || '';
+      const custName = settleTarget.customer?.full_name || 'khách hàng';
       const formatted = Number(settleTarget.amount).toLocaleString('vi-VN');
       setSettling(true);
       await settleDebt(settleTarget.debt_id, settleMethod, Number(settleTarget.amount));
       setSettleTarget(null);
       toast.success(
         'Đã thu nợ và gạch nợ',
-        `Đã thu ${formatted} đ từ ${custName}. Quyền thuê xe được mở lại khi khách hết nợ.`,
+        `Đã thu ${formatted} đ từ **${custName}**. Quyền thuê xe được mở lại khi khách hết nợ.`,
       );
       loadData();
     } catch (err: any) {
@@ -709,14 +711,14 @@ export default function DebtsAdminPage() {
                     <label htmlFor="debt-amount" className="block font-medium text-muted mb-1">
                       {isNewFine ? 'Tiền phạt (VNĐ) *' : 'Số tiền (VNĐ) *'}
                     </label>
-                    <input
+                    <NumberInput
                       id="debt-amount"
-                      type="number"
                       min={1000}
+                      max={MAX_MONEY}
                       step={1000}
                       required
                       value={amount}
-                      onChange={(e) => setAmount(Number(e.target.value))}
+                      onChange={(v) => setAmount(v ?? 0)}
                       className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
                     />
                   </div>
@@ -762,6 +764,7 @@ export default function DebtsAdminPage() {
                         id="debt-violated-at"
                         type="datetime-local"
                         required={needFineTimestamp}
+                        max={toLocalInput(new Date())}
                         value={violatedAt}
                         onChange={(e) => setViolatedAt(e.target.value)}
                         className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
@@ -779,6 +782,7 @@ export default function DebtsAdminPage() {
                   <input
                     id="debt-due-date"
                     type="date"
+                    min={todayInput()}
                     value={dueDate}
                     onChange={(e) => setDueDate(e.target.value)}
                     className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
@@ -867,7 +871,7 @@ export default function DebtsAdminPage() {
             <h3 className="text-base font-medium text-ink">Thu nợ và gạch nợ tại quầy</h3>
             <p className="text-body text-xs leading-relaxed">
               Thu <b>{Number(settleTarget.amount).toLocaleString('vi-VN')} đ</b> từ{' '}
-              {settleTarget.customer?.full_name || 'khách hàng'}. Hệ thống ghi một giao dịch thanh toán công nợ và
+              <b>{settleTarget.customer?.full_name || 'khách hàng'}</b>. Hệ thống ghi một giao dịch thanh toán công nợ và
               tự mở khóa quyền thuê khi khách hết nợ.
             </p>
             <div className="space-y-1 text-xs">

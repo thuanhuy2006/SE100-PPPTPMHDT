@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { Plus, X } from 'lucide-react';
 import Modal from '@/components/Modal';
 import { useToast } from '@/components/ToastProvider';
+import NumberInput from '@/components/NumberInput';
 import { getLockedBranchId } from '@/services/api-client';
 import { fetchBranches } from '@/services/branch.service';
 import { fetchCustomers, verifyCustomerOriginal } from '@/services/customer.service';
@@ -314,13 +315,12 @@ export default function WalkInBookingModal({ initialCustomerId, onClose, onCreat
             </div>
             <div>
               <label htmlFor="walkin-days" className="block font-medium text-muted mb-1">Số ngày</label>
-              <input
+              <NumberInput
                 id="walkin-days"
-                type="number"
                 min={1}
                 max={30}
                 value={days}
-                onChange={(e) => setDays(Number(e.target.value))}
+                onChange={(v) => setDays(v ?? 0)}
                 className={`${inputClass} font-mono`}
               />
             </div>

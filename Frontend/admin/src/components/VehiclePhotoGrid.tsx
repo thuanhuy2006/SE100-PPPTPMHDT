@@ -33,7 +33,10 @@ interface Props {
 
 export default function VehiclePhotoGrid({ photos, onChange, onError }: Props) {
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
-  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [busyKeys, setBusyKeys] = useState<string[]>([]);
+  // Nhiều ảnh nén cùng lúc: luôn ghép vào bản mới nhất, không thì ảnh xong sau làm mất ảnh xong trước
+  const latestPhotos = useRef(photos);
+  latestPhotos.current = photos;
 
   const handleFile = async (key: string, file?: File | null) => {
     if (!file) return;
@@ -41,14 +44,15 @@ export default function VehiclePhotoGrid({ photos, onChange, onError }: Props) {
       onError?.('Vui lòng chọn tệp ảnh (JPG, PNG...).');
       return;
     }
-    setBusyKey(key);
+    setBusyKeys((prev) => [...prev, key]);
     try {
       const dataUrl = await compressImageToDataUrl(file);
-      onChange({ ...photos, [key]: dataUrl });
+      latestPhotos.current = { ...latestPhotos.current, [key]: dataUrl };
+      onChange(latestPhotos.current);
     } catch {
       onError?.('Không đọc được ảnh, vui lòng chụp lại.');
     } finally {
-      setBusyKey(null);
+      setBusyKeys((prev) => prev.filter((k) => k !== key));
       const input = inputRefs.current[key];
       if (input) input.value = '';
     }
@@ -103,12 +107,12 @@ export default function VehiclePhotoGrid({ photos, onChange, onError }: Props) {
                 <button
                   type="button"
                   onClick={() => inputRefs.current[angle.key]?.click()}
-                  disabled={busyKey === angle.key}
+                  disabled={busyKeys.includes(angle.key)}
                   className="h-24 w-full rounded-xs border border-dashed border-hairline bg-surface-strong/60 text-subtle hover:text-ink flex flex-col items-center justify-center gap-1.5 px-2 text-center"
                 >
                   <Camera className="w-5 h-5" />
                   <span className="text-[10px] font-medium leading-tight">
-                    {busyKey === angle.key ? 'Đang xử lý ảnh...' : `Chụp / tải ảnh · ${angle.code}`}
+                    {busyKeys.includes(angle.key) ? 'Đang xử lý ảnh...' : `Chụp / tải ảnh · ${angle.code}`}
                   </span>
                 </button>
               )}

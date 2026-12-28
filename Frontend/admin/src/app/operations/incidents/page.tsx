@@ -28,6 +28,7 @@ import type {
   UserRole,
   Vehicle,
 } from '@shared/types';
+import Highlight from '@/components/Highlight';
 import {
   fetchIncidents,
   createIncident,
@@ -46,6 +47,8 @@ import Modal from '@/components/Modal';
 import ConfirmModal from '@/components/ConfirmModal';
 import RowActionMenu from '@/components/RowActionMenu';
 import { useToast } from '@/components/ToastProvider';
+import NumberInput from '@/components/NumberInput';
+import { MAX_MONEY, MAX_ODOMETER, toLocalInput } from '@/lib/input-rules';
 
 const SEVERITY_META: Record<IncidentSeverity, { label: string; className: string; dotClass: string }> = {
   LOW: { label: 'Nhẹ', className: 'bg-slate-100 text-slate-700 border-slate-300', dotClass: 'bg-slate-400' },
@@ -107,7 +110,6 @@ const onlyVehicleOut = (rental?: RentalAgreement) => {
 
 const MAX_PHOTOS = 6;
 const shortId = (id: string) => `#${id.slice(0, 8).toUpperCase()}`;
-const toLocalInput = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 
 export default function IncidentsPage() {
   const toast = useToast();
@@ -419,7 +421,7 @@ export default function IncidentsPage() {
     }
     const odo = Number(recoverOdometer);
     if (!Number.isInteger(odo) || odo < recoverMinOdometer) {
-      toast.error(`Số ODO phải là số nguyên từ ${recoverMinOdometer} trở lên`);
+      toast.error(`Số ODO phải là số nguyên từ ${recoverMinOdometer.toLocaleString('vi-VN')} trở lên`);
       return;
     }
     if (recoverPhotos.length === 0) {
@@ -469,6 +471,7 @@ export default function IncidentsPage() {
   };
 
   const selectedOut = vehiclesOut(activeRentals.find((a) => a.agreement_id === agreementId));
+  const pickedUpAt = selectedOut.find((it) => it.vehicle_id === vehicleId)?.actual_pickup_at;
   const targetOut = !!resolveTarget && isVehicleOut(resolveTarget);
   const technicalFault = resolveFault === 'VEHICLE_TECHNICAL';
   // Hồ sơ của xe không còn ở tay khách: thu bồi thường, hoặc hoàn tiền thuê nếu xe đã trả vì lỗi kỹ thuật
@@ -591,13 +594,15 @@ export default function IncidentsPage() {
                         )}
                         {inc.resolution_type && (
                           <div className="mt-1.5 text-[11px] text-success">
-                            {RESOLUTION_LABEL[inc.resolution_type]}
-                            {Number(inc.compensation_amount) > 0 &&
-                              ` · bồi thường ${Number(inc.compensation_amount).toLocaleString('vi-VN')} đ`}
-                            {Number(inc.refund_amount) > 0 &&
-                              ` · hoàn ${Number(inc.refund_amount).toLocaleString('vi-VN')} đ`}
-                            {inc.vehicle_found_at &&
-                              ` · Đã tìm thấy xe (${new Date(inc.vehicle_found_at).toLocaleString('vi-VN')})`}
+                            <Highlight>
+                              {RESOLUTION_LABEL[inc.resolution_type]}
+                              {Number(inc.compensation_amount) > 0 &&
+                                ` · bồi thường ${Number(inc.compensation_amount).toLocaleString('vi-VN')} đ`}
+                              {Number(inc.refund_amount) > 0 &&
+                                ` · hoàn ${Number(inc.refund_amount).toLocaleString('vi-VN')} đ`}
+                              {inc.vehicle_found_at &&
+                                ` · Đã tìm thấy xe (${new Date(inc.vehicle_found_at).toLocaleString('vi-VN')})`}
+                            </Highlight>
                           </div>
                         )}
                       </td>
@@ -731,9 +736,13 @@ export default function IncidentsPage() {
 
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
-              <label className="block font-medium text-muted">Thời điểm xảy ra</label>
+              <label className="block font-medium text-muted">Thời điểm xảy ra *</label>
               <input
                 type="datetime-local"
+                required
+                min={pickedUpAt ? toLocalInput(new Date(pickedUpAt)) : undefined}
+                max={toLocalInput(new Date())}
+                title="Từ lúc giao xe đến hiện tại"
                 value={occurredAt}
                 onChange={(e) => setOccurredAt(e.target.value)}
                 disabled={!!editing}
@@ -789,12 +798,12 @@ export default function IncidentsPage() {
 
           <div className="space-y-1">
             <label className="block font-medium text-muted">Báo giá gara (đ)</label>
-            <input
-              type="number"
+            <NumberInput
               min={0}
               step={1000}
+              max={MAX_MONEY}
               value={garageQuote}
-              onChange={(e) => setGarageQuote(Number(e.target.value))}
+              onChange={(v) => setGarageQuote(v ?? 0)}
               className={`${inputCls} font-mono`}
             />
           </div>
@@ -969,13 +978,13 @@ export default function IncidentsPage() {
                 <label className="block font-medium text-muted">
                   Bồi thường thu khách (đ){compensationRequired ? ' *' : ''}
                 </label>
-                <input
-                  type="number"
-                  min={compensationRequired ? 1 : 0}
-                  step="any"
+                <NumberInput
+                  // Khoản nợ dưới 1.000đ thì không thu được
+                  min={compensationRequired || compensation > 0 ? 1000 : 0}
+                  max={MAX_MONEY}
                   required={compensationRequired}
                   value={compensation}
-                  onChange={(e) => setCompensation(Number(e.target.value))}
+                  onChange={(v) => setCompensation(v ?? 0)}
                   className={`${inputCls} font-mono`}
                 />
                 <p className="text-[11px] text-subtle">
@@ -1081,17 +1090,16 @@ export default function IncidentsPage() {
 
             <div className="space-y-1">
               <label className="block font-medium text-muted">Số ODO khi nhận lại *</label>
-              <input
-                type="number"
+              <NumberInput
                 required
                 min={recoverMinOdometer}
-                step={1}
+                max={MAX_ODOMETER}
                 value={recoverOdometer}
-                onChange={(e) => setRecoverOdometer(e.target.value)}
+                onChange={(v) => setRecoverOdometer(v?.toString() ?? '')}
                 className={`${inputCls} font-mono`}
               />
               <p className="text-[11px] text-subtle">
-                Lần ghi gần nhất: {recoverMinOdometer.toLocaleString('vi-VN')} km
+                <Highlight>Lần ghi gần nhất: {recoverMinOdometer.toLocaleString('vi-VN')} km</Highlight>
               </p>
             </div>
 

@@ -6,6 +6,7 @@ import { fetchSystemSettings, updateSystemSettings } from '@/services/settings.s
 import { ApiError } from '@/services/api-client';
 import { AlertBanner } from '@/components/AlertBanner';
 import { useToast } from '@/components/ToastProvider';
+import NumberInput from '@/components/NumberInput';
 import type { SystemSettings } from '@shared/types';
 
 type SettingKey = Exclude<keyof SystemSettings, 'updated_at'>;
@@ -148,17 +149,15 @@ export default function SystemSettingsPage() {
         </p>
       </div>
       <div className="flex items-center gap-2">
-        <input
+        <NumberInput
           id={field.key}
-          type="number"
           required
           min={field.min}
           max={field.max}
-          step={1}
           disabled={saving}
           aria-describedby={`${field.key}-hint`}
           value={draft[field.key] ?? String(settings?.[field.key] ?? '')}
-          onChange={(e) => setDraft((prev) => ({ ...prev, [field.key]: e.target.value }))}
+          onChange={(v) => setDraft((prev) => ({ ...prev, [field.key]: v?.toString() ?? '' }))}
           className="w-32 h-9 px-3 border border-hairline rounded-sm text-right text-sm font-mono tabular-nums text-ink bg-canvas disabled:bg-surface-soft disabled:text-muted"
         />
         <span className="w-10 text-xs text-muted">{field.unit}</span>

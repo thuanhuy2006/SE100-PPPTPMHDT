@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { Search, CheckCircle2, RefreshCw } from 'lucide-react';
+import Highlight from '@/components/Highlight';
 import { fetchBranches } from '@/services/branch.service';
 import {
   checkinRentalAgreement,
@@ -18,7 +19,9 @@ import SignaturePad from '@/components/SignaturePad';
 import ConfirmModal from '@/components/ConfirmModal';
 import { AlertBanner, ValidationMessage } from '@/components/AlertBanner';
 import { useToast } from '@/components/ToastProvider';
+import NumberInput from '@/components/NumberInput';
 import { AGREEMENT_STATUS_META, DEBT_TYPE_META, StatusBadge } from '@/lib/labels';
+import { MAX_ODOMETER, odometerError } from '@/lib/input-rules';
 import type {
   AgreementInspection,
   Branch,
@@ -391,10 +394,9 @@ export default function CheckinWizardPage() {
     }
   };
 
-  const invalidOdometer = returning.some((i) => {
-    const odo = draftOf(i.item_id).odometer;
-    return odo === undefined || odo < i.checkout_odometer;
-  });
+  const invalidOdometer = returning.some((i) =>
+    odometerError(draftOf(i.item_id).odometer, i.checkout_odometer),
+  );
   const branchName = branches.find((b) => b.branch_id === branchId)?.branch_name;
 
   return (
@@ -497,7 +499,8 @@ export default function CheckinWizardPage() {
                       {ag.items.map((i) => i.license_plate || i.model_name).join(', ')}
                     </span>
                     <span className="block text-xs text-subtle">
-                      Trạm trả theo hợp đồng: {ag.return_branch_name}
+                      Trạm trả theo hợp đồng:{' '}
+                      <strong className="font-medium text-ink">{ag.return_branch_name}</strong>
                     </span>
                   </button>
                 ))}
@@ -564,7 +567,7 @@ export default function CheckinWizardPage() {
             {agreement.items.map((item) => {
               const selected = selectedIds.includes(item.item_id);
               const odo = draftOf(item.item_id).odometer;
-              const invalid = odo !== undefined && odo < item.checkout_odometer;
+              const odoError = odo === undefined ? null : odometerError(odo, item.checkout_odometer);
               const outPhotos = (
                 inspection?.items.find((i) => i.item_id === item.item_id)?.checkout.photos || []
               ).filter((src) => src.startsWith('data:image') || src.startsWith('http'));
@@ -599,25 +602,24 @@ export default function CheckinWizardPage() {
                     <>
                       <label className="block space-y-1">
                         <span className="block text-xs font-medium text-muted">
-                          Số km khi trả * (lúc giao {item.checkout_odometer.toLocaleString('vi-VN')} km)
+                          Số km khi trả * (lúc giao{' '}
+                          <Highlight>{item.checkout_odometer.toLocaleString('vi-VN')} km</Highlight>)
                         </span>
-                        <input
-                          type="number"
+                        <NumberInput
                           min={item.checkout_odometer}
+                          max={MAX_ODOMETER}
                           value={odo ?? ''}
-                          onChange={(e) =>
+                          onChange={(v) =>
                             patchDraft(item.item_id, {
-                              odometer: e.target.value === '' ? undefined : Number(e.target.value),
+                              odometer: v,
                             })
                           }
                           className={`w-full h-10 px-3 border rounded-sm text-ink bg-canvas font-mono tabular-nums text-sm focus:border-info-border ${
-                            invalid ? 'border-danger' : 'border-hairline'
+                            odoError ? 'border-danger' : 'border-hairline'
                           }`}
                         />
                       </label>
-                      <ValidationMessage
-                        message={invalid ? 'Số km khi trả không được nhỏ hơn lúc giao.' : null}
-                      />
+                      <ValidationMessage message={odoError} />
                       {outPhotos.length > 0 && (
                         <div className="space-y-1">
                           <span className="text-xs text-muted block">Ảnh lúc giao xe để đối chiếu</span>
@@ -674,11 +676,13 @@ export default function CheckinWizardPage() {
                   preview.late_hours > preview.late_grace_hours ? 'text-danger font-medium' : 'text-muted'
                 }`}
               >
-                {preview.late_hours > 0
-                  ? preview.late_grace_hours > 0
-                    ? `Trễ ${formatLate(preview.late_hours)}. Trễ tới ${preview.late_grace_hours} giờ không tính phí.`
-                    : `Trễ ${formatLate(preview.late_hours)}. Hợp đồng không có ân hạn trả trễ.`
-                  : 'Trả đúng hạn'}
+                <Highlight>
+                  {preview.late_hours > 0
+                    ? preview.late_grace_hours > 0
+                      ? `Trễ ${formatLate(preview.late_hours)}. Trễ tới ${preview.late_grace_hours} giờ không tính phí.`
+                      : `Trễ ${formatLate(preview.late_hours)}. Hợp đồng không có ân hạn trả trễ.`
+                    : 'Trả đúng hạn'}
+                </Highlight>
               </span>
             )}
           </div>
@@ -736,8 +740,9 @@ export default function CheckinWizardPage() {
               )}
               {preview.unpaid_rent > 0 && !preview.is_last_return && (
                 <p className="text-subtle">
-                  Hợp đồng còn thiếu {formatVnd(preview.unpaid_rent)} tiền thuê, sẽ thu khi trả xe cuối
-                  cùng.
+                  Hợp đồng còn thiếu{' '}
+                  <strong className="font-semibold text-danger">{formatVnd(preview.unpaid_rent)}</strong> tiền
+                  thuê, sẽ thu khi trả xe cuối cùng.
                 </p>
               )}
               {mustSettleRent && (
@@ -910,7 +915,10 @@ export default function CheckinWizardPage() {
         loading={submitting}
         title={`Nhận ${returning.length} xe?`}
         description={`${returning
-          .map((i) => i.license_plate || i.model_name)
+          .map((i) => {
+            const driven = (draftOf(i.item_id).odometer ?? i.checkout_odometer) - i.checkout_odometer;
+            return `${i.license_plate || i.model_name} (đã đi ${driven.toLocaleString('vi-VN')} km)`;
+          })
           .join(', ')}. Phụ thu ${formatVnd(preview?.total ?? 0)}.${
           mustSettleRent
             ? ` Tiền thuê còn thiếu ${formatVnd(preview?.unpaid_rent ?? 0)}: ${

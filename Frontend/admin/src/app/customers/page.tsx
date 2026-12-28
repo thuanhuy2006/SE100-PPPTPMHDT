@@ -33,6 +33,22 @@ import Modal from '@/components/Modal';
 import RowActionMenu, { type RowActionItem } from '@/components/RowActionMenu';
 import { AlertBanner } from '@/components/AlertBanner';
 import { useToast } from '@/components/ToastProvider';
+import {
+  EMAIL_PATTERN,
+  EMAIL_TITLE,
+  ID_RULES,
+  idNumberChars,
+  latestAdultBirthDate,
+  LICENSE_PATTERN,
+  LICENSE_TITLE,
+  licenseChars,
+  NAME_PATTERN,
+  NAME_TITLE,
+  normalizePhone,
+  PHONE_PATTERN,
+  PHONE_TITLE,
+  phoneChars,
+} from '@/lib/input-rules';
 import type { Customer, KycStatus, LicenseClass } from '@shared/types';
 
 const KYC_IMAGES: { key: keyof CustomerKycImages; label: string }[] = [
@@ -211,7 +227,7 @@ export default function CustomersAdminPage() {
     try {
       const payload = {
         full_name: fullName.trim(),
-        phone: phone.trim(),
+        phone: normalizePhone(phone),
         email: email.trim() || undefined,
         address: address.trim() || undefined,
         date_of_birth: dateOfBirth || undefined,
@@ -230,9 +246,11 @@ export default function CustomersAdminPage() {
           ...payload,
           id_number: payload.id_number || undefined,
           address: address.trim(),
-          // Gửi null để xóa ngày đã lưu nhầm; backend nhận null nhưng UpdateCustomerDto chưa khai báo
-          license_issue_date: (licenseIssueDate || null) as string | undefined,
-          license_expiry_date: (licenseExpiryDate || null) as string | undefined,
+          license_number: licenseNumber.trim(),
+          // Gửi null để xóa giá trị đã lưu
+          email: email.trim() || null,
+          license_issue_date: licenseIssueDate || null,
+          license_expiry_date: licenseExpiryDate || null,
         });
         toast.success('Đã cập nhật hồ sơ khách hàng', payload.full_name);
       } else {
@@ -515,6 +533,9 @@ export default function CustomersAdminPage() {
               <label className="block font-medium text-muted mb-1">Họ và tên *</label>
               <input
                 required
+                pattern={NAME_PATTERN}
+                title={NAME_TITLE}
+                maxLength={150}
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
                 placeholder="Nguyễn Văn A"
@@ -526,8 +547,12 @@ export default function CustomersAdminPage() {
                 <label className="block font-medium text-muted mb-1">Số điện thoại *</label>
                 <input
                   required
+                  type="tel"
+                  pattern={PHONE_PATTERN}
+                  title={PHONE_TITLE}
+                  maxLength={20}
                   value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
+                  onChange={(e) => setPhone(phoneChars(e.target.value))}
                   placeholder="0901234567"
                   className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
                 />
@@ -536,6 +561,9 @@ export default function CustomersAdminPage() {
                 <label className="block font-medium text-muted mb-1">Email</label>
                 <input
                   type="email"
+                  pattern={EMAIL_PATTERN}
+                  title={EMAIL_TITLE}
+                  maxLength={150}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="khach@email.com"
@@ -552,7 +580,8 @@ export default function CustomersAdminPage() {
                   id="customer-dob"
                   type="date"
                   required={dateOfBirthRequired}
-                  max={today}
+                  max={latestAdultBirthDate()}
+                  title="Khách phải đủ 18 tuổi"
                   value={dateOfBirth}
                   onChange={(e) => setDateOfBirth(e.target.value)}
                   className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
@@ -589,8 +618,16 @@ export default function CustomersAdminPage() {
                 </label>
                 <input
                   required={idNumberRequired}
+                  inputMode={idType === 'CCCD' ? 'numeric' : 'text'}
+                  // Hồ sơ cũ giữ nguyên số thì không bắt sửa lại định dạng
+                  pattern={
+                    idType === editing?.id_type && idNumber === editing.id_number
+                      ? undefined
+                      : ID_RULES[idType].pattern
+                  }
+                  title={ID_RULES[idType].title}
                   value={idNumber}
-                  onChange={(e) => setIdNumber(e.target.value)}
+                  onChange={(e) => setIdNumber(idNumberChars(idType, e.target.value))}
                   className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
                 />
               </div>
@@ -630,8 +667,10 @@ export default function CustomersAdminPage() {
               <div className="col-span-2">
                 <label className="block font-medium text-muted mb-1">Số GPLX</label>
                 <input
+                  pattern={licenseNumber === editing?.license_number ? undefined : LICENSE_PATTERN}
+                  title={LICENSE_TITLE}
                   value={licenseNumber}
-                  onChange={(e) => setLicenseNumber(e.target.value)}
+                  onChange={(e) => setLicenseNumber(licenseChars(e.target.value))}
                   placeholder="Nhập số bằng lái"
                   className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
                 />

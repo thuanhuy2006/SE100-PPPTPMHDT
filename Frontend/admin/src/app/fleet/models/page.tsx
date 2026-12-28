@@ -15,6 +15,14 @@ import Modal from '@/components/Modal';
 import ConfirmModal from '@/components/ConfirmModal';
 import RowActionMenu from '@/components/RowActionMenu';
 import { useToast } from '@/components/ToastProvider';
+import NumberInput from '@/components/NumberInput';
+import {
+  IMAGE_URL_PATTERN,
+  IMAGE_URL_TITLE,
+  MAX_MONEY,
+  NOT_BLANK_PATTERN,
+  NOT_BLANK_TITLE,
+} from '@/lib/input-rules';
 import type { VehicleModel, VehicleType } from '@shared/types';
 
 const TYPE_LABELS: Record<VehicleType, string> = {
@@ -119,7 +127,7 @@ export default function FleetModelsPage() {
         vehicle_type: vehicleType,
         displacement: vehicleType === 'ELECTRIC' ? 0 : Number(displacement),
         daily_rent_price: Math.max(10000, Number(dailyPrice)),
-        description: description.trim() || undefined,
+        description: description.trim(),
         description_en: descriptionEn.trim(),
         thumbnail_url: photoUrl,
       };
@@ -304,6 +312,9 @@ export default function FleetModelsPage() {
               <label className="block font-medium text-muted mb-1">Tên dòng xe *</label>
               <input
                 required
+                maxLength={150}
+                pattern={NOT_BLANK_PATTERN}
+                title={NOT_BLANK_TITLE}
                 value={modelName}
                 onChange={(e) => setModelName(e.target.value)}
                 placeholder="VD: Honda SH 160i ABS"
@@ -315,6 +326,9 @@ export default function FleetModelsPage() {
                 <label className="block font-medium text-muted mb-1">Hãng xe</label>
                 <input
                   required
+                  maxLength={100}
+                  pattern={NOT_BLANK_PATTERN}
+                  title={NOT_BLANK_TITLE}
                   value={brand}
                   onChange={(e) => setBrand(e.target.value)}
                   className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas"
@@ -338,24 +352,23 @@ export default function FleetModelsPage() {
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block font-medium text-muted mb-1">Dung tích (cc)</label>
-                <input
-                  type="number"
+                <NumberInput
                   min={0}
                   disabled={vehicleType === 'ELECTRIC'}
                   value={vehicleType === 'ELECTRIC' ? 0 : displacement}
-                  onChange={(e) => setDisplacement(Number(e.target.value))}
+                  onChange={(v) => setDisplacement(v ?? 0)}
                   className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono disabled:opacity-50"
                 />
               </div>
               <div>
                 <label className="block font-medium text-muted mb-1">Giá thuê/ngày (đ) *</label>
-                <input
-                  type="number"
+                <NumberInput
                   min={10000}
                   step={5000}
                   required
+                  max={MAX_MONEY}
                   value={dailyPrice}
-                  onChange={(e) => setDailyPrice(Number(e.target.value))}
+                  onChange={(v) => setDailyPrice(v ?? 0)}
                   className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
                 />
               </div>
@@ -428,6 +441,8 @@ export default function FleetModelsPage() {
               <label htmlFor="model-thumbnail" className="block text-muted mt-2 mb-1">Hoặc dán đường dẫn ảnh (https://...)</label>
               <input
                 id="model-thumbnail"
+                pattern={IMAGE_URL_PATTERN}
+                title={IMAGE_URL_TITLE}
                 value={newPhoto ? '' : thumbnailUrl}
                 onChange={(e) => {
                   setNewPhoto('');

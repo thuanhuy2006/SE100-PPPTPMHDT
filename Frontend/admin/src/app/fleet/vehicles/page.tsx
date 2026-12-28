@@ -40,6 +40,17 @@ import Modal from '@/components/Modal';
 import ConfirmModal from '@/components/ConfirmModal';
 import RowActionMenu from '@/components/RowActionMenu';
 import { useToast } from '@/components/ToastProvider';
+import NumberInput from '@/components/NumberInput';
+import {
+  isOdometerJump,
+  MAX_MONEY,
+  MAX_ODOMETER,
+  NOT_BLANK_PATTERN,
+  NOT_BLANK_TITLE,
+  PLATE_PATTERN,
+  PLATE_TITLE,
+  plateChars,
+} from '@/lib/input-rules';
 import type {
   Vehicle,
   VehicleStatus,
@@ -89,6 +100,12 @@ export default function FleetVehiclesPage() {
   const [formInsurance, setFormInsurance] = useState('');
   const [formMaintInterval, setFormMaintInterval] = useState(2000);
   const [savingForm, setSavingForm] = useState(false);
+  // Số ODO tăng bất thường, chờ người dùng xác nhận rồi mới lưu
+  const [odoConfirm, setOdoConfirm] = useState<{
+    vehicle: Vehicle;
+    odometer: number;
+    save: () => Promise<void>;
+  } | null>(null);
 
   // Delete Confirm
   const [deleteTarget, setDeleteTarget] = useState<Vehicle | null>(null);
@@ -182,6 +199,14 @@ export default function FleetVehiclesPage() {
   const handleSaveVehicle = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formPlate.trim() || !formModelId || !formBranchId) return;
+    if (editingVehicle && isOdometerJump(formOdo, editingVehicle.odometer)) {
+      setOdoConfirm({ vehicle: editingVehicle, odometer: formOdo, save: saveVehicle });
+      return;
+    }
+    await saveVehicle();
+  };
+
+  const saveVehicle = async () => {
     setSavingForm(true);
     try {
       const payload = {
@@ -189,7 +214,7 @@ export default function FleetVehiclesPage() {
         model_id: formModelId,
         current_branch_id: formBranchId,
         odometer: Math.max(0, Number(formOdo) || 0),
-        insurance_expiry_date: formInsurance || undefined,
+        insurance_expiry_date: formInsurance || null,
         maintenance_interval_km: Math.max(500, Number(formMaintInterval) || 2000),
       };
       if (editingVehicle) {
@@ -283,6 +308,15 @@ export default function FleetVehiclesPage() {
   const handleSubmitGarage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!garageVehicle || !garageMode) return;
+    if (garageMode === 'COMPLETE' && isOdometerJump(completeOdo, garageVehicle.odometer)) {
+      setOdoConfirm({ vehicle: garageVehicle, odometer: completeOdo, save: saveGarage });
+      return;
+    }
+    await saveGarage();
+  };
+
+  const saveGarage = async () => {
+    if (!garageVehicle || !garageMode) return;
     setGarageSaving(true);
     try {
       if (garageMode === 'SEND') {
@@ -298,7 +332,7 @@ export default function FleetVehiclesPage() {
       } else if (garageRecord) {
         if (Number(completeOdo) < garageVehicle.odometer) {
           throw new Error(
-            `ODO nghiệm thu (${completeOdo} km) không được nhỏ hơn ODO hiện tại (${garageVehicle.odometer} km)`,
+            `ODO nghiệm thu (${completeOdo.toLocaleString('vi-VN')} km) không được nhỏ hơn ODO hiện tại (${garageVehicle.odometer.toLocaleString('vi-VN')} km)`,
           );
         }
         await completeMaintenanceRecord(garageRecord.record_id, {
@@ -695,8 +729,12 @@ export default function FleetVehiclesPage() {
               <label className="block font-medium text-muted mb-1">Biển số xe *</label>
               <input
                 required
+                maxLength={20}
+                // Xe cũ giữ nguyên biển số thì không bắt sửa lại định dạng
+                pattern={formPlate === editingVehicle?.license_plate ? undefined : PLATE_PATTERN}
+                title={PLATE_TITLE}
                 value={formPlate}
-                onChange={(e) => setFormPlate(e.target.value)}
+                onChange={(e) => setFormPlate(plateChars(e.target.value))}
                 placeholder="VD: 49-B1 888.99"
                 className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono uppercase"
               />
@@ -735,22 +773,21 @@ export default function FleetVehiclesPage() {
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block font-medium text-muted mb-1">Số km ODO hiện tại</label>
-                <input
-                  type="number"
-                  min={0}
+                <NumberInput
+                  min={editingVehicle?.odometer ?? 0}
+                  max={MAX_ODOMETER}
                   value={formOdo}
-                  onChange={(e) => setFormOdo(Number(e.target.value))}
+                  onChange={(v) => setFormOdo(v ?? 0)}
                   className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
                 />
               </div>
               <div>
                 <label className="block font-medium text-muted mb-1">Chu kỳ bảo dưỡng (km)</label>
-                <input
-                  type="number"
+                <NumberInput
                   min={500}
                   step={500}
                   value={formMaintInterval}
-                  onChange={(e) => setFormMaintInterval(Number(e.target.value))}
+                  onChange={(v) => setFormMaintInterval(v ?? 0)}
                   className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
                 />
               </div>
@@ -872,6 +909,9 @@ export default function FleetVehiclesPage() {
               <input
                 required
                 disabled={garageMode === 'COMPLETE'}
+                maxLength={150}
+                pattern={NOT_BLANK_PATTERN}
+                title={NOT_BLANK_TITLE}
                 value={garageName}
                 onChange={(e) => setGarageName(e.target.value)}
                 placeholder="VD: Gara Honda Phát Tiến Đà Lạt"
@@ -893,13 +933,13 @@ export default function FleetVehiclesPage() {
                 <label className="block font-medium text-muted">
                   {garageMode === 'SEND' ? 'Chi phí dự kiến (đ)' : 'Chi phí thực tế (đ) *'}
                 </label>
-                <input
-                  type="number"
+                <NumberInput
                   min={0}
                   step={1000}
                   required={garageMode === 'COMPLETE'}
+                  max={MAX_MONEY}
                   value={maintCost}
-                  onChange={(e) => setMaintCost(Number(e.target.value))}
+                  onChange={(v) => setMaintCost(v ?? 0)}
                   className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
                 />
               </div>
@@ -929,12 +969,12 @@ export default function FleetVehiclesPage() {
             {garageMode === 'COMPLETE' && (
               <div className="space-y-1">
                 <label className="block font-medium text-muted">ODO khi nhận xe (km) *</label>
-                <input
-                  type="number"
+                <NumberInput
                   required
                   min={garageVehicle.odometer}
+                  max={MAX_ODOMETER}
                   value={completeOdo}
-                  onChange={(e) => setCompleteOdo(Number(e.target.value))}
+                  onChange={(v) => setCompleteOdo(v ?? 0)}
                   className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
                 />
               </div>
@@ -1028,6 +1068,24 @@ export default function FleetVehiclesPage() {
         confirmLabel="Xác nhận xóa"
         onCancel={() => setDeleteTarget(null)}
         onConfirm={handleConfirmDelete}
+      />
+      <ConfirmModal
+        open={!!odoConfirm}
+        variant="warning"
+        title="ODO tăng nhiều bất thường, vẫn lưu?"
+        description={
+          odoConfirm
+            ? `Xe ${odoConfirm.vehicle.license_plate} tăng từ ${odoConfirm.vehicle.odometer.toLocaleString('vi-VN')} km lên ${odoConfirm.odometer.toLocaleString('vi-VN')} km. Lưu rồi thì không giảm lại được.`
+            : ''
+        }
+        confirmLabel="Đúng số này, lưu"
+        cancelLabel="Sửa lại"
+        onCancel={() => setOdoConfirm(null)}
+        onConfirm={async () => {
+          const save = odoConfirm?.save;
+          setOdoConfirm(null);
+          await save?.();
+        }}
       />
     </div>
   );
