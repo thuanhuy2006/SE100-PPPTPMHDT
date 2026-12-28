@@ -4,6 +4,7 @@
 import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 import type { PGlite } from '@electric-sql/pglite';
+import { DUPLICATE_MESSAGES } from './supabase/duplicate-error';
 
 declare const createPglite: () => Promise<PGlite>;
 
@@ -215,6 +216,15 @@ describe('Migration trên Postgres thật (PGlite)', () => {
     await insertPolicy('HELMET_LOST', branchA);
     await insertPolicy('HELMET_LOST', branchB);
     await expect(insertPolicy('HELMET_LOST', branchA)).rejects.toThrow(/duplicate key/);
+  });
+
+  it('các ràng buộc trùng có câu báo tiếng Việt đều có thật trong database', async () => {
+    const names = Object.keys(DUPLICATE_MESSAGES).sort();
+    const { rows } = await db.query<{ conname: string }>(
+      `SELECT conname FROM pg_constraint WHERE contype = 'u' AND conname = ANY($1)`,
+      [names],
+    );
+    expect(rows.map((r) => r.conname).sort()).toEqual(names);
   });
 
   it('không tạo được hai giá chung cho cùng một mã biểu phí', async () => {
