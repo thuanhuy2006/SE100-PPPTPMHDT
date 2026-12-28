@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   Search,
   RefreshCw,
@@ -12,6 +13,7 @@ import {
   Trash2,
   X,
   ScanLine,
+  Images,
 } from 'lucide-react';
 import {
   fetchCustomers,
@@ -21,16 +23,28 @@ import {
   verifyCustomerOriginal,
   extractCustomerOcr,
   toggleCustomerRestriction,
+  fetchCustomerKycImages,
+  type CustomerKycImages,
 } from '@/services/customer.service';
 import { getAdminUser } from '@/services/api-client';
 import { KYC_STATUS_META, StatusBadge } from '@/lib/labels';
 import ConfirmModal from '@/components/ConfirmModal';
 import Modal from '@/components/Modal';
 import RowActionMenu, { type RowActionItem } from '@/components/RowActionMenu';
+import { AlertBanner } from '@/components/AlertBanner';
 import { useToast } from '@/components/ToastProvider';
 import type { Customer, KycStatus, LicenseClass } from '@shared/types';
 
+const KYC_IMAGES: { key: keyof CustomerKycImages; label: string }[] = [
+  { key: 'id_front_url', label: 'CCCD mặt trước / Hộ chiếu' },
+  { key: 'id_back_url', label: 'CCCD mặt sau' },
+  { key: 'license_url', label: 'Giấy phép lái xe' },
+];
+
+const openedFromWalkIn = () => new URLSearchParams(window.location.search).get('new') === 'walkin';
+
 export default function CustomersAdminPage() {
+  const router = useRouter();
   const toast = useToast();
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [search, setSearch] = useState('');
@@ -43,6 +57,11 @@ export default function CustomersAdminPage() {
   const [restrictTarget, setRestrictTarget] = useState<Customer | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Customer | null>(null);
 
+  // [BE3-11] Xem ảnh giấy tờ khách đã nộp
+  const [kycTarget, setKycTarget] = useState<Customer | null>(null);
+  const [kycImages, setKycImages] = useState<CustomerKycImages | null>(null);
+  const [kycError, setKycError] = useState<string | null>(null);
+
   // Create / Edit Modal
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Customer | null>(null);
@@ -51,8 +70,13 @@ export default function CustomersAdminPage() {
   const [email, setEmail] = useState('');
   const [idType, setIdType] = useState<'CCCD' | 'PASSPORT'>('CCCD');
   const [idNumber, setIdNumber] = useState('');
+  const [idExpiryDate, setIdExpiryDate] = useState('');
+  const [dateOfBirth, setDateOfBirth] = useState('');
+  const [address, setAddress] = useState('');
   const [licenseClass, setLicenseClass] = useState<LicenseClass>('A1');
   const [licenseNumber, setLicenseNumber] = useState('');
+  const [licenseIssueDate, setLicenseIssueDate] = useState('');
+  const [licenseExpiryDate, setLicenseExpiryDate] = useState('');
   const [kycStatus, setKycStatus] = useState<KycStatus>('PENDING');
 
   useEffect(() => {
@@ -76,6 +100,14 @@ export default function CustomersAdminPage() {
     loadData();
   }, [search]);
 
+  // Mở từ form tạo đơn tại quầy: thêm khách xong thì quay lại tạo đơn với khách đó
+  useEffect(() => {
+    if (!openedFromWalkIn()) return;
+    openCreateModal();
+    // Chỉ xét lúc mở trang
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const openCreateModal = () => {
     setEditing(null);
     setFullName('');
@@ -83,9 +115,14 @@ export default function CustomersAdminPage() {
     setEmail('');
     setIdType('CCCD');
     setIdNumber('');
+    setIdExpiryDate('');
+    setDateOfBirth('');
+    setAddress('');
     setLicenseClass('A1');
     setLicenseNumber('');
-    setKycStatus('ORIGINAL_VERIFIED');
+    setLicenseIssueDate('');
+    setLicenseExpiryDate('');
+    setKycStatus('PRE_VERIFIED');
     setModalOpen(true);
   };
 
@@ -95,12 +132,39 @@ export default function CustomersAdminPage() {
     setPhone(c.phone);
     setEmail(c.email || '');
     setIdType(c.id_type);
-    setIdNumber(c.id_number);
+    setIdNumber(c.id_number || '');
+    setIdExpiryDate(c.id_expiry_date?.slice(0, 10) || '');
+    setDateOfBirth(c.date_of_birth?.slice(0, 10) || '');
+    setAddress(c.address || '');
     setLicenseClass(c.license_class || 'A1');
     setLicenseNumber(c.license_number || '');
+    setLicenseIssueDate(c.license_issue_date?.slice(0, 10) || '');
+    setLicenseExpiryDate(c.license_expiry_date?.slice(0, 10) || '');
     setKycStatus(c.kyc_status || 'PENDING');
     setModalOpen(true);
   };
+
+  // Link ảnh hết hạn sau vài phút nên lấy lại mỗi lần mở
+  useEffect(() => {
+    if (!kycTarget) return;
+    let stale = false;
+    setKycImages(null);
+    setKycError(null);
+    fetchCustomerKycImages(kycTarget)
+      .then((res) => !stale && setKycImages(res))
+      .catch((err: any) => !stale && setKycError(err.message || 'Lỗi không xác định'));
+    return () => {
+      stale = true;
+    };
+  }, [kycTarget]);
+
+  // Khách đăng ký online có thể chưa nộp giấy tờ, vẫn cho sửa các thông tin khác
+  const idNumberRequired = !editing || !!editing.id_number;
+  // [FE-ADMIN-17] Backend từ chối đặt xe khi hồ sơ thiếu ngày sinh, hoặc thiếu hạn của bằng quốc tế.
+  // Bằng trong nước không thời hạn nên được để trống ngày hết hạn.
+  const dateOfBirthRequired = idNumberRequired || !!idNumber.trim() || !!editing?.date_of_birth;
+  const licenseExpiryRequired = licenseClass === 'INTERNATIONAL';
+  const today = new Date().toLocaleDateString('en-CA');
 
   // [FE-ADMIN-02] Quet OCR anh giay to de dien san form (nhan vien kiem tra & sua tay)
   const handleOcrFile = async (
@@ -112,12 +176,18 @@ export default function CustomersAdminPage() {
     try {
       const res = await extractCustomerOcr(documentType, file);
       if (res.full_name) setFullName(res.full_name);
+      if (res.date_of_birth) setDateOfBirth(res.date_of_birth);
+      // issue_date / expiry_date là của giấy tờ vừa quét, nên điền theo đúng loại giấy tờ
       if (documentType === 'DRIVER_LICENSE') {
         if (res.license_number) setLicenseNumber(res.license_number);
         if (res.license_class) setLicenseClass(res.license_class);
+        if (res.issue_date) setLicenseIssueDate(res.issue_date);
+        if (res.expiry_date) setLicenseExpiryDate(res.expiry_date);
       } else {
         setIdType(documentType);
+        if (documentType === 'PASSPORT' && res.expiry_date) setIdExpiryDate(res.expiry_date);
         if (res.id_number) setIdNumber(res.id_number);
+        if (res.address) setAddress(res.address);
       }
       if (res.warning) {
         toast.warning('OCR cần kiểm tra lại', res.warning);
@@ -136,25 +206,42 @@ export default function CustomersAdminPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!fullName.trim() || !phone.trim() || !idNumber.trim()) return;
+    if (!fullName.trim() || !phone.trim() || (idNumberRequired && !idNumber.trim())) return;
     setSaving(true);
     try {
       const payload = {
         full_name: fullName.trim(),
         phone: phone.trim(),
         email: email.trim() || undefined,
+        address: address.trim() || undefined,
+        date_of_birth: dateOfBirth || undefined,
         id_type: idType,
         id_number: idNumber.trim(),
+        // Đổi sang CCCD thì xóa ngày hết hạn của hộ chiếu cũ
+        id_expiry_date: idType === 'PASSPORT' ? idExpiryDate || null : null,
         license_class: licenseClass,
         license_number: licenseNumber.trim() || undefined,
+        license_issue_date: licenseIssueDate || undefined,
+        license_expiry_date: licenseExpiryDate || undefined,
         kyc_status: kycStatus,
       };
       if (editing) {
-        await updateCustomer(editing.customer_id, payload);
+        await updateCustomer(editing.customer_id, {
+          ...payload,
+          id_number: payload.id_number || undefined,
+          address: address.trim(),
+          // Gửi null để xóa ngày đã lưu nhầm; backend nhận null nhưng UpdateCustomerDto chưa khai báo
+          license_issue_date: (licenseIssueDate || null) as string | undefined,
+          license_expiry_date: (licenseExpiryDate || null) as string | undefined,
+        });
         toast.success('Đã cập nhật hồ sơ khách hàng', payload.full_name);
       } else {
-        await createCustomer(payload);
+        const created = await createCustomer(payload);
         toast.success('Đã thêm khách hàng mới', payload.full_name);
+        if (openedFromWalkIn()) {
+          router.push(`/rentals?walkin=${created.customer_id}`);
+          return;
+        }
       }
       setModalOpen(false);
       loadData();
@@ -269,7 +356,11 @@ export default function CustomersAdminPage() {
                   <td className="px-3 py-3 text-left text-xs whitespace-nowrap">
                     <div className="text-ink font-mono tabular-nums">
                       <span className="font-sans text-muted">{c.id_type === 'PASSPORT' ? 'Hộ chiếu' : 'CCCD'}:</span>{' '}
-                      <span className="font-medium">{c.id_number}</span>
+                      {c.id_number ? (
+                        <span className="font-medium">{c.id_number}</span>
+                      ) : (
+                        <span className="font-sans text-warning font-medium">Chưa nộp</span>
+                      )}
                     </div>
                     <div className="text-[11px] text-subtle font-mono tabular-nums mt-0.5">
                       <span className="font-sans">
@@ -321,6 +412,12 @@ export default function CustomersAdminPage() {
                             ]
                           : []),
                         {
+                          key: 'kyc-images',
+                          label: 'Xem ảnh giấy tờ',
+                          icon: <Images className="w-3.5 h-3.5 shrink-0" />,
+                          onClick: () => setKycTarget(c),
+                        },
+                        {
                           key: 'edit',
                           label: 'Sửa hồ sơ & giấy tờ',
                           icon: <Pencil className="w-3.5 h-3.5 shrink-0" />,
@@ -364,10 +461,10 @@ export default function CustomersAdminPage() {
       </div>
 
       {/* Create / Edit Customer Modal */}
-      <Modal open={modalOpen} onClose={() => setModalOpen(false)} closeDisabled={saving} maxWidthClass="max-w-md">
+      <Modal open={modalOpen} onClose={() => setModalOpen(false)} closeDisabled={saving} maxWidthClass="max-w-lg">
         <form
           onSubmit={handleSubmit}
-          className="bg-canvas border border-hairline rounded-lg w-full p-6 space-y-4 shadow-overlay"
+          className="bg-canvas border border-hairline rounded-lg w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-overlay"
         >
           <div className="flex items-center justify-between pb-3 border-b border-hairline">
             <h3 className="text-base font-medium text-ink">
@@ -448,6 +545,34 @@ export default function CustomersAdminPage() {
             </div>
             <div className="grid grid-cols-3 gap-3">
               <div>
+                <label htmlFor="customer-dob" className="block font-medium text-muted mb-1">
+                  Ngày sinh {dateOfBirthRequired && '*'}
+                </label>
+                <input
+                  id="customer-dob"
+                  type="date"
+                  required={dateOfBirthRequired}
+                  max={today}
+                  value={dateOfBirth}
+                  onChange={(e) => setDateOfBirth(e.target.value)}
+                  className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
+                />
+              </div>
+              <div className="col-span-2">
+                <label htmlFor="customer-address" className="block font-medium text-muted mb-1">
+                  Địa chỉ
+                </label>
+                <input
+                  id="customer-address"
+                  value={address}
+                  onChange={(e) => setAddress(e.target.value)}
+                  placeholder="Địa chỉ thường trú"
+                  className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <div>
                 <label className="block font-medium text-muted mb-1">Loại giấy tờ</label>
                 <select
                   value={idType}
@@ -459,15 +584,35 @@ export default function CustomersAdminPage() {
                 </select>
               </div>
               <div className="col-span-2">
-                <label className="block font-medium text-muted mb-1">Số CCCD / Hộ chiếu *</label>
+                <label className="block font-medium text-muted mb-1">
+                  Số CCCD / Hộ chiếu {idNumberRequired && '*'}
+                </label>
                 <input
-                  required
+                  required={idNumberRequired}
                   value={idNumber}
                   onChange={(e) => setIdNumber(e.target.value)}
                   className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
                 />
               </div>
             </div>
+            {idType === 'PASSPORT' && (
+              <div>
+                <label htmlFor="customer-id-expiry" className="block font-medium text-muted mb-1">
+                  Ngày hết hạn hộ chiếu *
+                </label>
+                <input
+                  id="customer-id-expiry"
+                  type="date"
+                  required
+                  value={idExpiryDate}
+                  onChange={(e) => setIdExpiryDate(e.target.value)}
+                  className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
+                />
+                <p className="mt-1 text-[11px] text-subtle">
+                  Hộ chiếu phải còn hạn sau ngày trả xe thì khách mới thuê được.
+                </p>
+              </div>
+            )}
             <div className="grid grid-cols-3 gap-3">
               <div>
                 <label className="block font-medium text-muted mb-1">Hạng GPLX</label>
@@ -492,6 +637,44 @@ export default function CustomersAdminPage() {
                 />
               </div>
             </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="customer-license-issue" className="block font-medium text-muted mb-1">
+                  Ngày cấp GPLX
+                </label>
+                <input
+                  id="customer-license-issue"
+                  type="date"
+                  max={today}
+                  value={licenseIssueDate}
+                  onChange={(e) => setLicenseIssueDate(e.target.value)}
+                  className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
+                />
+                {licenseClass === 'A1' && (
+                  <p className="mt-1 text-[11px] text-subtle">
+                    A1 cấp trước 01/01/2025 được lái xe dưới 175cc. Để trống thì chỉ thuê được xe tối đa 125cc.
+                  </p>
+                )}
+              </div>
+              <div>
+                <label htmlFor="customer-license-expiry" className="block font-medium text-muted mb-1">
+                  Ngày hết hạn GPLX {licenseExpiryRequired && '*'}
+                </label>
+                <input
+                  id="customer-license-expiry"
+                  type="date"
+                  required={licenseExpiryRequired}
+                  value={licenseExpiryDate}
+                  onChange={(e) => setLicenseExpiryDate(e.target.value)}
+                  className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
+                />
+                <p className="mt-1 text-[11px] text-subtle">
+                  {licenseExpiryRequired
+                    ? 'Bằng quốc tế phải có ngày hết hạn thì mới thuê được xe.'
+                    : 'Để trống nếu bằng không thời hạn.'}
+                </p>
+              </div>
+            </div>
             <div>
               <label className="block font-medium text-muted mb-1">Trạng thái KYC</label>
               <select
@@ -501,7 +684,10 @@ export default function CustomersAdminPage() {
               >
                 <option value="PENDING">Chờ xác minh</option>
                 <option value="PRE_VERIFIED">Đã duyệt online</option>
-                <option value="ORIGINAL_VERIFIED">Đã đối chiếu bản gốc</option>
+                {/* BE3-21: chỉ đặt được qua nút "Xác nhận đối chiếu bản gốc" */}
+                {editing?.kyc_status === 'ORIGINAL_VERIFIED' ? (
+                  <option value="ORIGINAL_VERIFIED">Đã đối chiếu bản gốc</option>
+                ) : null}
               </select>
             </div>
           </div>
@@ -522,6 +708,54 @@ export default function CustomersAdminPage() {
             </button>
           </div>
         </form>
+      </Modal>
+
+      <Modal open={!!kycTarget} onClose={() => setKycTarget(null)} maxWidthClass="max-w-3xl">
+        <div className="bg-canvas border border-hairline rounded-lg w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-overlay">
+          <div className="flex items-center justify-between pb-3 border-b border-hairline">
+            <h3 className="text-base font-medium text-ink">Ảnh giấy tờ của {kycTarget?.full_name}</h3>
+            <button
+              type="button"
+              aria-label="Đóng"
+              onClick={() => setKycTarget(null)}
+              className="text-subtle hover:text-ink"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+          {kycError ? (
+            <AlertBanner variant="danger" title="Không tải được ảnh giấy tờ">
+              {kycError}
+            </AlertBanner>
+          ) : !kycImages ? (
+            <p className="py-8 text-center text-xs text-subtle">Đang tải ảnh...</p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              {KYC_IMAGES.map(({ key, label }) => {
+                const src = kycImages[key];
+                return (
+                  <div key={key} className="space-y-1.5">
+                    <span className="block text-xs font-medium text-muted">{label}</span>
+                    {src ? (
+                      <a href={src} target="_blank" rel="noreferrer" title="Mở ảnh gốc" className="block">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={src}
+                          alt={label}
+                          className="h-44 w-full object-contain rounded-sm border border-hairline bg-surface-soft"
+                        />
+                      </a>
+                    ) : (
+                      <div className="h-44 rounded-sm border border-dashed border-hairline bg-surface-soft flex items-center justify-center text-xs text-subtle">
+                        Chưa nộp
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </Modal>
 
       <ConfirmModal

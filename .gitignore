@@ -12,6 +12,8 @@ dist/
 .turbo/
 .vercel/
 coverage/
+# Dữ liệu ngôn ngữ Tesseract.js tự tải về thư mục chạy backend (OCR)
+*.traineddata
 
 # ENVIRONMENT VARIABLES & SECRETS
 .env
@@ -47,3 +49,6 @@ Thumbs.db
 *.njsproj
 *.sln
 *.sw?
+
+# AI / PLANNING DOCS
+docs/superpowers/

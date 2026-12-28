@@ -1,8 +1,8 @@
 'use client';
 
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { User, loginApi, quickLoginApi, registerCustomerApi, getMeApi } from '@/services/api';
-import { IS_DEMO_MODE } from '@/services/demo-store';
+import { AuthResponse, User, loginApi, registerCustomerApi, getMeApi } from '@/services/api';
+import { USER_KEY, clearAuthSession, getAuthToken, saveAuthTokens } from '@/services/api-client';
 
 interface AuthContextType {
   user: User | null;
@@ -10,7 +10,6 @@ interface AuthContextType {
   isAuthenticated: boolean;
   isLoading: boolean;
   login: (identifier: string, password: string) => Promise<void>;
-  quickLogin: (roleKey: 'CUSTOMER_A1' | 'CUSTOMER_A' | 'STAFF' | 'ADMIN') => Promise<void>;
   register: (data: {
     fullName: string;
     phone: string;
@@ -36,26 +35,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // Khởi tạo trạng thái đăng nhập từ localStorage
   useEffect(() => {
     try {
-      const savedToken = localStorage.getItem('auth_token');
-      const savedUserStr = localStorage.getItem('auth_user');
+      const savedToken = getAuthToken();
+      const savedUserStr = localStorage.getItem(USER_KEY);
 
       if (savedToken && savedUserStr) {
         setToken(savedToken);
         setUser(JSON.parse(savedUserStr));
 
-        // Chỉ đồng bộ profile từ Backend khi không ở Demo Mode
-        if (!IS_DEMO_MODE) {
-          getMeApi()
-            .then((res) => {
-              if (res && res.profile) {
-                setUser(res.profile);
-                localStorage.setItem('auth_user', JSON.stringify(res.profile));
-              }
-            })
-            .catch(() => {
-              // Không ngắt phiên nếu backend chưa phản hồi, giữ token/user local
-            });
-        }
+        getMeApi()
+          .then((res) => {
+            if (res && res.profile) {
+              setUser(res.profile);
+              localStorage.setItem(USER_KEY, JSON.stringify(res.profile));
+            }
+          })
+          .catch(() => {
+            // Không ngắt phiên nếu backend chưa phản hồi, giữ token/user local
+          });
       }
     } catch (e) {
       console.warn('Lỗi đọc auth storage:', e);
@@ -64,31 +60,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const startSession = useCallback((res: AuthResponse) => {
+    setToken(res.access_token);
+    setUser(res.user);
+    saveAuthTokens(res.access_token, res.refresh_token);
+    localStorage.setItem(USER_KEY, JSON.stringify(res.user));
+  }, []);
+
   const login = useCallback(async (identifier: string, password: string) => {
     setIsLoading(true);
     try {
       const res = await loginApi(identifier, password);
-      setToken(res.access_token);
-      setUser(res.user);
-      localStorage.setItem('auth_token', res.access_token);
-      localStorage.setItem('auth_user', JSON.stringify(res.user));
+      startSession(res);
     } finally {
       setIsLoading(false);
     }
-  }, []);
-
-  const quickLogin = useCallback(async (roleKey: 'CUSTOMER_A1' | 'CUSTOMER_A' | 'STAFF' | 'ADMIN') => {
-    setIsLoading(true);
-    try {
-      const res = await quickLoginApi(roleKey);
-      setToken(res.access_token);
-      setUser(res.user);
-      localStorage.setItem('auth_token', res.access_token);
-      localStorage.setItem('auth_user', JSON.stringify(res.user));
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
+  }, [startSession]);
 
   const register = useCallback(async (data: {
     fullName: string;
@@ -104,21 +91,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setIsLoading(true);
     try {
       const res = await registerCustomerApi(data);
-      setToken(res.access_token);
-      setUser(res.user);
-      localStorage.setItem('auth_token', res.access_token);
-      localStorage.setItem('auth_user', JSON.stringify(res.user));
+      startSession(res);
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [startSession]);
 
   const updateUser = useCallback((partial: Partial<User>) => {
     setUser((prev) => {
       if (!prev) return prev;
       const next = { ...prev, ...partial };
       try {
-        localStorage.setItem('auth_user', JSON.stringify(next));
+        localStorage.setItem(USER_KEY, JSON.stringify(next));
       } catch {
         /* ignore storage quota errors */
       }
@@ -130,8 +114,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setToken(null);
     setUser(null);
     try {
-      localStorage.removeItem('auth_token');
-      localStorage.removeItem('auth_user');
+      clearAuthSession();
     } catch (e) {
       console.warn('Lỗi khi đăng xuất:', e);
     }
@@ -145,7 +128,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isAuthenticated: !!user && !!token,
         isLoading,
         login,
-        quickLogin,
         register,
         updateUser,
         logout,

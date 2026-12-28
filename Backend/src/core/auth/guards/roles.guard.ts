@@ -52,7 +52,8 @@ export class RolesGuard implements CanActivate {
      *    - If record exists: check if `requiredRoles.includes('CUSTOMER')`.
      * 4. If matched, return true; otherwise throw ForbiddenException('Insufficient permissions').
      */
-    let userRole = user.role || user.user_metadata?.role;
+    // Không đọc role từ user_metadata (dữ liệu người dùng có thể tự sửa trên Supabase Auth - BE3-19)
+    let userRole = user.role;
 
     if (!userRole) {
       try {

@@ -13,15 +13,20 @@ import { useLanguage } from '@/i18n/LanguageContext';
 import { cancelBooking, getAgreementDetails, getInspection, startVnPayPayment } from '@/services/api';
 import { ExtendRentalModal, ModifyBookingModal } from '@/components/RentalChangeModals';
 import {
+  cancelNotice,
+  cancelResultText,
+  currentItems,
   statusBadge,
   formatCancelReason,
   formatFullDateTime,
   formatDateTime,
   formatMmSs,
   formatMoney,
+  refundText,
   shortCode,
   useCountdown,
 } from '@/lib/rental-format';
+import { localized } from '@/lib/localized';
 
 const card = 'bg-white border border-[#ebebef] rounded-2xl p-6 shadow-sm';
 const btn =
@@ -57,7 +62,7 @@ function MessageCard({
   );
 }
 
-function PhotoGrid({ photos }: { photos?: string[] }) {
+function PhotoGrid({ photos, loading }: { photos?: string[]; loading: boolean }) {
   const { t } = useLanguage();
   const td = t.account.rentalDetail;
   return (
@@ -68,6 +73,8 @@ function PhotoGrid({ photos }: { photos?: string[] }) {
             {photos?.[i] ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img src={photos[i]} alt={label} className="w-full h-full object-cover" />
+            ) : loading ? (
+              <div className="w-full h-full bg-zinc-200 animate-pulse" />
             ) : (
               <span className="text-xs text-[#8a8a94]">{td.noPhoto}</span>
             )}
@@ -81,12 +88,21 @@ function PhotoGrid({ photos }: { photos?: string[] }) {
 
 type InspectionItem = AgreementInspection['items'][number];
 
-function ItemSection({ item, record }: { item: RentalAgreementItem; record?: InspectionItem }) {
+function ItemSection({
+  item,
+  record,
+  recordLoading,
+}: {
+  item: RentalAgreementItem;
+  record?: InspectionItem;
+  recordLoading: boolean;
+}) {
   const { t } = useLanguage();
   const td = t.account.rentalDetail;
   const handedOver = item.status === 'CHECKED_OUT' || item.status === 'CHECKED_IN';
   const odo = (n?: number | null) => (n == null ? '—' : `${n.toLocaleString('vi-VN')} km`);
   // Ưu tiên biên bản từ GET /operations/inspections; thiếu thì dùng dữ liệu item của hợp đồng.
+  // Riêng ảnh chỉ lấy từ biên bản: item chỉ có đường dẫn trong kho ảnh riêng tư, trình duyệt không mở được.
   const out = record?.checkout;
   const back = record?.checkin;
 
@@ -151,7 +167,7 @@ function ItemSection({ item, record }: { item: RentalAgreementItem; record?: Ins
       {handedOver && (
         <div className={`${card} space-y-4`}>
           <h2 className="text-lg font-bold">{td.handoverReport}</h2>
-          <PhotoGrid photos={out?.photos ?? item.checkout_photos} />
+          <PhotoGrid photos={out?.photos} loading={recordLoading} />
           {!!item.accessories?.length && (
             <div className="flex flex-wrap gap-2">
               {item.accessories.map((a) => (
@@ -181,7 +197,7 @@ function ItemSection({ item, record }: { item: RentalAgreementItem; record?: Ins
       {item.status === 'CHECKED_IN' && (
         <div className={`${card} space-y-4`}>
           <h2 className="text-lg font-bold">{td.returnReport}</h2>
-          <PhotoGrid photos={back?.photos ?? item.checkin_photos} />
+          <PhotoGrid photos={back?.photos} loading={recordLoading} />
           {(back?.condition ?? item.checkin_condition) && (
             <p className="text-sm text-[#141419] bg-[#fafafa] border border-[#ebebef] rounded-xl px-4 py-3">
               <strong>{td.condition}</strong> {back?.condition ?? item.checkin_condition}
@@ -279,10 +295,11 @@ function PendingNotice({ ag }: { ag: RentalAgreement }) {
 export default function RentalDetailPage({ params }: { params: { id: string } }) {
   const { user, isAuthenticated, isLoading } = useAuth();
   const toast = useToast();
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const td = t.account.rentalDetail;
   const [ag, setAg] = useState<RentalAgreement | null>(null);
-  const [inspection, setInspection] = useState<AgreementInspection | null>(null);
+  // undefined: đang tải; null: không tải được
+  const [inspection, setInspection] = useState<AgreementInspection | null>();
   const [error, setError] = useState<string | null>(null);
   const [notFound, setNotFound] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -391,21 +408,26 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
   }
 
   const badge = statusBadge(ag.status, t);
-  const items = ag.items ?? [];
+  const items = currentItems(ag);
   const penalties = items.reduce((s, i) => s + (i.penalty_amount || 0), 0);
   const depositPaid = ag.payment_status === 'DEPOSITED' || ag.payment_status === 'FULLY_PAID';
   const phone = ag.pickup_branch?.phone;
   const returnPhone = ag.return_branch?.phone;
-  const canCancel = ag.status === 'PENDING_DEPOSIT' || ag.status === 'CONFIRMED';
+  const beforePickup = ag.status === 'PENDING_DEPOSIT' || ag.status === 'CONFIRMED';
+  const canCancel = beforePickup;
   const row = 'flex justify-between gap-4';
 
   const canModify =
-    (ag.status === 'PENDING_DEPOSIT' || ag.status === 'CONFIRMED') &&
+    beforePickup &&
     new Date(ag.expected_pickup_at) > new Date();
   const canExtend = ag.status === 'CHECKED_OUT';
 
-  const handlePay = async (type: 'DEPOSIT' | 'RENTAL_PAYMENT', amount: number) => {
-    const res = await startVnPayPayment({ transaction_type: type, amount, agreement_id: ag.agreement_id });
+  const handlePay = async (amount: number) => {
+    const res = await startVnPayPayment({
+      transaction_type: 'RENTAL_PAYMENT',
+      amount,
+      agreement_id: ag.agreement_id,
+    });
     if (res.paymentUrl) {
       sessionStorage.setItem('vnpay_agreement_id', ag.agreement_id);
       window.location.href = res.paymentUrl;
@@ -418,9 +440,12 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
   const handleCancelOrder = async () => {
     setCancelling(true);
     try {
-      await cancelBooking(ag.agreement_id);
+      const result = await cancelBooking(ag.agreement_id);
       setConfirmingCancel(false);
-      toast.warning(td.cancelledToast, td.cancelledDesc(shortCode(ag.agreement_id)));
+      toast.warning(
+        td.cancelledToast,
+        `${td.cancelledDesc(shortCode(ag.agreement_id))} ${cancelResultText(result, t)}`.trim(),
+      );
       load();
     } catch (err: any) {
       toast.error(td.cancelFailed, err?.message || td.retryLater);
@@ -495,12 +520,12 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
 
       {canCancel && confirmingCancel && (
         <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 text-sm text-rose-900">
-          <strong>{td.policyTitle}</strong>{td.policyBody}
+          <strong>{td.policyTitle}</strong> {cancelNotice(ag, t)}
         </div>
       )}
 
       {modal === 'modify' && (
-        <ModifyBookingModal ag={ag} onClose={() => setModal(null)} onChanged={load} onPay={handlePay} />
+        <ModifyBookingModal ag={ag} onClose={() => setModal(null)} onChanged={load} />
       )}
       {modal === 'extend' && (
         <ExtendRentalModal ag={ag} onClose={() => setModal(null)} onChanged={load} onPay={handlePay} />
@@ -516,6 +541,25 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
       )}
       {ag.status === 'PENDING_DEPOSIT' && <PendingNotice ag={ag} />}
 
+      {!!ag.refunds?.length && (
+        <section className={`${card} space-y-2`}>
+          <h2 className="font-bold text-base">{t.account.refund.title}</h2>
+          <ul className="space-y-1.5 text-sm">
+            {ag.refunds.map((refund) => (
+              <li key={refund.transaction_id} className="flex items-start gap-2.5">
+                <span
+                  aria-hidden
+                  className={`mt-1.5 w-2 h-2 rounded-full flex-none ${
+                    refund.status === 'SUCCESS' ? 'bg-[#12a05c]' : 'bg-[#ffc709]'
+                  }`}
+                />
+                {refundText(refund, t)}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       <div className="flex flex-wrap gap-6 items-start">
         <section className="flex-[999_1_560px] min-w-0 space-y-5">
           {items.map((it) => (
@@ -523,6 +567,7 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
               key={it.item_id}
               item={it}
               record={inspection?.items.find((r) => r.item_id === it.item_id)}
+              recordLoading={inspection === undefined}
             />
           ))}
         </section>
@@ -569,9 +614,9 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
                 {td.pickupAt(formatDateTime(ag.expected_pickup_at))}
               </span>
               <div className="text-sm font-bold text-[#141419]">
-                {ag.pickup_branch?.branch_name ?? '—'}
+                {localized(ag.pickup_branch, 'branch_name', lang) ?? '—'}
               </div>
-              <div className="text-xs text-[#6a6a74]">{ag.pickup_branch?.address}</div>
+              <div className="text-xs text-[#6a6a74]">{localized(ag.pickup_branch, 'address', lang)}</div>
               {phone && (
                 <a href={`tel:${phone.replace(/\s/g, '')}`} className="inline-block text-xs font-bold text-[#141419] hover:text-[#ff8800] pt-0.5">
                   {td.pickupPhone} {phone}
@@ -583,9 +628,9 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
                 {td.returnAt(formatDateTime(ag.expected_return_at))}
               </span>
               <div className="text-sm font-bold text-[#141419]">
-                {ag.return_branch?.branch_name ?? '—'}
+                {localized(ag.return_branch, 'branch_name', lang) ?? '—'}
               </div>
-              <div className="text-xs text-[#6a6a74]">{ag.return_branch?.address}</div>
+              <div className="text-xs text-[#6a6a74]">{localized(ag.return_branch, 'address', lang)}</div>
               {returnPhone && (
                 <a href={`tel:${returnPhone.replace(/\s/g, '')}`} className="inline-block text-xs font-bold text-[#141419] hover:text-[#ff8800] pt-0.5">
                   {td.returnPhone} {returnPhone}
@@ -632,7 +677,7 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
                   <dt className="font-bold text-[#12a05c]">{td.fullyPaid}</dt>
                 ) : (
                   <>
-                    <dt className="font-bold">{td.remaining}</dt>
+                    <dt className="font-bold">{beforePickup ? td.remainingAtPickup : td.remaining}</dt>
                     <dd className="font-bold text-[#141419]">
                       {formatMoney(ag.remaining_amount + penalties)}
                     </dd>

@@ -5,23 +5,33 @@ import Link from 'next/link';
 import { CheckCircle2, XCircle } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
+import type { TransactionType, VnPayCallbackResult } from '@shared/types';
 import { verifyVnPayReturn } from '@/services/api';
 import { useLanguage } from '@/i18n/LanguageContext';
 
 // Set by the payment page right before redirecting to VNPAY
 const VNPAY_AGREEMENT_KEY = 'vnpay_agreement_id';
+const DEBTS_URL = '/profile/kyc#debts';
+
+/** Backend ghi loại giao dịch vào vnp_OrderInfo (`Payment_<loại>_<mã>`) và VNPAY trả lại nguyên văn. */
+const paymentTypeOf = (search: string) =>
+  new URLSearchParams(search).get('vnp_OrderInfo')?.match(/^Payment_([A-Z_]+)_/)?.[1] as TransactionType | undefined;
 
 export default function VnPayReturnPage() {
   const { t } = useLanguage();
   const tv = t.account.vnpayReturn;
-  const [result, setResult] = useState<{ success: boolean; message: string } | null>(null);
+  const [result, setResult] = useState<VnPayCallbackResult | null>(null);
+  const [paymentType, setPaymentType] = useState<TransactionType>();
   const [agreementId, setAgreementId] = useState<string | null>(null);
   const called = useRef(false);
 
   useEffect(() => {
     if (called.current) return; // StrictMode double-run guard: verify once
     called.current = true;
-    setAgreementId(sessionStorage.getItem(VNPAY_AGREEMENT_KEY));
+    const type = paymentTypeOf(window.location.search);
+    setPaymentType(type);
+    // Trả nợ thì bỏ qua mã đơn còn lưu từ lần trả tiền đơn trước đó.
+    if (type !== 'DEBT_PAYMENT') setAgreementId(sessionStorage.getItem(VNPAY_AGREEMENT_KEY));
     verifyVnPayReturn(window.location.search)
       .then(setResult)
       .catch((err: Error) =>
@@ -29,16 +39,17 @@ export default function VnPayReturnPage() {
       );
   }, []);
 
-  const target = agreementId ? `/my-rentals/${agreementId}` : '/my-rentals';
+  const isDebt = paymentType === 'DEBT_PAYMENT';
+  const target = isDebt ? DEBTS_URL : agreementId ? `/my-rentals/${agreementId}` : '/my-rentals';
 
   useEffect(() => {
     if (!result?.success) return;
-    sessionStorage.removeItem(VNPAY_AGREEMENT_KEY);
+    if (!isDebt) sessionStorage.removeItem(VNPAY_AGREEMENT_KEY);
     const t = setTimeout(() => {
       window.location.href = target;
     }, 3000);
     return () => clearTimeout(t);
-  }, [result, target]);
+  }, [result, target, isDebt]);
 
   return (
     <div className="min-h-screen bg-[#fafafa] text-[#141419] flex flex-col">
@@ -59,14 +70,28 @@ export default function VnPayReturnPage() {
               <h1 className="text-xl font-bold">
                 {result.success ? tv.success : tv.failure}
               </h1>
-              <p className="text-sm text-[#6a6a74]">{result.message}</p>
+              <p className="text-sm text-[#6a6a74]">
+                {result.success && !result.refund_required
+                  ? isDebt
+                    ? tv.successDebt
+                    : tv.successRental
+                  : result.message}
+              </p>
               <Link
                 href={target}
                 className="inline-flex items-center justify-center h-11 px-6 rounded-xl bg-[#ffc709] hover:bg-[#f2ac00] text-[#141419] font-bold text-sm transition"
               >
-                {result.success ? tv.viewRental : agreementId ? tv.backToRental : tv.myRentals}
+                {isDebt
+                  ? result.success
+                    ? tv.viewDebts
+                    : tv.backToDebts
+                  : result.success
+                    ? tv.viewRental
+                    : agreementId
+                      ? tv.backToRental
+                      : tv.myRentals}
               </Link>
-              {!result.success && agreementId && (
+              {!result.success && agreementId && paymentType !== 'RENTAL_PAYMENT' && (
                 <div>
                   <Link
                     href={`/booking/${agreementId}/payment`}

@@ -95,7 +95,7 @@ describe('BE3-07: Branch Isolation & Master Data CRUD', () => {
             }),
         }),
       };
-      const service = new OperationsService(mockSupa as any, {} as any, {} as any, {} as any);
+      const service = new OperationsService(mockSupa as any, {} as any, {} as any);
 
       await expect(
         service.checkoutAgreement(
@@ -163,7 +163,7 @@ describe('BE3-07: Branch Isolation & Master Data CRUD', () => {
       expect(calls).toContainEqual(['eq', 'pickup_branch_id', 'branch-A']);
 
       const rev = await service.getRevenueByBranch(undefined, undefined, managerBranchA);
-      expect(rev).toEqual([{ branch_id: 'branch-A', branch_name: 'Trạm A', total_revenue: 500000 }]);
+      expect(rev).toMatchObject([{ branch_id: 'branch-A', branch_name: 'Trạm A', total_revenue: 500000 }]);
       expect(calls).toContainEqual(['eq', 'branch_id', 'branch-A']);
     });
   });

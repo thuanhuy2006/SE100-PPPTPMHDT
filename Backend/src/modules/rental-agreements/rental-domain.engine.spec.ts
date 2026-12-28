@@ -195,7 +195,45 @@ describe('rental-domain.engine', () => {
     assert.equal(check({ ...base, kyc_status: 'PENDING' }), false);
     assert.equal(check({ ...base, kyc_status: 'PRE_VERIFIED', license_image_url: null }), false);
     assert.equal(check({ ...base, kyc_status: 'PRE_VERIFIED' }), true);
+    // Bằng A1/A/A2 không thời hạn: bỏ trống ngày hết hạn vẫn đủ hồ sơ; bằng quốc tế thì không
+    for (const license_class of ['A1', 'A', 'A2']) {
+      assert.equal(check({ ...base, kyc_status: 'PRE_VERIFIED', license_class, license_expiry_date: null }), true);
+    }
+    assert.equal(
+      check({ ...base, kyc_status: 'PRE_VERIFIED', license_class: 'INTERNATIONAL', license_expiry_date: null }),
+      false,
+    );
     assert.equal(check({ ...base, kyc_status: 'ORIGINAL_VERIFIED', id_front_image_url: null }), true);
+  });
+
+  it('[NV-06] hộ chiếu phải còn hạn sau ngày trả xe, tính theo ngày Việt Nam', () => {
+    const check = (id_expiry_date: string | null, returnAt: string, over: object = {}) =>
+      validateCustomerLegalAndLicenseEligibility({
+        customer: {
+          is_restricted: false,
+          kyc_status: 'ORIGINAL_VERIFIED',
+          id_type: 'PASSPORT',
+          id_expiry_date,
+          date_of_birth: '2000-01-01',
+          license_class: 'A',
+          ...over,
+        },
+        unpaidDebts: [],
+        models: [],
+        pickupAt: '2026-11-10T01:00:00Z',
+        returnAt,
+      });
+    const lateEvening = '2026-11-12T16:30:00Z'; // 23:30 ngày 12 giờ Việt Nam
+    const afterMidnight = '2026-11-12T17:30:00Z'; // 00:30 ngày 13 giờ Việt Nam
+
+    assert.equal(check('2026-11-11', lateEvening).eligible, false);
+    assert.equal(check('2026-11-12', lateEvening).eligible, false);
+    assert.equal(check('2026-11-13', lateEvening).eligible, true);
+    assert.equal(check('2026-11-13', afterMidnight).eligible, false);
+    // Hồ sơ hộ chiếu cũ chưa có ngày: nói rõ thiếu gì, kể cả khi mới duyệt online
+    for (const kyc_status of ['ORIGINAL_VERIFIED', 'PRE_VERIFIED']) {
+      assert.match(check(null, lateEvening, { kyc_status }).reason || '', /ngày hết hạn hộ chiếu/);
+    }
   });
 
   it('auto-selects highest discount promotion and retains deposit when modification price decreases', () => {
@@ -235,14 +273,46 @@ describe('rental-domain.engine', () => {
     assert.equal(best.discount_amount, 100000);
 
     const modDecrease = computeModificationDeposit({
-      oldNetAmount: 500000,
       newNetAmount: 400000,
+      paidAmount: 150000,
       paidDeposit: 150000,
       depositRate: 0.3,
     });
     assert.equal(modDecrease.deposit_amount, 150000);
     assert.equal(modDecrease.additional_deposit_required, 0);
     assert.equal(modDecrease.remaining_amount, 250000);
+  });
+
+  it('BE1-15: a price increase on a paid booking goes into remaining_amount, collected at pickup', () => {
+    // Deposit 150k paid on a 500k booking, changed to 700k
+    const increase = computeModificationDeposit({
+      newNetAmount: 700000,
+      paidAmount: 150000,
+      paidDeposit: 150000,
+      depositRate: 0.3,
+    });
+    assert.equal(increase.deposit_amount, 150000);
+    assert.equal(increase.additional_deposit_required, 0);
+    assert.equal(150000 + increase.remaining_amount, 700000);
+
+    // Fully paid 500k booking changed to 700k: only the 200k difference is still owed
+    const fullyPaid = computeModificationDeposit({
+      newNetAmount: 700000,
+      paidAmount: 500000,
+      paidDeposit: 150000,
+      depositRate: 0.3,
+    });
+    assert.equal(fullyPaid.remaining_amount, 200000);
+
+    // Booking whose deposit is not paid yet: deposit is 30% of the new price as usual
+    const unpaid = computeModificationDeposit({
+      newNetAmount: 700000,
+      paidAmount: 0,
+      paidDeposit: 0,
+      depositRate: 0.3,
+    });
+    assert.equal(unpaid.deposit_amount, 210000);
+    assert.equal(unpaid.remaining_amount, 490000);
   });
 
   it('blocks vehicles reaching default 2000km maintenance ODO threshold when interval is unset (BE1-08)', () => {

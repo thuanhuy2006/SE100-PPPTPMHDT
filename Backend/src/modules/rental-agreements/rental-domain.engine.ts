@@ -1,4 +1,5 @@
 import { VehicleType } from '@shared/types';
+import { toVietnamDateKey } from '../../core/time/vietnam-date';
 
 export interface ScheduleInterval {
   vehicle_id: string;
@@ -183,18 +184,44 @@ export function calculateModelSlotAvailability(params: {
   };
 }
 
+/**
+ * GPLX mô tô trong nước (A1, A, A2) không thời hạn, nên bỏ trống ngày hết hạn là hợp lệ.
+ * Chỉ bằng quốc tế (IDP) bắt buộc khai ngày hết hạn. Đã khai ngày thì vẫn xét như thường.
+ */
+export function isLicenseExpiryMissing(c: any): boolean {
+  return !c.license_expiry_date && String(c.license_class || '').toUpperCase() === 'INTERNATIONAL';
+}
+
+/** [NV-06] Khách dùng hộ chiếu phải khai ngày hết hạn; CCCD không xét. */
+function isPassportExpiryMissing(c: any): boolean {
+  return c.id_type === 'PASSPORT' && !c.id_expiry_date;
+}
+
+/** [NV-06] Vì sao hộ chiếu không dùng được tới ngày trả xe; null khi hợp lệ hoặc khách dùng CCCD. */
+export function passportProblem(c: any, returnAt: string): string | null {
+  if (isPassportExpiryMissing(c)) {
+    return 'Hồ sơ khách hàng còn thiếu ngày hết hạn hộ chiếu; vui lòng bổ sung trước';
+  }
+  // Hết hạn đúng ngày trả xe (giờ Việt Nam) cũng không nhận
+  if (c.id_type === 'PASSPORT' && String(c.id_expiry_date).slice(0, 10) <= toVietnamDateKey(returnAt)) {
+    return 'Hộ chiếu phải còn hạn sau ngày trả xe dự kiến';
+  }
+  return null;
+}
+
 /** Hồ sơ KYC online đủ giấy tờ (số + ảnh CCCD/Hộ chiếu, GPLX, ngày sinh) để tự xác minh sơ bộ. */
 export function isKycComplete(c: any): boolean {
   if (!c) return false;
   const needBack = (c.id_type || 'CCCD') === 'CCCD';
   return !!(
     c.id_number &&
+    !isPassportExpiryMissing(c) &&
     c.id_front_image_url &&
     (!needBack || c.id_back_image_url) &&
     c.date_of_birth &&
     c.license_number &&
     c.license_class &&
-    c.license_expiry_date &&
+    !isLicenseExpiryMissing(c) &&
     c.license_image_url
   );
 }
@@ -202,6 +229,7 @@ export function isKycComplete(c: any): boolean {
 /**
  * Validates customer legal profile, unpaid debts, age >= 18, license expiry > returnAt,
  * and 2025 Driver License Class A1/A displacement rules (Section 7.3).
+ * [NV-06] Passport holders also need a passport that expires after the return date.
  */
 export function validateCustomerLegalAndLicenseEligibility(params: {
   customer: any;
@@ -230,6 +258,12 @@ export function validateCustomerLegalAndLicenseEligibility(params: {
     };
   }
 
+  // [NV-06] Xét trước KYC để hồ sơ hộ chiếu cũ chưa có ngày hết hạn được báo đúng chỗ còn thiếu
+  const passportReason = passportProblem(customer, returnAt);
+  if (passportReason) {
+    return { eligible: false, reason: passportReason };
+  }
+
   // ORIGINAL_VERIFIED: nhân viên đã đối chiếu bản gốc. PRE_VERIFIED chỉ hợp lệ khi đủ giấy tờ online.
   const kycOk =
     customer.kyc_status === 'ORIGINAL_VERIFIED' ||
@@ -239,6 +273,19 @@ export function validateCustomerLegalAndLicenseEligibility(params: {
       eligible: false,
       reason:
         'Hồ sơ KYC chưa hoàn tất: vui lòng cập nhật CCCD/Hộ chiếu và GPLX (kèm ảnh) trước khi đặt xe',
+    };
+  }
+
+  // [BE3-25] Thiếu dữ liệu thì không kiểm tra được tuổi / GPLX, nên từ chối thay vì bỏ qua
+  const missing = [
+    !customer.date_of_birth && 'ngày sinh',
+    !customer.license_class && 'hạng GPLX',
+    isLicenseExpiryMissing(customer) && 'ngày hết hạn GPLX',
+  ].filter(Boolean);
+  if (missing.length > 0) {
+    return {
+      eligible: false,
+      reason: `Hồ sơ khách hàng còn thiếu ${missing.join(', ')}; vui lòng bổ sung trước khi đặt xe`,
     };
   }
 
@@ -269,7 +316,7 @@ export function validateCustomerLegalAndLicenseEligibility(params: {
   }
 
   // 2025 Driver License Class vs Displacement check
-  const licenseClass = (customer.license_class || 'A1').toUpperCase();
+  const licenseClass = String(customer.license_class).toUpperCase();
   const issueDateStr = customer.license_issue_date
     ? String(customer.license_issue_date).slice(0, 10)
     : null;
@@ -305,65 +352,81 @@ export function validateCustomerLegalAndLicenseEligibility(params: {
   return { eligible: true };
 }
 
-/**
- * Computes discount for a single promotion if applicable, or returns null if ineligible.
- */
-export function evaluateSinglePromotion(params: {
+export interface PromotionContext {
   promo: any;
   totalRentalAmount: number;
-  rentalDays: number;
-  branchId: string;
-  modelIds: string[];
+  rentalDays?: number | null;
+  branchId?: string | null;
+  modelIds?: string[] | null;
   nowIso?: string;
   ignoreDateRange?: boolean;
-}): { promotion_id: string; code: string; discount_amount: number; final_amount: number } | null {
+}
+
+/**
+ * [BE3-26] Quy tắc khuyến mãi dùng chung cho mã nhập tay và mã tự chọn. Trả về lý do từ chối, hoặc null nếu hợp lệ.
+ * Ngày tính theo giờ Việt Nam. Mã giới hạn dòng xe chỉ áp dụng khi TẤT CẢ xe trong đơn đều phù hợp,
+ * vì tiền giảm được tính trên tổng đơn.
+ */
+export function getPromotionIneligibleReason(params: PromotionContext): string | null {
   const { promo, totalRentalAmount, rentalDays, branchId, modelIds, ignoreDateRange } = params;
   if (!promo || promo.status !== 'ACTIVE') {
-    return null;
+    return `Mã khuyến mãi "${promo?.code ?? ''}" không còn hiệu lực`;
   }
 
   if (!ignoreDateRange) {
-    const nowDate = (params.nowIso ? new Date(params.nowIso) : new Date()).toISOString().slice(0, 10);
-    const startDate = String(promo.start_date).slice(0, 10);
-    const endDate = String(promo.end_date).slice(0, 10);
-    if (nowDate < startDate || nowDate > endDate) {
-      return null;
+    const today = toVietnamDateKey(params.nowIso);
+    if (today < String(promo.start_date).slice(0, 10) || today > String(promo.end_date).slice(0, 10)) {
+      return 'Mã khuyến mãi đã hết hạn hoặc chưa tới ngày áp dụng';
     }
   }
 
   if (promo.usage_limit != null && Number(promo.used_count || 0) >= Number(promo.usage_limit)) {
-    return null;
+    return 'Mã khuyến mãi đã hết lượt sử dụng';
   }
 
-  if (promo.min_rental_amount != null && totalRentalAmount < Number(promo.min_rental_amount)) {
-    return null;
+  const minAmount = Number(promo.min_rental_amount || 0);
+  if (totalRentalAmount < minAmount) {
+    return `Đơn hàng chưa đạt giá trị tối thiểu ${minAmount.toLocaleString('vi-VN')}đ để áp dụng voucher`;
   }
 
-  if (promo.min_rental_days != null && rentalDays < Number(promo.min_rental_days)) {
-    return null;
+  const minDays = Number(promo.min_rental_days || 1);
+  if (minDays > 1 && (rentalDays == null || rentalDays < minDays)) {
+    return `Mã khuyến mãi yêu cầu thời gian thuê tối thiểu ${minDays} ngày`;
   }
 
+  const branches = promo.applicable_branch_ids;
+  if (Array.isArray(branches) && branches.length > 0 && (!branchId || !branches.includes(branchId))) {
+    return 'Mã khuyến mãi không áp dụng cho chi nhánh đã chọn';
+  }
+
+  const models = promo.applicable_model_ids;
   if (
-    Array.isArray(promo.applicable_branch_ids) &&
-    promo.applicable_branch_ids.length > 0 &&
-    !promo.applicable_branch_ids.includes(branchId)
+    Array.isArray(models) &&
+    models.length > 0 &&
+    (!modelIds?.length || !modelIds.every((id) => models.includes(id)))
   ) {
-    return null;
+    return 'Mã khuyến mãi không áp dụng cho dòng xe đã chọn';
   }
 
-  if (
-    Array.isArray(promo.applicable_model_ids) &&
-    promo.applicable_model_ids.length > 0 &&
-    !modelIds.every((id) => promo.applicable_model_ids.includes(id))
-  ) {
+  return null;
+}
+
+/**
+ * Computes discount for a single promotion if applicable, or returns null if ineligible.
+ */
+export function evaluateSinglePromotion(
+  params: PromotionContext,
+): { promotion_id: string; code: string; discount_amount: number; final_amount: number } | null {
+  if (getPromotionIneligibleReason(params)) {
     return null;
   }
+  const { promo, totalRentalAmount } = params;
 
   let discount = 0;
   const val = Number(promo.discount_value || 0);
   if (promo.discount_type === 'PERCENTAGE') {
     discount = (totalRentalAmount * val) / 100;
-    if (promo.max_discount_amount != null) {
+    if (promo.max_discount_amount) {
       discount = Math.min(discount, Number(promo.max_discount_amount));
     }
   } else {
@@ -452,36 +515,38 @@ export function selectBestPromotion(params: {
 
 /**
  * [FR-08 / Section 6.6] Computes deposit and remaining balance when modifying a booking:
- * - If net rental increases: require additional deposit difference.
- * - If net rental decreases or stays equal: retain already-paid deposit to deduct at Check-out.
+ * - Booking not yet deposited: the rate agreed at booking time applies to the new price.
+ * - Booking already deposited (BE1-15): keep the paid deposit; whatever is still unpaid,
+ *   including a price increase, goes into remaining_amount and is collected at check-out.
  */
 export function computeModificationDeposit(params: {
-  oldNetAmount: number;
   newNetAmount: number;
+  /** Số tiền khách đã thực trả cho đơn (cọc + tiền thuê, trừ phần đã hoàn). */
+  paidAmount: number;
+  /** Tiền cọc đã thu (deposit_amount) khi đơn đã cọc. */
   paidDeposit: number;
-  depositRate?: number;
+  /** Tỷ lệ cọc đã chốt lúc đặt, 0..1. */
+  depositRate: number;
 }): {
   deposit_amount: number;
   additional_deposit_required: number;
   remaining_amount: number;
 } {
-  const rate = params.depositRate ?? 0.3;
-  const standardNewDeposit = Math.round(params.newNetAmount * rate);
-
-  if (params.newNetAmount > params.oldNetAmount) {
-    const additional = Math.max(0, standardNewDeposit - params.paidDeposit);
-    const depositAmount = Math.max(params.paidDeposit, standardNewDeposit);
+  // Đơn chưa cọc: cọc vẫn theo tỷ lệ lúc đặt, tính trên giá mới
+  if (params.paidAmount <= 0) {
+    const deposit = Math.round(params.newNetAmount * params.depositRate);
     return {
-      deposit_amount: depositAmount,
-      additional_deposit_required: additional,
-      remaining_amount: Math.max(0, params.newNetAmount - depositAmount),
+      deposit_amount: deposit,
+      additional_deposit_required: 0,
+      remaining_amount: Math.max(0, params.newNetAmount - deposit),
     };
   }
 
-  const retainedDeposit = params.paidDeposit > 0 ? params.paidDeposit : standardNewDeposit;
+  // [BE1-15] Đơn đã cọc: không thu thêm cọc. Mọi phần chưa trả (kể cả phần giá tăng)
+  // nằm trong remaining_amount và được thu khi giao xe, nên đã trả + còn lại = giá mới.
   return {
-    deposit_amount: retainedDeposit,
+    deposit_amount: params.paidDeposit,
     additional_deposit_required: 0,
-    remaining_amount: Math.max(0, params.newNetAmount - retainedDeposit),
+    remaining_amount: Math.max(0, params.newNetAmount - params.paidAmount),
   };
 }

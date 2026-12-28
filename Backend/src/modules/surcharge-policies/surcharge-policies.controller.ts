@@ -17,6 +17,7 @@ import { UpdateSurchargePolicyDto } from './dto/update-surcharge-policy.dto';
 import { JwtAuthGuard } from '../../core/auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../../core/auth/guards/roles.guard';
 import { Roles } from '../../core/auth/decorators/roles.decorator';
+import { CurrentUser } from '../../core/auth/decorators/current-user.decorator';
 
 @ApiTags('Surcharge Policies (Chính sách đơn giá phụ thu & phạt)')
 @Controller('surcharge-policies')
@@ -31,6 +32,10 @@ export class SurchargePoliciesController {
     @Query('branchId') branchId?: string,
     @Query('includeInactive') includeInactive?: string,
   ) {
+    // [NV-01] Hỏi theo trạm thì trả biểu phí đang áp dụng: mỗi mã một dòng, giá riêng thắng giá chung
+    if (branchId && includeInactive !== 'true') {
+      return this.surchargePoliciesService.getEffectivePolicies(branchId);
+    }
     return this.surchargePoliciesService.findAll(branchId, includeInactive === 'true');
   }
 
@@ -45,8 +50,8 @@ export class SurchargePoliciesController {
   @Roles('ADMIN')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Tạo mới chính sách phụ thu (Admin)' })
-  async create(@Body() dto: CreateSurchargePolicyDto) {
-    return this.surchargePoliciesService.create(dto);
+  async create(@Body() dto: CreateSurchargePolicyDto, @CurrentUser() user: any) {
+    return this.surchargePoliciesService.create(dto, user);
   }
 
   @Put(':id')
@@ -57,8 +62,9 @@ export class SurchargePoliciesController {
   async update(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateSurchargePolicyDto,
+    @CurrentUser() user: any,
   ) {
-    return this.surchargePoliciesService.update(id, dto);
+    return this.surchargePoliciesService.update(id, dto, user);
   }
 
   @Delete(':id')
@@ -66,8 +72,8 @@ export class SurchargePoliciesController {
   @Roles('ADMIN')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Vô hiệu hóa chính sách phụ thu (Admin)' })
-  async remove(@Param('id', ParseUUIDPipe) id: string) {
-    return this.surchargePoliciesService.remove(id);
+  async remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: any) {
+    return this.surchargePoliciesService.remove(id, user);
   }
 }
 

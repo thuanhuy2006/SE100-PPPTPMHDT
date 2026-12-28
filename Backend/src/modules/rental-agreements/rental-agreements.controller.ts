@@ -1,14 +1,15 @@
-import { Controller, Get, Post, Put, Body, Param, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, HttpCode, Post, Put, Body, Param, Query, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
-import { CancelReason } from '@shared/types';
 import { RentalAgreementsService } from './rental-agreements.service';
 import { CreateBookingDto } from './dto/create-booking.dto';
 import { AssignVehicleDto } from './dto/assign-vehicle.dto';
 import { QueryAgreementDto } from './dto/query-agreement.dto';
+import { CancelBookingDto } from './dto/cancel-booking.dto';
 import { ModifyBookingDto } from './dto/modify-booking.dto';
 import { ExtendRentalDto } from './dto/extend-rental.dto';
 import { SwapVehicleDto } from './dto/swap-vehicle.dto';
 import { JwtAuthGuard } from '../../core/auth/guards/jwt-auth.guard';
+import { ExcludeAgreementGuard } from './exclude-agreement.guard';
 import { RolesGuard } from '../../core/auth/guards/roles.guard';
 import { Roles } from '../../core/auth/decorators/roles.decorator';
 import { CurrentUser } from '../../core/auth/decorators/current-user.decorator';
@@ -19,6 +20,7 @@ export class RentalAgreementsController {
   constructor(private readonly rentalAgreementsService: RentalAgreementsService) {}
 
   @Get('check-availability')
+  @UseGuards(ExcludeAgreementGuard)
   @ApiOperation({
     summary:
       'Kiểm tra suất trống của Dòng xe theo vị trí dự kiến, ngày đệm và đề xuất dòng xe/chi nhánh thay thế',
@@ -28,19 +30,30 @@ export class RentalAgreementsController {
   @ApiQuery({ name: 'pickupAt', required: true })
   @ApiQuery({ name: 'returnAt', required: true })
   @ApiQuery({ name: 'quantity', required: false, type: Number })
+  @ApiQuery({
+    name: 'excludeAgreementId',
+    required: false,
+    description: '[FIX-07] Đơn đang sửa, không tính là đang chiếm chỗ. Chỉ chủ đơn hoặc nhân viên (cần đăng nhập)',
+  })
   async checkAvailability(
     @Query('branchId') branchId: string,
     @Query('modelId') modelId: string,
     @Query('pickupAt') pickupAt: string,
     @Query('returnAt') returnAt: string,
     @Query('quantity') quantity?: number,
+    @Query('excludeAgreementId') excludeAgreementId?: string,
+    @CurrentUser() user?: any,
   ) {
+    if (excludeAgreementId) {
+      await this.rentalAgreementsService.assertCanAccessAgreement(excludeAgreementId, user);
+    }
     return this.rentalAgreementsService.checkModelAvailability(
       branchId,
       modelId,
       pickupAt,
       returnAt,
       quantity ? Number(quantity) : 1,
+      { excludeAgreementId },
     );
   }
 
@@ -66,7 +79,7 @@ export class RentalAgreementsController {
   @ApiBearerAuth()
   @ApiOperation({
     summary:
-      'Tạo đơn đặt xe mới (Khách: đặt trực tuyến cho chính mình, giữ chỗ 15p; Nhân viên: Walk-in nhận xe ngay tại quầy chi nhánh mình)',
+      'Tạo đơn đặt xe mới (Khách: đặt trực tuyến cho chính mình, giữ chỗ và cọc theo cấu hình; Nhân viên: Walk-in nhận xe ngay tại quầy chi nhánh mình)',
   })
   async createBooking(@Body() dto: CreateBookingDto, @CurrentUser() user: any) {
     return this.rentalAgreementsService.createBooking(dto, user);
@@ -93,6 +106,19 @@ export class RentalAgreementsController {
     return this.rentalAgreementsService.modifyBooking(id, dto, user);
   }
 
+  @Post(':id/modify/preview')
+  @HttpCode(200)
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: '[NV-02] Xem trước số tiền sau khi sửa đơn, không ghi gì' })
+  async previewModifyBooking(
+    @Param('id') id: string,
+    @Body() dto: ModifyBookingDto,
+    @CurrentUser() user: any,
+  ) {
+    return this.rentalAgreementsService.previewModifyBooking(id, dto, user);
+  }
+
   @Put(':id/extend')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
@@ -114,6 +140,21 @@ export class RentalAgreementsController {
     return this.rentalAgreementsService.assignPhysicalVehicle(dto, user);
   }
 
+  @Get(':id/items/:itemId/replacement-vehicles')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'MANAGER', 'STAFF')
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Xe sẵn sàng thay được cho một xe của hợp đồng: đúng trạm, cùng dòng hoặc giá bằng / cao hơn',
+  })
+  async findReplacementVehicles(
+    @Param('id') id: string,
+    @Param('itemId') itemId: string,
+    @CurrentUser() user: any,
+  ) {
+    return this.rentalAgreementsService.findReplacementVehicles(id, itemId, user);
+  }
+
   @Post(':id/swap-vehicle')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('ADMIN', 'MANAGER', 'STAFF')
@@ -131,7 +172,7 @@ export class RentalAgreementsController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('ADMIN', 'MANAGER', 'STAFF')
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Quét đánh dấu hợp đồng Quá hạn (sau 20:00 + ân hạn) và chuyển Xử lý sự cố / Thất lạc sau 24h' })
+  @ApiOperation({ summary: 'Quét mọi hợp đồng quá hạn (giờ trả đã hẹn cộng ân hạn) và mở hồ sơ sự cố khi quá thêm số giờ trong cấu hình' })
   async evaluateOverdue() {
     return this.rentalAgreementsService.evaluateOverdueAndIncidents();
   }
@@ -142,14 +183,13 @@ export class RentalAgreementsController {
   @ApiOperation({ summary: 'Hủy hợp đồng thuê xe và tính toán hoàn 100% cọc hoặc mất cọc theo lý do' })
   async cancel(
     @Param('id') id: string,
-    @Body('reason') reason?: string,
-    @Body('cancel_reason') cancelReason?: CancelReason,
+    @Body() dto: CancelBookingDto,
     @CurrentUser() user?: any,
   ) {
     return this.rentalAgreementsService.cancelBooking(
       id,
-      reason,
-      cancelReason || 'CUSTOMER_CANCELLED',
+      dto.reason,
+      dto.cancel_reason || 'CUSTOMER_CANCELLED',
       user,
     );
   }

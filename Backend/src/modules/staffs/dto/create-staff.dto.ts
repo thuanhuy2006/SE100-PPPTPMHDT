@@ -1,11 +1,22 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsNotEmpty, IsString, IsUUID, IsEmail, IsIn, IsOptional } from 'class-validator';
+import {
+  IsEmail,
+  IsIn,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  IsUUID,
+  MinLength,
+} from 'class-validator';
 
 export class CreateStaffDto {
-  @ApiProperty({ description: 'ID tài khoản Supabase auth.users' })
-  @IsNotEmpty()
+  @ApiPropertyOptional({
+    description:
+      'ID tài khoản Supabase auth.users có sẵn (bỏ trống để backend tự tạo tài khoản mới bằng email & password)',
+  })
+  @IsOptional()
   @IsUUID()
-  user_id: string;
+  user_id?: string;
 
   @ApiPropertyOptional({ description: 'ID chi nhánh trực thuộc làm việc' })
   @IsOptional()
@@ -22,10 +33,19 @@ export class CreateStaffDto {
   @IsString()
   phone: string;
 
-  @ApiPropertyOptional({ description: 'Email nhân viên', example: 'staff1@thuexemay.com' })
-  @IsOptional()
+  @ApiProperty({ description: 'Email đăng nhập của nhân viên', example: 'staff1@thuexemay.com' })
+  @IsNotEmpty()
   @IsEmail()
-  email?: string;
+  email: string;
+
+  @ApiPropertyOptional({
+    description: 'Mật khẩu tạm (tối thiểu 6 ký tự, bắt buộc khi chưa có user_id)',
+    example: 'Staff@123456',
+  })
+  @IsOptional()
+  @IsString()
+  @MinLength(6, { message: 'Mật khẩu tạm phải có ít nhất 6 ký tự' })
+  password?: string;
 
   @ApiProperty({ enum: ['ADMIN', 'MANAGER', 'STAFF'], default: 'STAFF' })
   @IsNotEmpty()

@@ -1,16 +1,9 @@
 import type { Metadata } from 'next';
-import { Plus_Jakarta_Sans } from 'next/font/google';
+import '@fontsource-variable/plus-jakarta-sans';
 import './globals.css';
 import { AuthProvider } from '@/context/auth-context';
 import { ToastProvider } from '@/components/ToastProvider';
 import { LanguageProvider } from '@/i18n/LanguageContext';
-
-const plusJakarta = Plus_Jakarta_Sans({
-  subsets: ['latin', 'vietnamese'],
-  weight: ['400', '500', '600', '700', '800'],
-  variable: '--font-gilroy-fallback',
-  display: 'swap',
-});
 
 export const metadata: Metadata = {
   title: 'MotoRental - Dịch vụ cho thuê xe máy chuyên nghiệp',
@@ -24,13 +17,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="vi" className={plusJakarta.variable}>
-      <head>
-        <link
-          rel="stylesheet"
-          href="https://motogo.vn/wp-content/themes/mtg/fonts/gilroy/stylesheet.css"
-        />
-      </head>
+    <html lang="vi">
       <body className="min-h-screen bg-white text-[#141419] antialiased selection:bg-[#ffc709] selection:text-[#141419]">
         <LanguageProvider>
           <ToastProvider>

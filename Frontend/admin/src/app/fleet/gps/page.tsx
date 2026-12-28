@@ -309,7 +309,7 @@ export default function FleetGpsPage() {
         lng: g.lng,
         speed_kmh: g.speed_kmh,
         battery_pct: g.battery_percent,
-        location_label: g.location_label,
+        location_label: g.location_label ?? undefined,
       });
       toast.success('Đã gửi bản tin ping thử nghiệm', g.vehicle?.license_plate);
       loadData(true);
@@ -804,7 +804,7 @@ export default function FleetGpsPage() {
             {filtered.map((g) => {
               const isSelected = selected?.vehicle_id === g.vehicle_id;
               const isAlert = g.gps_status !== 'ONLINE';
-              const lowBattery = g.battery_percent < 25;
+              const lowBattery = g.battery_pct < 25;
               const vehicleMeta = g.vehicle?.status
                 ? VEHICLE_STATUS_META[g.vehicle.status]
                 : undefined;

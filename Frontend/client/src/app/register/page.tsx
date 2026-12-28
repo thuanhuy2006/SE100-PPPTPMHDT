@@ -10,11 +10,14 @@ import BrandLogo from '@/components/BrandLogo';
 import { useAuth } from '@/context/auth-context';
 import { useToast } from '@/components/ToastProvider';
 import { useLanguage } from '@/i18n/LanguageContext';
+import { formatPublicSettingsLabels, usePublicSettings } from '@/lib/use-public-settings';
 import { sendRegisterOtpApi } from '@/services/api';
 
 function RegisterForm() {
   const { t } = useLanguage();
   const r = t.public.register;
+  const pubLabels = formatPublicSettingsLabels(usePublicSettings());
+  const registerPerks = r.perks(pubLabels.mins, pubLabels.rate);
   const router = useRouter();
   const searchParams = useSearchParams();
   // `next` (from api-client 401) or `redirect`; only same-site paths are honoured.
@@ -159,18 +162,12 @@ function RegisterForm() {
                 {r.panelDesc}
               </p>
               <ul className="space-y-3 pt-2 text-xs text-white/90">
-                <li className="flex items-start gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-[#ffc709] shrink-0 mt-0.5" />
-                  <span>{r.perks[0]}</span>
-                </li>
-                <li className="flex items-start gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-[#ffc709] shrink-0 mt-0.5" />
-                  <span>{r.perks[1]}</span>
-                </li>
-                <li className="flex items-start gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-[#ffc709] shrink-0 mt-0.5" />
-                  <span>{r.perks[2]}</span>
-                </li>
+                {registerPerks.map((perk) => (
+                  <li key={perk} className="flex items-start gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-[#ffc709] shrink-0 mt-0.5" />
+                    <span>{perk}</span>
+                  </li>
+                ))}
               </ul>
             </div>
 

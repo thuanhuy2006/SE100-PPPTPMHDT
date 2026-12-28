@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
@@ -20,6 +20,8 @@ import {
   BarChart3,
   Sliders,
   ShieldCheck,
+  Settings,
+  History,
   Search,
   LogOut,
   Menu,
@@ -96,6 +98,8 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { label: 'Biểu phí phụ thu', href: '/settings/surcharges', icon: Sliders, allowedRoles: MANAGER_UP },
       { label: 'Tài khoản & Phân quyền', href: '/settings/staffs', icon: ShieldCheck, allowedRoles: ADMIN_ONLY },
+      { label: 'Cấu hình hệ thống', href: '/settings/system', icon: Settings, allowedRoles: ADMIN_ONLY },
+      { label: 'Nhật ký thao tác', href: '/settings/audit-logs', icon: History, allowedRoles: ADMIN_ONLY },
     ],
   },
 ];
@@ -128,9 +132,11 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
   // Topbar interactive states
   const [globalSearch, setGlobalSearch] = useState('');
   const [notifications, setNotifications] = useState<NotificationEntry[]>([]);
+  const alertsLoadedAt = useRef(0);
 
   useEffect(() => {
     if (pathname === '/login') {
+      alertsLoadedAt.current = 0;
       setAuthChecked(true);
       return;
     }
@@ -150,6 +156,10 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
 
     setCurrentUser(user);
     setAuthChecked(true);
+
+    // [FE-ADMIN-22] Chuyển trang trong vòng 1 phút thì dùng lại thông báo đã tải
+    if (Date.now() - alertsLoadedAt.current < 60_000) return;
+    alertsLoadedAt.current = Date.now();
 
     fetchBranches()
       .then((branchList: Branch[]) => {
@@ -183,7 +193,7 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
             message:
               g.gps_status === 'SIGNAL_LOST'
                 ? 'Thiết bị định vị 4G vừa mất tín hiệu, cần liên hệ kiểm tra ngay.'
-                : g.location_label,
+                : g.location_label || 'Xe đã ra khỏi địa bàn cho phép.',
             timeLabel: 'Vừa xong',
             href: '/fleet/gps',
             actionLabel: 'Mở bản đồ GPS',
@@ -211,7 +221,7 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
           id: `checkout-${confirmedList.length}`,
           category: 'OPERATIONS',
           severity: 'info',
-          title: `Có ${confirmedList.length} đơn đã cọc 30% chờ bàn giao`,
+          title: `Có ${confirmedList.length} đơn đã cọc chờ bàn giao`,
           message: 'Khách hàng đã hoàn tất đặt cọc, sẵn sàng đối chiếu giấy tờ và giao xe tại quầy.',
           timeLabel: 'Ca trực hiện tại',
           href: '/operations/checkout',

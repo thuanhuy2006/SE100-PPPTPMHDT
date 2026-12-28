@@ -1,11 +1,17 @@
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module';
 import { resolveCorsOrigins } from './core/http/cors-origins';
+import { isVnPayMockEnabled } from './modules/vnpay-mock/vnpay-mock.module';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+
+  // Chạy sau reverse proxy thì khai báo số lớp proxy để giới hạn lượt gọi tính đúng IP của khách
+  const proxyHops = Number(process.env.TRUST_PROXY_HOPS) || 0;
+  if (proxyHops > 0) app.set('trust proxy', proxyHops);
 
   app.setGlobalPrefix('api/v1');
 
@@ -35,5 +41,10 @@ async function bootstrap() {
   await app.listen(port);
   console.log(`🚀 Backend đang chạy tại: http://localhost:${port}/api/v1`);
   console.log(`📖 Swagger API Docs: http://localhost:${port}/api/docs`);
+  console.log(
+    isVnPayMockEnabled(process.env)
+      ? `⚠️  Cổng VNPAY MÔ PHỎNG đang BẬT (VNPAY_MOCK=true), không dùng để thu tiền thật: http://localhost:${port}/api/v1/vnpay-mock`
+      : 'Cổng VNPAY mô phỏng đang tắt',
+  );
 }
 bootstrap();

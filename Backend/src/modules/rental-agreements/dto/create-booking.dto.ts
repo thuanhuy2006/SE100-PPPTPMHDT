@@ -9,8 +9,6 @@ import {
   IsString,
   IsIn,
   IsBoolean,
-  IsInt,
-  Min,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { RentalChannel } from '@shared/types';
@@ -74,16 +72,10 @@ export class CreateBookingDto {
   @IsIn(['ONLINE', 'WALK_IN'])
   rental_channel?: RentalChannel;
 
-  @ApiPropertyOptional({ description: 'Khách Walk-in nhận xe ngay tại quầy (không giữ chỗ 15p, không thu cọc riêng)' })
+  @ApiPropertyOptional({ description: 'Khách Walk-in nhận xe ngay tại quầy (không giữ chỗ có hạn, không thu cọc riêng)' })
   @IsOptional()
   @IsBoolean()
   immediate_checkout?: boolean;
-
-  @ApiPropertyOptional({ description: 'Số ngày đệm tối thiểu giữa hai hợp đồng (mặc định 1 ngày)' })
-  @IsOptional()
-  @IsInt()
-  @Min(0)
-  buffer_days?: number;
 
   @ApiProperty({ description: 'Danh sách các xe cần thuê', type: [BookingItemDto] })
   @IsArray()

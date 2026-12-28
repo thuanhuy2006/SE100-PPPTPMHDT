@@ -30,16 +30,18 @@ export class TransferOrdersController {
   @Roles('ADMIN', 'MANAGER', 'STAFF')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Danh sách các lệnh điều chuyển xe' })
+  @ApiQuery({ name: 'branchId', required: false, description: 'Lệnh đi hoặc đến trạm này' })
   @ApiQuery({ name: 'fromBranchId', required: false })
   @ApiQuery({ name: 'toBranchId', required: false })
   @ApiQuery({ name: 'status', required: false })
   async findAll(
+    @Query('branchId') branchId?: string,
     @Query('fromBranchId') fromBranchId?: string,
     @Query('toBranchId') toBranchId?: string,
     @Query('status') status?: string,
     @CurrentUser() user?: any,
   ) {
-    return this.transferOrdersService.findAll({ fromBranchId, toBranchId, status }, user);
+    return this.transferOrdersService.findAll({ branchId, fromBranchId, toBranchId, status }, user);
   }
 
   @Get(':id')
@@ -58,7 +60,7 @@ export class TransferOrdersController {
       'Khởi tạo lệnh điều chuyển bằng xe tải (kiểm tra không làm hụt suất đặt trước trạm nguồn & sức chứa trạm đích)',
   })
   async create(@Body() dto: CreateTransferOrderDto, @CurrentUser() user: any) {
-    return this.transferOrdersService.createTransferOrder(dto, user.id, user);
+    return this.transferOrdersService.createTransferOrder(dto, user.profile?.id, user);
   }
 
   @Put(':id')
@@ -78,7 +80,7 @@ export class TransferOrdersController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Phê duyệt lệnh điều chuyển và kiểm tra cứng sức chứa trạm đích (Admin / Quản lý)' })
   async approve(@Param('id') id: string, @CurrentUser() user: any) {
-    return this.transferOrdersService.approveTransferOrder(id, user.id, user);
+    return this.transferOrdersService.approveTransferOrder(id, user.profile?.id, user);
   }
 
   @Put(':id/dispatch')

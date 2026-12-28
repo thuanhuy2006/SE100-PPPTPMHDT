@@ -58,6 +58,49 @@ export interface ResetPasswordDto extends VerifyOtpDto {
   newPassword: string;
 }
 
+/** POST /auth/refresh (BE3-13) */
+export interface RefreshTokenDto {
+  refresh_token: string;
+}
+
+export interface AuthSessionResponse {
+  access_token: string;
+  refresh_token: string;
+  user: any;
+}
+
+export type StorageBucket =
+  | 'kyc-documents'
+  | 'inspection-photos'
+  | 'incident-photos'
+  | 'evidence-photos'
+  | 'vehicle-images';
+
+export interface SignedUploadUrlResponse {
+  bucket: StorageBucket | string;
+  path: string;
+  signedUrl: string;
+  token: string;
+}
+
+/** Yêu cầu cấp link tải ảnh dòng xe lên kho công khai `vehicle-images`. */
+export interface CreateModelPhotoUploadUrlDto {
+  content_type?: 'image/jpeg' | 'image/png' | 'image/webp';
+}
+
+/** Tải ảnh lên `signedUrl` xong thì lưu `publicUrl` vào `thumbnail_url` của dòng xe. */
+export interface ModelPhotoUploadUrlResponse extends SignedUploadUrlResponse {
+  publicUrl: string;
+}
+
+export interface KycDocumentUrlsResponse {
+  customer_id: string;
+  expires_in: number;
+  id_front_url: string | null;
+  id_back_url: string | null;
+  license_url: string | null;
+}
+
 // ----------------------------------------------------------------------------
 // BRANCHES
 // ----------------------------------------------------------------------------
@@ -65,6 +108,9 @@ export interface Branch {
   branch_id: string;
   branch_name: string;
   address: string;
+  /** [FE-WEB-03] Bản tiếng Anh cho web khách; trống thì hiện bản tiếng Việt. */
+  branch_name_en?: string | null;
+  address_en?: string | null;
   phone?: string;
   max_capacity: number;
   target_capacity_rate: number;
@@ -75,6 +121,8 @@ export interface Branch {
 export interface CreateBranchDto {
   branch_name: string;
   address: string;
+  branch_name_en?: string;
+  address_en?: string;
   phone?: string;
   max_capacity?: number;
   target_capacity_rate?: number;
@@ -87,6 +135,8 @@ export interface UpdateBranchDto extends Partial<CreateBranchDto> {
 export interface BranchCapacityResponse {
   canAccept: boolean;
   currentCount: number;
+  /** [FIX-09] Xe đang trên đường tới, đã trừ khỏi `remainingSlots`. Chỉ có ở GET /branches/{id}/capacity. */
+  incomingCount?: number;
   maxCapacity: number;
   remainingSlots: number;
 }
@@ -105,6 +155,8 @@ export interface VehicleModel {
   daily_rent_price: number;
   thumbnail_url?: string;
   description?: string;
+  /** [FE-WEB-03] Bản tiếng Anh cho web khách; trống thì hiện bản tiếng Việt. */
+  description_en?: string | null;
   status: 'ACTIVE' | 'INACTIVE';
 }
 
@@ -116,6 +168,7 @@ export interface CreateVehicleModelDto {
   daily_rent_price: number;
   thumbnail_url?: string;
   description?: string;
+  description_en?: string;
 }
 
 export interface UpdateVehicleModelDto extends Partial<CreateVehicleModelDto> {
@@ -158,10 +211,13 @@ export interface CreateVehicleDto {
   insurance_expiry_date?: string;
   maintenance_interval_km?: number;
   last_maintenance_odo?: number;
-  status?: VehicleStatus;
+  /** [FIX-05] Xe mới chưa có hợp đồng hay lệnh điều chuyển nên chỉ nhận ba trạng thái này. */
+  status?: Extract<VehicleStatus, 'AVAILABLE' | 'CLEANING' | 'MAINTENANCE'>;
 }
 
-export interface UpdateVehicleDto extends Partial<CreateVehicleDto> {}
+export interface UpdateVehicleDto extends Partial<Omit<CreateVehicleDto, 'status'>> {
+  status?: VehicleStatus;
+}
 
 export interface QueryVehicleDto {
   branchId?: string;
@@ -186,7 +242,9 @@ export interface Customer {
   date_of_birth?: string | null;
   nationality?: string;
   id_type: 'CCCD' | 'PASSPORT';
-  id_number: string;
+  id_number?: string | null;
+  /** [NV-06] Ngày hết hạn hộ chiếu, bắt buộc với PASSPORT. */
+  id_expiry_date?: string | null;
   id_front_image_url?: string;
   id_back_image_url?: string;
   license_number?: string;
@@ -208,7 +266,9 @@ export interface CreateCustomerDto {
   date_of_birth?: string;
   nationality?: string;
   id_type: 'CCCD' | 'PASSPORT';
-  id_number: string;
+  id_number?: string | null;
+  /** [NV-06] Ngày hết hạn hộ chiếu, gửi null để xóa. */
+  id_expiry_date?: string | null;
   id_front_image_url?: string;
   id_back_image_url?: string;
   license_number?: string;
@@ -271,11 +331,12 @@ export interface Staff {
 }
 
 export interface CreateStaffDto {
-  user_id: string;
+  user_id?: string;
   branch_id?: string;
   full_name: string;
   phone: string;
-  email?: string;
+  email: string;
+  password?: string;
   role: 'ADMIN' | 'MANAGER' | 'STAFF';
 }
 
@@ -353,6 +414,7 @@ export type CancelReason =
   | 'CUSTOMER_CANCELLED'
   | 'NO_SHOW'
   | 'PAYMENT_FAILED'
+  | 'DEPOSIT_EXPIRED'
   | 'CUSTOMER_FAULT'
   | 'COMPANY_FAULT';
 
@@ -376,7 +438,15 @@ export interface RentalAgreementItem {
   checkin_staff_id?: string | null;
   actual_pickup_at?: string | null;
   actual_return_at?: string | null;
+  late_fee?: number;
+  damage_fee?: number;
+  accessory_fee?: number;
+  cleaning_fee?: number;
   penalty_amount: number;
+  /** [NV-01] Trạm thực tế nhận xe, có thể khác trạm trả trong hợp đồng. */
+  actual_return_branch_id?: string | null;
+  checkin_customer_signature?: string | null;
+  checkin_staff_signature?: string | null;
   model?: VehicleModel;
   vehicle?: Vehicle;
 }
@@ -398,12 +468,44 @@ export interface RentalAgreement {
   status: AgreementStatus;
   cancel_reason?: CancelReason | string | null;
   booking_expires_at?: string | null;
+  checkout_customer_signature?: string | null;
+  checkout_staff_signature?: string | null;
+  checkin_customer_signature?: string | null;
+  checkin_staff_signature?: string | null;
+  /** [NV-02] Lúc giao xe, nhân viên xác nhận đã xem bản gốc giấy tờ. */
+  originals_verified_at?: string | null;
+  originals_verified_by?: string | null;
   note?: string | null;
+  /** [NV-01] Tự tăng mỗi lần hợp đồng đổi, để hai trạm không ghi đè nhau. */
+  lock_version?: number;
+  /** [NV-06] Số giờ ân hạn trả trễ, chép từ cấu hình lúc tạo hợp đồng. */
+  late_grace_hours?: number;
   created_at: string;
   items?: RentalAgreementItem[];
   customer?: Customer;
   pickup_branch?: Branch;
   return_branch?: Branch;
+  /** [NV-03] Các khoản hoàn của đơn, chỉ có ở `GET /rental-agreements/:id`. */
+  refunds?: AgreementRefund[];
+}
+
+/** [NV-03] Một khoản hoàn, phần khách được xem. `PENDING`: chưa hoàn; `SUCCESS`: đã hoàn. */
+export interface AgreementRefund {
+  transaction_id: string;
+  amount: number;
+  payment_method: PaymentMethod;
+  status: 'PENDING' | 'SUCCESS';
+}
+
+/** Kết quả `PUT /rental-agreements/:id/cancel`. Các số tiền không có ở chế độ demo. */
+export interface CancelBookingResponse extends StandardActionResponse {
+  agreement_id?: string;
+  /** Có thể khác lý do đã gửi: khách hủy sau giờ hẹn nhận xe được ghi là NO_SHOW. */
+  cancel_reason?: CancelReason;
+  /** Số tiền sẽ hoàn, đã ghi thành các khoản REFUND chờ hoàn. */
+  refund_amount?: number;
+  /** Số tiền cọc khách bị mất. */
+  forfeited_amount?: number;
 }
 
 export interface BookingItemDto {
@@ -421,9 +523,16 @@ export interface CreateBookingDto {
   promotion_code?: string;
   rental_channel?: RentalChannel;
   immediate_checkout?: boolean;
-  buffer_days?: number;
   items: BookingItemDto[];
   note?: string;
+}
+
+/**
+ * [NV-02] Một xe trong đơn sau khi sửa. Có `item_id`: giữ hạng mục đó (cùng dòng xe thì giữ cả xe đã gán,
+ * đơn giá và phụ kiện). Không có: xe thêm mới. Hạng mục cũ không được nhắc tới thì bị bỏ khỏi đơn.
+ */
+export interface ModifyBookingItemDto extends BookingItemDto {
+  item_id?: string;
 }
 
 export interface ModifyBookingDto {
@@ -432,7 +541,7 @@ export interface ModifyBookingDto {
   expected_pickup_at?: string;
   expected_return_at?: string;
   promotion_code?: string;
-  items?: BookingItemDto[];
+  items?: ModifyBookingItemDto[];
   note?: string;
 }
 
@@ -441,14 +550,26 @@ export interface ExtendRentalDto {
   note?: string;
 }
 
+/** Kết quả sửa đơn; `/modify/preview` trả cùng dạng này mà không ghi gì. */
 export interface ModifyBookingResponse {
   message: string;
   agreement_id: string;
   total_rental_amount: number;
   discount_amount: number;
+  /** Tiền thuê sau giảm giá: mới trừ cũ. Âm là đơn rẻ đi. */
+  price_difference: number;
   deposit_amount: number;
+  /**
+   * [BE1-15] Luôn bằng 0: không thu thêm cọc sau khi đổi đơn. Phần giá tăng nằm trong
+   * `remaining_amount` và thu khi giao xe. Giữ trường để tương thích.
+   */
   additional_deposit_required: number;
   remaining_amount: number;
+  /**
+   * Phần khách đã trả vượt giá mới (đổi đơn làm giá giảm). Được ghi là khoản REFUND chờ hoàn
+   * (PENDING), nhân viên xác nhận qua POST /payments/:id/confirm-refund. 0 nếu không trả dư.
+   */
+  refund_amount?: number;
 }
 
 export interface ExtendRentalResponse {
@@ -538,7 +659,11 @@ export interface CheckoutItemDto {
 
 export interface CheckoutAgreementDto {
   agreement_id: string;
+  /** [NV-02] Bắt buộc true: đã xem bản gốc giấy tờ của người đứng tên và bằng lái của mọi người lái. */
+  originals_verified: boolean;
   items: CheckoutItemDto[];
+  customer_signature?: string;
+  staff_signature?: string;
 }
 
 export interface CheckinItemDto {
@@ -546,13 +671,30 @@ export interface CheckinItemDto {
   checkin_odometer: number;
   checkin_condition?: string;
   checkin_photos?: string[];
-  damage_penalty?: number;
-  penalty_reason?: string;
+  charges?: ReturnChargeInput[];
+  /** Hư hỏng nặng: mở hồ sơ sự cố để quản lý định giá sau. Ảnh là đường dẫn trong kho `incident-photos`. */
+  heavy_damage?: { description: string; photos: string[] };
 }
 
 export interface CheckinAgreementDto {
   agreement_id: string;
+  /** Trạm nhận xe. ADMIN bắt buộc chọn; MANAGER và STAFF luôn là trạm của mình. */
+  return_branch_id?: string;
   items: CheckinItemDto[];
+  /** Bắt buộc khi trả xe cuối cùng mà hợp đồng còn thiếu tiền thuê. */
+  unpaid_rent?: 'COLLECTED' | 'DEBT';
+  unpaid_rent_method?: 'CASH' | 'BANK_TRANSFER';
+  /** Số tiền thuê phải xử lý mà nhân viên đã xem (0 nếu chưa phải xe cuối). Khác số hiện tại thì trả 409. */
+  expected_unpaid_rent?: number;
+  customer_signature?: string;
+  staff_signature?: string;
+}
+
+export interface CreateInspectionPhotoUploadUrlDto {
+  phase: 'checkout' | 'checkin';
+  item_id: string;
+  content_type?: 'image/jpeg' | 'image/png' | 'image/webp';
+  angle?: string;
 }
 
 export interface InspectionResponse {
@@ -561,10 +703,64 @@ export interface InspectionResponse {
   late_hours: number;
 }
 
+/** POST /operations/checkin/preview: xem trước số tiền, không ghi gì. */
+export interface ReturnPreviewDto {
+  agreement_id: string;
+  return_branch_id?: string;
+  items: { item_id: string; charges?: ReturnChargeInput[] }[];
+}
+
+export interface ReturnItemQuote {
+  item_id: string;
+  late_fee: number;
+  lines: ReturnChargeLine[];
+  total: number;
+}
+
+export interface ReturnPreview {
+  agreement_id: string;
+  return_branch_id: string;
+  late_hours: number;
+  /** [NV-06] Ân hạn trả trễ của hợp đồng này (giờ). */
+  late_grace_hours: number;
+  items: ReturnItemQuote[];
+  total: number;
+  /** Sau lần trả này không còn xe nào ở ngoài. */
+  is_last_return: boolean;
+  /** Tiền thuê hợp đồng còn thiếu. */
+  unpaid_rent: number;
+  capacity: BranchCapacityResponse;
+}
+
+export interface CheckinResult extends InspectionResponse {
+  success: boolean;
+  status: AgreementStatus;
+  preview: ReturnPreview;
+}
+
+/** GET /operations/returns: hợp đồng còn xe ở ngoài, chỉ gồm thông tin cần để nhận xe. */
+export interface ReturnableAgreement {
+  agreement_id: string;
+  status: AgreementStatus;
+  expected_return_at: string;
+  remaining_amount: number;
+  customer_name: string;
+  customer_phone: string;
+  return_branch_name: string;
+  items: {
+    item_id: string;
+    model_name: string;
+    license_plate: string | null;
+    checkout_odometer: number;
+    accessories: { name: string; quantity: number }[];
+  }[];
+}
+
 export interface InspectionSide {
   odometer?: number | null;
   condition?: string | null;
   photos: string[];
+  photo_paths?: string[];
   staff_id?: string | null;
   staff_name?: string | null;
   at?: string | null;
@@ -579,13 +775,26 @@ export interface AgreementInspection {
   return_branch_id: string;
   expected_pickup_at: string;
   expected_return_at: string;
+  checkout_customer_signature?: string | null;
+  checkout_staff_signature?: string | null;
+  checkin_customer_signature?: string | null;
+  checkin_staff_signature?: string | null;
   items: {
     item_id: string;
     status: string;
     vehicle: { vehicle_id: string; license_plate: string; model_id: string } | null;
     accessories: { name: string; quantity: number }[];
     checkout: InspectionSide;
-    checkin: InspectionSide & { penalty_amount: number };
+    checkin: InspectionSide & {
+      penalty_amount: number;
+      late_fee?: number;
+      damage_fee?: number;
+      accessory_fee?: number;
+      cleaning_fee?: number;
+      return_branch_id?: string | null;
+      customer_signature?: string | null;
+      staff_signature?: string | null;
+    };
   }[];
 }
 
@@ -616,6 +825,15 @@ export interface PaymentTransaction {
   related_transaction_id?: string | null;
   reason?: string | null;
   created_by?: string | null;
+  expires_at?: string | null;
+  /** [NV-03] `vnp_CreateDate` của link thanh toán VNPAY, cần khi gọi API hoàn tiền. */
+  provider_request_date?: string | null;
+  /** [NV-03] Khoản VNPAY đã thu mà dòng REFUND này hoàn lại. */
+  refund_source_transaction_id?: string | null;
+  /** [NV-03] Lúc gửi lệnh hoàn sang VNPAY. Còn giá trị nghĩa là không được gửi lại. */
+  refund_requested_at?: string | null;
+  /** [NV-03] Lời VNPAY trả về cho lệnh hoàn. */
+  provider_message?: string | null;
   created_at: string;
 }
 
@@ -633,11 +851,22 @@ export interface ReversePaymentDto {
   reason: string;
 }
 
+export interface ConfirmRefundDto {
+  /** Cách trả thật tại quầy. Bỏ trống: giữ cách hoàn đang ghi trên khoản hoàn. */
+  payment_method?: 'CASH' | 'BANK_TRANSFER';
+  /** Bắt buộc khi chuyển khoản, hoặc khi xác nhận tay một khoản hoàn qua VNPAY. */
+  provider_transaction_id?: string;
+  /** Bắt buộc `true` khi trả tại quầy một khoản đã gửi lệnh hoàn sang VNPAY mà chưa rõ kết quả. */
+  vnpay_checked?: boolean;
+  note?: string;
+}
+
 export interface CreatePaymentDto {
   agreement_id?: string;
   debt_id?: string;
   branch_id?: string;
-  transaction_type: TransactionType;
+  /** Khoản hoàn (REFUND) và khoản đảo (REVERSAL) do hệ thống tạo, không nhập tay. */
+  transaction_type: Exclude<TransactionType, 'REFUND' | 'REVERSAL'>;
   payment_method: PaymentMethod;
   amount: number;
   provider_transaction_id?: string;
@@ -666,6 +895,12 @@ export interface PaymentResponse extends PaymentTransaction {
 export interface VnPayCallbackResult {
   success: boolean;
   message: string;
+  refund_required?: boolean;
+}
+
+export interface VnPayIpnResponse {
+  RspCode: '00' | '01' | '02' | '04' | '97' | '99';
+  Message: string;
 }
 
 // ----------------------------------------------------------------------------
@@ -676,6 +911,7 @@ export type DebtType =
   | 'LOST_ACCESSORY'
   | 'LATE_RETURN'
   | 'TRAFFIC_FINE'
+  | 'UNPAID_RENTAL'
   | 'OTHER';
 
 export interface ReceivableDebt {
@@ -691,6 +927,15 @@ export interface ReceivableDebt {
   provider_violation_id?: string | null;
   violated_at?: string | null;
   status: 'UNPAID' | 'PAID' | 'CANCELLED';
+  /** [NV-01] RULE: hệ thống tính theo quy định, không ai hủy được. ENTERED: do người nhập. */
+  source: 'RULE' | 'ENTERED';
+  cancel_reason?: string | null;
+  /** [FE-ADMIN-19] Link xem ảnh bằng chứng, có thời hạn (null nếu không ký được). */
+  evidence_view_url?: string | null;
+  /** [NV-01] Trạm phát sinh khoản nợ. */
+  branch_id?: string | null;
+  /** [NV-04] Biên bản sự cố sinh ra khoản này. Tìm lại xe thì hủy hoặc hoàn đúng khoản đó. */
+  incident_id?: string | null;
   created_at: string;
 }
 
@@ -708,21 +953,54 @@ export interface TrafficFineScanResult {
   scannedVehicles: number;
   violationsFound: number;
   debtsCreated: number;
+  /** [NV-06] Vi phạm của khách nhưng nguồn không trả số tiền phạt: không tạo nợ, nhân viên nhập tay. */
+  missingAmount?: number;
+  configured?: boolean;
+  message?: string;
 }
+
+export interface SchedulerAlertsSummary {
+  insuranceExpiring: any[];
+  maintenanceDue: any[];
+  overdueAgreements: any[];
+  overdueDebts: any[];
+  pendingRefunds: any[];
+}
+
+/** [NV-01] Loại nợ được nhập tay; phí trễ, phụ kiện và tiền thuê thiếu do hệ thống tính. */
+export type EnteredDebtType = 'DAMAGE_COMPENSATION' | 'TRAFFIC_FINE' | 'OTHER';
 
 export interface CreateDebtDto {
   customer_id: string;
   agreement_id?: string;
   item_id?: string;
-  debt_type: DebtType;
+  debt_type: EnteredDebtType;
+  /** [NV-06] Với TRAFFIC_FINE là tiền phạt; backend cộng thêm phí xử lý vào công nợ. */
   amount: number;
   due_date?: string;
   description?: string;
   evidence_url?: string;
+  /** [NV-06] Mã vi phạm của nguồn tra cứu, chỉ dùng cho TRAFFIC_FINE: lần quét sau không ghi nợ lần hai. */
+  provider_violation_id?: string;
+  /** [NV-06] Lúc vi phạm, chỉ dùng cho TRAFFIC_FINE. Bắt buộc (cùng hợp đồng và xe) khi không có mã vi phạm. */
+  violated_at?: string;
 }
 
-export interface UpdateDebtDto extends Partial<CreateDebtDto> {
-  status?: 'UNPAID' | 'PAID' | 'CANCELLED';
+/** [NV-01] Số tiền, loại, hạn và trạng thái của khoản nợ không sửa được. */
+export interface UpdateDebtDto {
+  description?: string;
+  evidence_url?: string;
+}
+
+/** [FE-ADMIN-19] Xin link tải ảnh bằng chứng vào thư mục của hợp đồng. */
+export interface DebtEvidenceUploadUrlDto {
+  agreement_id: string;
+  content_type?: 'image/jpeg' | 'image/png' | 'image/webp';
+}
+
+/** [NV-01] ADMIN hủy khoản nhập sai (`source = 'ENTERED'`), bắt buộc có lý do. */
+export interface CancelDebtDto {
+  reason: string;
 }
 
 // ----------------------------------------------------------------------------
@@ -809,6 +1087,12 @@ export interface ReceiveTransferItemDto {
 
 export interface ReceiveTransferOrderDto {
   items: ReceiveTransferItemDto[];
+  /**
+   * [BE1-12] Xe đã xuất bến nhưng không đến trạm đích: hạng mục MISSING, xe LOST.
+   * Mọi xe đã xuất bến phải nằm trong `items` hoặc danh sách này.
+   */
+  missing_vehicle_ids?: string[];
+  missing_note?: string;
 }
 
 export interface BranchAlertItem {
@@ -837,7 +1121,32 @@ export interface DashboardSummaryResponse {
 export interface RevenueByBranchResponse {
   branch_id: string;
   branch_name: string;
+  /** Bằng net_revenue; giữ lại để tương thích */
   total_revenue: number;
+  agreements_count: number;
+  /** Tổng tiền thuê theo hợp đồng, chưa trừ khuyến mãi */
+  gross_revenue: number;
+  discount_amount: number;
+  /** gross_revenue - discount_amount */
+  net_revenue: number;
+  /** Tiền đã hoàn thành công cho khách */
+  refund_amount: number;
+  /** Thực thu: tiền đã nhận trừ hoàn tiền và giao dịch đảo */
+  collected_amount: number;
+}
+
+export interface RevenueByDayItem {
+  date: string;
+  agreements_count: number;
+  /** Tổng tiền thuê theo hợp đồng, chưa trừ khuyến mãi */
+  gross_revenue: number;
+  discount_amount: number;
+  /** gross_revenue - discount_amount */
+  net_revenue: number;
+  /** Tiền đã hoàn thành công cho khách */
+  refund_amount: number;
+  /** Thực thu: tiền đã nhận trừ hoàn tiền và giao dịch đảo */
+  collected_amount: number;
 }
 
 export interface BranchOccupancyItem {
@@ -921,10 +1230,14 @@ export interface FinanceReportResponse {
 // ----------------------------------------------------------------------------
 // SURCHARGE POLICIES & PENALTY CALCULATION
 // ----------------------------------------------------------------------------
+/** Loại biểu phí: thiếu phụ kiện, vệ sinh nặng, hư hỏng nhẹ. */
+export type SurchargeCategory = 'ACCESSORY' | 'CLEANING' | 'DAMAGE';
+
 export interface SurchargePolicy {
   policy_id: string;
   policy_code: string;
   policy_name: string;
+  category: SurchargeCategory;
   charge_type: 'FIXED_AMOUNT' | 'PERCENT_DAILY_PRICE';
   amount: number;
   branch_id?: string | null;
@@ -934,9 +1247,26 @@ export interface SurchargePolicy {
   updated_at: string;
 }
 
+/** Một mục phụ thu nhân viên ghi nhận khi nhận xe. Không có số tiền: backend tính theo biểu phí. */
+export interface ReturnChargeInput {
+  policy_code: string;
+  quantity: number;
+}
+
+export interface ReturnChargeLine {
+  policy_code: string;
+  policy_name: string;
+  category: SurchargeCategory;
+  quantity: number;
+  unit_amount: number;
+  amount: number;
+}
+
 export interface CreateSurchargePolicyDto {
   policy_code: string;
   policy_name: string;
+  /** Mặc định DAMAGE. */
+  category?: SurchargeCategory;
   charge_type?: 'FIXED_AMOUNT' | 'PERCENT_DAILY_PRICE';
   amount: number;
   branch_id?: string | null;
@@ -945,37 +1275,6 @@ export interface CreateSurchargePolicyDto {
 }
 
 export interface UpdateSurchargePolicyDto extends Partial<CreateSurchargePolicyDto> {}
-
-export interface CalculateSurchargeDto {
-  dailyPrice: number;
-  hoursLate?: number;
-  hasNewDamage?: boolean;
-  garageRepairQuoteAmount?: number | null;
-  missingHelmets?: number;
-  missingRaincoats?: number;
-  missingPhoneHolders?: number;
-  isHeavyDirt?: boolean;
-}
-
-export interface SurchargeCalculationResult {
-  lateFee: number;
-  damageFee: number;
-  accessoryFee: number;
-  cleaningFee: number;
-  totalSurcharge: number;
-  breakdown: {
-    lateHours: number;
-    lateFee: number;
-    damageFee: number;
-    missingHelmets: number;
-    helmetFee: number;
-    missingRaincoats: number;
-    raincoatFee: number;
-    missingPhoneHolders: number;
-    phoneHolderFee: number;
-    cleaningFee: number;
-  };
-}
 
 // ----------------------------------------------------------------------------
 // INCIDENT REPORTS (BE1-06)
@@ -989,6 +1288,11 @@ export type IncidentResolutionType =
   | 'VEHICLE_LOST';
 export type IncidentStatus = 'OPEN' | 'IN_PROGRESS' | 'RESOLVED' | 'CANCELLED';
 
+/** [BE1-13] Yêu cầu cấp link tải ảnh sự cố lên bucket `incident-photos`. */
+export interface CreateIncidentPhotoUploadUrlDto {
+  content_type?: 'image/jpeg' | 'image/png' | 'image/webp';
+}
+
 export interface IncidentReport {
   incident_id: string;
   agreement_id: string;
@@ -998,7 +1302,10 @@ export interface IncidentReport {
   occurred_at: string;
   location?: string | null;
   description: string;
+  /** Đường dẫn Storage trong bucket `incident-photos` (hoặc URL cũ). */
   photos: string[];
+  /** [BE1-13] Link xem có thời hạn cho từng ảnh trong `photos` (null nếu không ký được). */
+  photo_urls?: Array<string | null>;
   severity: IncidentSeverity;
   fault_party: IncidentFaultParty;
   resolution_type?: IncidentResolutionType | null;
@@ -1009,6 +1316,8 @@ export interface IncidentReport {
   status: IncidentStatus;
   resolved_at?: string | null;
   resolved_by?: string | null;
+  /** [NV-04] Lúc tìm lại được xe sau khi đã chốt mất. */
+  vehicle_found_at?: string | null;
   created_at: string;
   updated_at: string;
   agreement?: RentalAgreement;
@@ -1045,8 +1354,19 @@ export interface ResolveIncidentDto {
   new_vehicle_id?: string;
   mark_old_vehicle_maintenance?: boolean;
   compensation_amount?: number;
-  refund_amount?: number;
   resolution_note?: string;
+}
+
+/** [NV-04] Đã tìm thấy xe sau khi chốt mất (ADMIN, MANAGER). */
+export interface RecoverVehicleDto {
+  /** Trạm nhận xe. ADMIN phải chọn; quản lý trạm luôn nhận về trạm mình. */
+  branch_id?: string;
+  odometer: number;
+  /** Đường dẫn trong bucket `inspection-photos`, tải lên với phase `checkin`. */
+  photos: string[];
+  /** Xe hỏng thì vào MAINTENANCE thay vì CLEANING. */
+  is_damaged?: boolean;
+  note?: string;
 }
 
 export interface QueryIncidentDto {
@@ -1110,6 +1430,8 @@ export interface MaintenanceRecord {
   odo_at_maintenance: number;
   next_maintenance_odo?: number | null;
   status: MaintenanceStatus;
+  /** Trạng thái xe trước khi vào gara (migration 018); hủy phiếu thì trả xe về trạng thái này. */
+  previous_vehicle_status?: VehicleStatus | null;
   created_by?: string | null;
   started_at: string;
   completed_at?: string | null;
@@ -1152,4 +1474,93 @@ export interface QueryMaintenanceDto {
   status?: MaintenanceStatus;
   startDate?: string;
   endDate?: string;
+}
+
+// ----------------------------------------------------------------------------
+// [NV-06] CẤU HÌNH HỆ THỐNG
+// ----------------------------------------------------------------------------
+export interface SystemSettings {
+  /** Tỷ lệ cọc, %. */
+  deposit_rate_percent: number;
+  /** Thời gian giữ chỗ chờ cọc, phút. */
+  booking_hold_minutes: number;
+  /** Số ngày đệm giữa hai lượt thuê. */
+  buffer_days: number;
+  /** Ân hạn trả trễ, giờ. */
+  late_grace_hours: number;
+  /** Mở hồ sơ sự cố sau khi quá hạn bao nhiêu giờ. */
+  overdue_incident_hours: number;
+  /** Hạn trả công nợ, ngày. */
+  debt_due_days: number;
+  /** Phí xử lý mỗi khoản phạt nguội, đồng. */
+  traffic_fine_processing_fee: number;
+  updated_at: string;
+}
+
+/** Phần cấu hình mà web khách và trang chưa đăng nhập được đọc. */
+export type PublicSettings = Pick<SystemSettings, 'deposit_rate_percent' | 'booking_hold_minutes'>;
+
+export interface UpdateSystemSettingsDto extends Partial<Omit<SystemSettings, 'updated_at'>> {
+  /** `updated_at` của bản đang xem: có người sửa sau thời điểm này thì bị từ chối (409). */
+  updated_at: string;
+}
+
+// ----------------------------------------------------------------------------
+// [NV-06] NHẬT KÝ THAO TÁC
+// ----------------------------------------------------------------------------
+export type AuditAction =
+  | 'RETURN_VEHICLE'
+  | 'CANCEL_DEBT'
+  | 'UPDATE_MODEL_PRICE'
+  | 'CREATE_SURCHARGE_POLICY'
+  | 'UPDATE_SURCHARGE_POLICY'
+  | 'DISABLE_SURCHARGE_POLICY'
+  | 'UPDATE_SETTINGS'
+  | 'HANDOVER_VEHICLE'
+  | 'COLLECT_PAYMENT'
+  | 'REFUND_PAYMENT'
+  | 'REVERSE_PAYMENT'
+  | 'RECOVER_VEHICLE';
+
+export type AuditEntityType =
+  | 'RENTAL_AGREEMENT'
+  | 'RECEIVABLE_DEBT'
+  | 'VEHICLE_MODEL'
+  | 'SURCHARGE_POLICY'
+  | 'SYSTEM_SETTINGS'
+  | 'PAYMENT_TRANSACTION'
+  | 'VEHICLE';
+
+export interface AuditLog {
+  log_id: string;
+  /** null: hệ thống tự làm. */
+  actor_id: string | null;
+  actor_name: string;
+  actor_role: string | null;
+  action: AuditAction;
+  entity_type: AuditEntityType;
+  entity_id: string | null;
+  branch_id: string | null;
+  before_data: Record<string, unknown> | null;
+  after_data: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface QueryAuditLogDto {
+  action?: AuditAction;
+  entity_type?: AuditEntityType;
+  entity_id?: string;
+  actor_id?: string;
+  /** YYYY-MM-DD theo giờ Việt Nam, tính cả ngày này. */
+  from?: string;
+  to?: string;
+  page?: number;
+  limit?: number;
+}
+
+export interface AuditLogPage {
+  items: AuditLog[];
+  total: number;
+  page: number;
+  limit: number;
 }

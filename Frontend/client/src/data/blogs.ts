@@ -6,6 +6,8 @@
  * Renders instantly via Next.js SSG without extra database queries.
  * ============================================================================
  */
+import { BLOG_EN } from './blogs.en';
+
 export interface BlogSection {
   heading: string;
   paragraphs: string[];
@@ -82,7 +84,7 @@ export const BLOG_POSTS: BlogPost[] = [
     summary: 'Lộ trình đồi chè Cầu Đất, đèo Mimosa và mẹo chọn xe ga leo dốc an toàn, tiết kiệm xăng.',
     readTime: '7 phút đọc',
     publishedAt: '2026-10-22',
-    coverImage: 'https://motogo.vn/wp-content/uploads/2023/01/thue-xe-may-da-lat-12-300x225.jpg',
+    coverImage: '/images/cta-vietnam.jpg',
     recommendedModelId: 'm0000000-0000-0000-0000-000000000002',
     recommendedModelName: 'Honda Air Blade 125cc',
     content: [
@@ -129,7 +131,7 @@ export const BLOG_POSTS: BlogPost[] = [
     summary: 'Những điều khách du lịch và người nước ngoài cần biết về thủ tục xác minh bằng lái và bảo hiểm xe máy.',
     readTime: '4 phút đọc',
     publishedAt: '2026-10-25',
-    coverImage: 'https://motogo.vn/wp-content/uploads/2025/06/tour-xe-may-3.jpg',
+    coverImage: '/images/hero-vietnam.jpg',
     content: [
       {
         heading: '1. Giấy tờ cần mang khi nhận xe',
@@ -159,6 +161,10 @@ export const BLOG_POSTS: BlogPost[] = [
     ],
   },
 ];
+
+/** Bài viết theo ngôn ngữ đang chọn; slug và category giữ nguyên để lọc và định tuyến. */
+export const localizePost = (post: BlogPost, lang: 'vi' | 'en'): BlogPost =>
+  lang === 'en' ? { ...post, ...BLOG_EN[post.slug] } : post;
 
 /** 'YYYY-MM-DD' -> 'dd/MM/yyyy' */
 export function formatBlogDate(iso: string): string {

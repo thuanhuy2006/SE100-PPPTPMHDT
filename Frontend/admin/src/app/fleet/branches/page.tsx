@@ -18,6 +18,7 @@ import {
   updateBranch,
   deleteBranch,
 } from '@/services/branch.service';
+import { getAdminUser } from '@/services/api-client';
 import Modal from '@/components/Modal';
 import ConfirmModal from '@/components/ConfirmModal';
 import { useToast } from '@/components/ToastProvider';
@@ -32,12 +33,16 @@ export default function FleetBranchesPage() {
   const [branches, setBranches] = useState<BranchWithCapacity[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  // Thêm, sửa, dừng, xóa chi nhánh là quyền của ADMIN
+  const [isAdmin, setIsAdmin] = useState(false);
 
   // Create / Edit modal
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Branch | null>(null);
   const [branchName, setBranchName] = useState('');
   const [address, setAddress] = useState('');
+  const [branchNameEn, setBranchNameEn] = useState('');
+  const [addressEn, setAddressEn] = useState('');
   const [phone, setPhone] = useState('');
   const [maxCapacity, setMaxCapacity] = useState(25);
   const [targetRate, setTargetRate] = useState(85);
@@ -83,6 +88,7 @@ export default function FleetBranchesPage() {
   };
 
   useEffect(() => {
+    setIsAdmin(getAdminUser()?.role === 'ADMIN');
     loadBranches();
   }, []);
 
@@ -90,6 +96,8 @@ export default function FleetBranchesPage() {
     setEditing(null);
     setBranchName('');
     setAddress('');
+    setBranchNameEn('');
+    setAddressEn('');
     setPhone('');
     setMaxCapacity(25);
     setTargetRate(85);
@@ -101,6 +109,8 @@ export default function FleetBranchesPage() {
     setEditing(b);
     setBranchName(b.branch_name);
     setAddress(b.address);
+    setBranchNameEn(b.branch_name_en || '');
+    setAddressEn(b.address_en || '');
     setPhone(b.phone || '');
     setMaxCapacity(b.max_capacity || 25);
     setTargetRate(b.target_capacity_rate || 85);
@@ -117,6 +127,8 @@ export default function FleetBranchesPage() {
         await updateBranch(editing.branch_id, {
           branch_name: branchName.trim(),
           address: address.trim(),
+          branch_name_en: branchNameEn.trim(),
+          address_en: addressEn.trim(),
           phone: phone.trim() || undefined,
           max_capacity: Math.max(1, Number(maxCapacity) || 1),
           target_capacity_rate: Math.min(100, Math.max(10, Number(targetRate) || 85)),
@@ -127,6 +139,8 @@ export default function FleetBranchesPage() {
         await createBranch({
           branch_name: branchName.trim(),
           address: address.trim(),
+          branch_name_en: branchNameEn.trim(),
+          address_en: addressEn.trim(),
           phone: phone.trim() || undefined,
           max_capacity: Math.max(1, Number(maxCapacity) || 1),
           target_capacity_rate: Math.min(100, Math.max(10, Number(targetRate) || 85)),
@@ -190,13 +204,15 @@ export default function FleetBranchesPage() {
             <RefreshCw className={`w-4 h-4 text-muted ${loading ? 'animate-spin' : ''}`} />
             <span>Làm mới</span>
           </button>
-          <button
-            onClick={openCreateModal}
-            className="h-10 px-4 rounded-md bg-primary hover:bg-primary-active text-on-primary text-sm font-medium inline-flex items-center gap-1.5 shadow-sm"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Thêm chi nhánh</span>
-          </button>
+          {isAdmin && (
+            <button
+              onClick={openCreateModal}
+              className="h-10 px-4 rounded-md bg-primary hover:bg-primary-active text-on-primary text-sm font-medium inline-flex items-center gap-1.5 shadow-sm"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Thêm chi nhánh</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -270,36 +286,41 @@ export default function FleetBranchesPage() {
 
                     <div className="flex items-center justify-between text-[11px] text-subtle">
                       <span>Ngưỡng mục tiêu: {b.target_capacity_rate || 85}%</span>
-                      <span>Còn {b.capacityData?.remainingSlots ?? Math.max(0, max - current)} chỗ</span>
+                      <span>
+                        Còn {b.capacityData?.remainingSlots ?? Math.max(0, max - current)} chỗ
+                        {b.capacityData?.incomingCount ? `, ${b.capacityData.incomingCount} xe đang tới` : ''}
+                      </span>
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-end gap-1.5 pt-2 border-t border-hairline/70">
-                    <button
-                      type="button"
-                      onClick={() => openEditModal(b)}
-                      className="px-2.5 py-1 rounded-sm border border-hairline bg-canvas hover:bg-surface-soft text-xs font-medium text-ink inline-flex items-center gap-1"
-                    >
-                      <Pencil className="w-3 h-3" />
-                      Sửa
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleToggleStatus(b)}
-                      className="px-2.5 py-1 rounded-sm border border-hairline bg-canvas hover:bg-surface-soft text-xs font-medium text-muted hover:text-ink inline-flex items-center gap-1"
-                    >
-                      <Power className="w-3 h-3" />
-                      {b.status === 'ACTIVE' ? 'Tạm dừng' : 'Kích hoạt'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDeleteTarget(b)}
-                      aria-label={`Xóa chi nhánh ${b.branch_name}`}
-                      className="p-1.5 rounded-sm border border-hairline text-muted hover:text-danger hover:border-danger-border hover:bg-danger-bg/50 transition-colors"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                  {isAdmin && (
+                    <div className="flex items-center justify-end gap-1.5 pt-2 border-t border-hairline/70">
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(b)}
+                        className="px-2.5 py-1 rounded-sm border border-hairline bg-canvas hover:bg-surface-soft text-xs font-medium text-ink inline-flex items-center gap-1"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        Sửa
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleStatus(b)}
+                        className="px-2.5 py-1 rounded-sm border border-hairline bg-canvas hover:bg-surface-soft text-xs font-medium text-muted hover:text-ink inline-flex items-center gap-1"
+                      >
+                        <Power className="w-3 h-3" />
+                        {b.status === 'ACTIVE' ? 'Tạm dừng' : 'Kích hoạt'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(b)}
+                        aria-label={`Xóa chi nhánh ${b.branch_name}`}
+                        className="p-1.5 rounded-sm border border-hairline text-muted hover:text-danger hover:border-danger-border hover:bg-danger-bg/50 transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             );
@@ -338,6 +359,24 @@ export default function FleetBranchesPage() {
                 value={address}
                 onChange={(e) => setAddress(e.target.value)}
                 placeholder="Số nhà, tên đường, phường, TP. Đà Lạt"
+                className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas"
+              />
+            </div>
+            <div>
+              <label htmlFor="branch-name-en" className="block font-medium text-muted mb-1">Tên trạm (tiếng Anh)</label>
+              <input
+                id="branch-name-en"
+                value={branchNameEn}
+                onChange={(e) => setBranchNameEn(e.target.value)}
+                className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas"
+              />
+            </div>
+            <div>
+              <label htmlFor="branch-address-en" className="block font-medium text-muted mb-1">Địa chỉ (tiếng Anh)</label>
+              <input
+                id="branch-address-en"
+                value={addressEn}
+                onChange={(e) => setAddressEn(e.target.value)}
                 className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas"
               />
             </div>

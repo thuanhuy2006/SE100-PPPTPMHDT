@@ -123,4 +123,66 @@ describe('VehicleModelsService (Catalog & Model Management)', () => {
       expect(created.model_name).toBe('Honda SH 160i');
     });
   });
+
+  describe('[NV-06] nhật ký đổi giá thuê', () => {
+    const admin = { role: 'ADMIN', profile: { id: 'staff-1', fullName: 'Quản trị viên A' } };
+    let model: any;
+    let plans: any[][];
+    let directUpdates: any[];
+
+    beforeEach(() => {
+      model = { ...mockVehicleModels[0] };
+      plans = [];
+      directUpdates = [];
+      const query: any = {
+        select: () => query,
+        eq: () => query,
+        update: (values: any) => {
+          directUpdates.push(values);
+          Object.assign(model, values);
+          return query;
+        },
+        single: async () => ({ data: { ...model }, error: null }),
+      };
+      mockSupabaseService.getClient.mockReturnValue({
+        from: () => query,
+        rpc: async (_fn: string, { p_ops }: any) => {
+          plans.push(p_ops);
+          Object.assign(model, p_ops[0].values);
+          return { data: [], error: null };
+        },
+      });
+    });
+
+    it('đổi giá: giá mới và nhật ký ghi cùng nhau, các trường khác vẫn lưu', async () => {
+      const id = model.model_id;
+      const saved = await service.update(id, { daily_rent_price: 170000, description: 'Xe mới' }, admin);
+
+      expect(saved).toMatchObject({ daily_rent_price: 170000, description: 'Xe mới' });
+      expect(directUpdates).toEqual([]);
+      expect(plans).toHaveLength(1);
+      expect(plans[0]).toHaveLength(2);
+      expect(plans[0][0]).toMatchObject({
+        op: 'update',
+        table: 'vehicle_models',
+        match: { model_id: id, daily_rent_price: '150000.00' },
+        min_rows: 1,
+        values: { daily_rent_price: 170000, description: 'Xe mới' },
+      });
+      expect(plans[0][1].values).toMatchObject({
+        actor_id: 'staff-1',
+        action: 'UPDATE_MODEL_PRICE',
+        entity_type: 'VEHICLE_MODEL',
+        entity_id: id,
+        before_data: { model_name: 'Honda Vision 2024 Smartkey', daily_rent_price: 150000 },
+        after_data: { model_name: 'Honda Vision 2024 Smartkey', daily_rent_price: 170000 },
+      });
+    });
+
+    it('không đổi giá thì không có nhật ký', async () => {
+      await service.update(model.model_id, { daily_rent_price: 150000, description: 'Xe mới' }, admin);
+      expect(plans).toEqual([]);
+      expect(directUpdates).toHaveLength(1);
+    });
+  });
 });

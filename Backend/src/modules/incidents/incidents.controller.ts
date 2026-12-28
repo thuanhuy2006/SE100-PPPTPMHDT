@@ -18,7 +18,9 @@ import { IncidentsService } from './incidents.service';
 import { CreateIncidentDto } from './dto/create-incident.dto';
 import { UpdateIncidentDto } from './dto/update-incident.dto';
 import { ResolveIncidentDto } from './dto/resolve-incident.dto';
+import { RecoverVehicleDto } from './dto/recover-vehicle.dto';
 import { QueryIncidentDto } from './dto/query-incident.dto';
+import { CreateIncidentPhotoUploadUrlDto } from './dto/create-incident-photo-upload-url.dto';
 
 @ApiTags('Incidents (Biên bản sự cố & Quyết toán)')
 @Controller('incidents')
@@ -32,6 +34,19 @@ export class IncidentsController {
   @ApiOperation({ summary: 'Danh sách biên bản sự cố (lọc theo hợp đồng, chi nhánh, trạng thái)' })
   async findAll(@Query() query: QueryIncidentDto, @CurrentUser() user: any) {
     return this.incidentsService.findAll(query, user);
+  }
+
+  @Post('agreements/:agreementId/photos/upload-url')
+  @Roles('ADMIN', 'MANAGER', 'STAFF')
+  @ApiOperation({
+    summary: 'Cấp Signed Upload URL tải ảnh sự cố lên kho incident-photos (BE1-13)',
+  })
+  async createPhotoUploadUrl(
+    @Param('agreementId') agreementId: string,
+    @Body() dto: CreateIncidentPhotoUploadUrlDto,
+    @CurrentUser() user: any,
+  ) {
+    return this.incidentsService.createPhotoUploadUrl(agreementId, dto, user);
   }
 
   @Get(':id')
@@ -60,10 +75,10 @@ export class IncidentsController {
   }
 
   @Put(':id/resolve')
-  @Roles('ADMIN', 'MANAGER', 'STAFF')
+  @Roles('ADMIN', 'MANAGER')
   @ApiOperation({
     summary:
-      'Quyết toán sự cố (CONTINUE / SWAP_VEHICLE / TERMINATE_TRIP / VEHICLE_LOST)',
+      'Quyết toán sự cố của một xe (CONTINUE / SWAP_VEHICLE / TERMINATE_TRIP / VEHICLE_LOST) (Admin / Quản lý)',
   })
   async resolve(
     @Param('id') id: string,
@@ -71,6 +86,17 @@ export class IncidentsController {
     @CurrentUser() user: any,
   ) {
     return this.incidentsService.resolve(id, dto, user);
+  }
+
+  @Post(':id/vehicle-found')
+  @Roles('ADMIN', 'MANAGER')
+  @ApiOperation({ summary: 'Nhận lại xe tìm thấy sau khi đã chốt mất (Admin / Quản lý)' })
+  async recoverVehicle(
+    @Param('id') id: string,
+    @Body() dto: RecoverVehicleDto,
+    @CurrentUser() user: any,
+  ) {
+    return this.incidentsService.recoverVehicle(id, dto, user);
   }
 
   @Delete(':id')

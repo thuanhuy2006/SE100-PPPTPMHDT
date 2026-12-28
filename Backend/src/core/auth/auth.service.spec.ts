@@ -107,4 +107,35 @@ describe('AuthService (Supabase Cloud Authentication & RBAC Profiles)', () => {
       ).rejects.toThrow(UnauthorizedException);
     });
   });
+
+  describe('getCurrentUserProfile', () => {
+    const mockCustomer = (license: Record<string, any>) => {
+      const rows: Record<string, any> = {
+        staffs: null,
+        customers: { customer_id: 'c-1', user_id: 'u-1', ...license },
+      };
+      mockSupabase.getClient.mockReturnValue({
+        from: (table: string) => {
+          const chain: any = {
+            select: () => chain,
+            or: () => chain,
+            maybeSingle: () => Promise.resolve({ data: rows[table], error: null }),
+          };
+          return chain;
+        },
+      });
+    };
+
+    it('trả hạng bằng lái của khách để web hiển thị đúng trạng thái GPLX', async () => {
+      mockCustomer({ license_class: 'A', license_number: 'GPLX-TEST' });
+      const { profile } = await service.getCurrentUserProfile('u-1');
+      expect(profile.licenseClass).toBe('A');
+    });
+
+    it('không trả hạng A1 mặc định của CSDL khi khách chưa có số bằng lái', async () => {
+      mockCustomer({ license_class: 'A1', license_number: null });
+      const { profile } = await service.getCurrentUserProfile('u-1');
+      expect(profile.licenseClass).toBeUndefined();
+    });
+  });
 });

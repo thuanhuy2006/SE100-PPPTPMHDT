@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReceivableDebt } from '@shared/types';
 import { useToast } from '@/components/ToastProvider';
 import { startVnPayPayment } from '@/services/api';
@@ -33,6 +33,12 @@ export default function DebtsPanel({
     CANCELLED: td.statusCancelled,
   };
   const [payingId, setPayingId] = useState<string | null>(null);
+  const sectionRef = useRef<HTMLElement>(null);
+
+  // Quay về từ VNPAY (#debts): trang tải dữ liệu xong mới có bảng này nên trình duyệt không tự cuộn tới.
+  useEffect(() => {
+    if (window.location.hash === '#debts') sectionRef.current?.scrollIntoView();
+  }, []);
 
   const pay = async (d: ReceivableDebt) => {
     setPayingId(d.debt_id);
@@ -56,7 +62,7 @@ export default function DebtsPanel({
   };
 
   return (
-    <section className="bg-white border border-[#ebebef] rounded-2xl p-6 space-y-4 shadow-sm">
+    <section ref={sectionRef} id="debts" className="scroll-mt-24 bg-white border border-[#ebebef] rounded-2xl p-6 space-y-4 shadow-sm">
       <h2 className="text-lg font-bold text-[#141419]">{td.title}</h2>
       {isRestricted && (
         <div role="alert" className="bg-rose-50 border border-rose-200 rounded-xl px-4 py-3 text-sm font-bold text-rose-800">

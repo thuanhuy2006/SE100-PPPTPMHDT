@@ -4,9 +4,10 @@ import { useEffect, useState } from 'react';
 import type {
   Branch,
   ExtendRentalResponse,
+  ModifyBookingDto,
   ModifyBookingResponse,
   RentalAgreement,
-  TransactionType,
+  RentalAgreementItem,
   VehicleModel,
 } from '@shared/types';
 import DateTimeField from '@/components/DateTimeField';
@@ -19,8 +20,7 @@ import {
 } from '@/services/api';
 import { formatMoney } from '@/lib/rental-format';
 import { useLanguage } from '@/i18n/LanguageContext';
-
-type PayFn = (type: Extract<TransactionType, 'DEPOSIT' | 'RENTAL_PAYMENT'>, amount: number) => Promise<void>;
+import { localized } from '@/lib/localized';
 
 const pad = (n: number) => String(n).padStart(2, '0');
 /** ISO -> "YYYY-MM-DDTHH:mm" (local) for DateTimeField */
@@ -36,6 +36,9 @@ const primary =
   'h-11 px-5 rounded-xl bg-[#ffc709] hover:bg-[#f2ac00] text-[#141419] font-bold text-sm transition disabled:opacity-50';
 const ghost =
   'h-11 px-5 rounded-xl border border-[#ced4da] bg-white text-sm font-bold text-[#6a6a74] hover:text-[#141419]';
+
+const step =
+  'w-10 h-10 shrink-0 rounded-xl border border-[#ced4da] bg-white text-lg font-bold hover:border-[#ffc709] disabled:opacity-40';
 
 export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   const { t } = useLanguage();
@@ -65,59 +68,113 @@ interface Props {
   ag: RentalAgreement;
   onClose: () => void;
   onChanged: () => void;
-  onPay: PayFn;
 }
 
-export function ModifyBookingModal({ ag, onClose, onChanged, onPay }: Props) {
-  const { t } = useLanguage();
+/** Các xe cùng dòng gộp thành một hàng có số lượng. Bớt xe thì bỏ từ cuối `itemIds`. */
+interface VehicleLine {
+  key: string;
+  model_id: string;
+  quantity: number;
+  itemIds: string[];
+}
+
+function groupByModel(items: RentalAgreementItem[]): VehicleLine[] {
+  const lines = new Map<string, VehicleLine>();
+  // Xe đã gán biển số đứng trước, để khi bớt thì bỏ xe chưa gán trước
+  for (const it of [...items].sort((a, b) => Number(!!b.vehicle_id) - Number(!!a.vehicle_id))) {
+    const line = lines.get(it.model_id) ?? { key: it.model_id, model_id: it.model_id, quantity: 0, itemIds: [] };
+    line.quantity += 1;
+    line.itemIds.push(it.item_id);
+    lines.set(it.model_id, line);
+  }
+  return Array.from(lines.values());
+}
+
+export function ModifyBookingModal({ ag, onClose, onChanged }: Props) {
+  const { t, lang } = useLanguage();
   const tm = t.account.modals;
-  const items = ag.items ?? [];
-  // Only a single-vehicle booking can switch model here; multi-item bookings keep their items.
-  const singleItem = items.length === 1 ? items[0] : null;
+  const items = (ag.items ?? []).filter((it) => it.status !== 'CANCELLED');
   const [branches, setBranches] = useState<Branch[]>([]);
   const [models, setModels] = useState<VehicleModel[]>([]);
   const [pickupAt, setPickupAt] = useState(toLocal(ag.expected_pickup_at));
   const [returnAt, setReturnAt] = useState(toLocal(ag.expected_return_at));
   const [pickupBranch, setPickupBranch] = useState(ag.pickup_branch_id);
   const [returnBranch, setReturnBranch] = useState(ag.return_branch_id);
-  const [modelId, setModelId] = useState(singleItem?.model_id ?? '');
-  const [avail, setAvail] = useState<string | null>(null);
+  const [lines, setLines] = useState(() => groupByModel(items));
+  const [avail, setAvail] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [preview, setPreview] = useState<ModifyBookingResponse | null>(null);
   const [result, setResult] = useState<ModifyBookingResponse | null>(null);
+
+  // Đổi bất cứ gì thì số tiền xem trước và kết quả kiểm tra chỗ không còn đúng
+  useEffect(() => {
+    setPreview(null);
+    setAvail([]);
+  }, [pickupAt, returnAt, pickupBranch, returnBranch, lines]);
 
   useEffect(() => {
     fetchBranches().then(setBranches).catch(() => {});
     fetchVehicleModels().then(setModels).catch(() => {});
   }, []);
 
+  const deposited = ag.payment_status !== 'UNPAID';
   const invalidRange = new Date(returnAt) <= new Date(pickupAt);
-  const modelChanged = !!singleItem && modelId !== singleItem.model_id;
+  const vehicleCount = lines.reduce((sum, l) => sum + l.quantity, 0);
+  const itemsChanged = JSON.stringify(lines) !== JSON.stringify(groupByModel(items));
+  const updateLine = (idx: number, change: Partial<VehicleLine>) =>
+    setLines((prev) => prev.map((l, i) => (i === idx ? { ...l, ...change } : l)));
+
+  const buildDto = (): ModifyBookingDto => ({
+    pickup_branch_id: pickupBranch,
+    return_branch_id: returnBranch,
+    // Ô chọn giờ bỏ phần giây, nên chỉ gửi giờ khi khách thật sự đổi
+    ...(pickupAt !== toLocal(ag.expected_pickup_at) ? { expected_pickup_at: toIso(pickupAt) } : {}),
+    ...(returnAt !== toLocal(ag.expected_return_at) ? { expected_return_at: toIso(returnAt) } : {}),
+    ...(itemsChanged
+      ? {
+          items: lines.flatMap((l) =>
+            Array.from({ length: l.quantity }, (_, i) => ({ item_id: l.itemIds[i], model_id: l.model_id })),
+          ),
+        }
+      : {}),
+  });
 
   const handleAvailability = async () => {
-    setAvail(null);
-    try {
-      const r = await checkAvailability(pickupBranch, modelId, toIso(pickupAt), toIso(returnAt));
-      setAvail(r.available ? tm.availYes(r.remainingSlots) : tm.availNo);
-    } catch (e) {
-      setAvail(e instanceof Error ? e.message : tm.availFailed);
-    }
+    setAvail([]);
+    const text = await Promise.all(
+      Array.from(new Set(lines.filter((l) => l.quantity > 0).map((l) => l.model_id))).map(async (id) => {
+        const quantity = lines.filter((l) => l.model_id === id).reduce((sum, l) => sum + l.quantity, 0);
+        const status = await checkAvailability(
+          pickupBranch,
+          id,
+          toIso(pickupAt),
+          toIso(returnAt),
+          quantity,
+          ag.agreement_id,
+        ).then(
+          (r) => (r.available ? tm.availYes(r.remainingSlots) : tm.availNo),
+          (e) => (e instanceof Error ? e.message : tm.availFailed),
+        );
+        return `${models.find((m) => m.model_id === id)?.model_name ?? tm.model}: ${status}`;
+      }),
+    );
+    setAvail(text);
   };
 
+  /** Bấm lần đầu để xem số tiền, bấm lần hai mới lưu. */
   const handleSubmit = async () => {
     setBusy(true);
     setError(null);
     try {
-      const r = await modifyBooking(ag.agreement_id, {
-        pickup_branch_id: pickupBranch,
-        return_branch_id: returnBranch,
-        expected_pickup_at: toIso(pickupAt),
-        expected_return_at: toIso(returnAt),
-        ...(modelChanged ? { items: [{ model_id: modelId }] } : {}),
-      });
-      setResult(r);
-      onChanged();
+      if (preview) {
+        setResult(await modifyBooking(ag.agreement_id, buildDto()));
+        onChanged();
+      } else {
+        setPreview(await modifyBooking(ag.agreement_id, buildDto(), { preview: true }));
+      }
     } catch (e) {
+      setPreview(null);
       setError(e instanceof Error ? e.message : tm.modifyFailed);
     } finally {
       setBusy(false);
@@ -125,19 +182,26 @@ export function ModifyBookingModal({ ag, onClose, onChanged, onPay }: Props) {
   };
 
   if (result) {
+    const refund = result.refund_amount ?? 0;
+    const net = result.total_rental_amount - result.discount_amount;
     return (
       <Modal title={tm.updatedTitle} onClose={onClose}>
         <dl className="space-y-2 text-sm">
           <Row label={tm.newTotal} value={formatMoney(result.total_rental_amount)} />
           {result.discount_amount > 0 && <Row label={tm.discount} value={`−${formatMoney(result.discount_amount)}`} />}
-          <Row label={tm.deposit30} value={formatMoney(result.deposit_amount)} />
-          <Row label={tm.remaining} value={formatMoney(result.remaining_amount)} />
+          {deposited ? (
+            // Backend trả còn lại = giá mới − đã trả; phần đã trả vượt giá mới nằm trong refund_amount.
+            <Row label={tm.paid} value={formatMoney(net - result.remaining_amount + refund)} />
+          ) : (
+            <Row label={tm.deposit30} value={formatMoney(result.deposit_amount)} />
+          )}
+          {result.remaining_amount > 0 && (
+            <Row label={tm.remainingAtPickup} value={formatMoney(result.remaining_amount)} />
+          )}
+          {refund > 0 && <Row label={tm.refundPending} value={formatMoney(refund)} />}
         </dl>
-        {result.additional_deposit_required > 0 && (
-          <div className="rounded-xl bg-[#ffc709]/15 border border-[#ffc709] p-4 space-y-3 text-sm">
-            <p className="font-bold">{tm.extraDepositNeeded(formatMoney(result.additional_deposit_required))}</p>
-            <PayButton onPay={() => onPay('DEPOSIT', result.additional_deposit_required)} label={tm.payExtraDeposit} />
-          </div>
+        {refund > 0 && (
+          <p className="rounded-xl bg-[#ffc709]/15 border border-[#ffc709] p-4 text-sm">{tm.refundNote}</p>
         )}
         <button type="button" onClick={onClose} className={ghost}>
           {tm.close}
@@ -161,7 +225,7 @@ export function ModifyBookingModal({ ag, onClose, onChanged, onPay }: Props) {
           <label className="block text-xs font-bold mb-1">{tm.pickupBranch}</label>
           <select value={pickupBranch} onChange={(e) => setPickupBranch(e.target.value)} className={field}>
             {branches.map((b) => (
-              <option key={b.branch_id} value={b.branch_id}>{b.branch_name}</option>
+              <option key={b.branch_id} value={b.branch_id}>{localized(b, 'branch_name', lang)}</option>
             ))}
           </select>
         </div>
@@ -169,29 +233,75 @@ export function ModifyBookingModal({ ag, onClose, onChanged, onPay }: Props) {
           <label className="block text-xs font-bold mb-1">{tm.returnBranch}</label>
           <select value={returnBranch} onChange={(e) => setReturnBranch(e.target.value)} className={field}>
             {branches.map((b) => (
-              <option key={b.branch_id} value={b.branch_id}>{b.branch_name}</option>
+              <option key={b.branch_id} value={b.branch_id}>{localized(b, 'branch_name', lang)}</option>
             ))}
           </select>
         </div>
-        {singleItem && (
-          <div>
-            <label className="block text-xs font-bold mb-1">{tm.model}</label>
-            <select value={modelId} onChange={(e) => setModelId(e.target.value)} className={field}>
-              {models.map((m) => (
-                <option key={m.model_id} value={m.model_id}>
-                  {m.model_name} – {formatMoney(m.daily_rent_price)}{tm.perDay}
-                </option>
+        {lines.map((line, i) => (
+          <div key={line.key}>
+            <label htmlFor={`line-${line.key}`} className="block text-xs font-bold mb-1">
+              {lines.length > 1 ? tm.modelOf(i + 1) : tm.model}
+            </label>
+            <div className="flex items-center gap-2">
+              <select
+                id={`line-${line.key}`}
+                value={line.model_id}
+                onChange={(e) => updateLine(i, { model_id: e.target.value })}
+                className={field}
+              >
+                {models.map((m) => (
+                  <option key={m.model_id} value={m.model_id}>
+                    {m.model_name} – {formatMoney(m.daily_rent_price)}{tm.perDay}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                aria-label={tm.oneLess}
+                disabled={line.quantity === 0 || vehicleCount <= 1}
+                onClick={() => updateLine(i, { quantity: line.quantity - 1 })}
+                className={step}
+              >
+                −
+              </button>
+              <span aria-live="polite" className="w-6 text-center font-bold tabular-nums">{line.quantity}</span>
+              <button
+                type="button"
+                aria-label={tm.oneMore}
+                onClick={() => updateLine(i, { quantity: line.quantity + 1 })}
+                className={step}
+              >
+                +
+              </button>
+            </div>
+          </div>
+        ))}
+        <div className="flex items-start gap-3">
+          <button type="button" onClick={handleAvailability} disabled={invalidRange} className={`${ghost} shrink-0`}>
+            {tm.checkAvail}
+          </button>
+          {avail.length > 0 && (
+            <div className="text-xs space-y-1">
+              {avail.map((line) => (
+                <p key={line} className="font-bold">{line}</p>
               ))}
-            </select>
-          </div>
-        )}
-        {singleItem && (
-          <div className="flex items-center gap-3">
-            <button type="button" onClick={handleAvailability} disabled={invalidRange} className={ghost}>
-              {tm.checkAvail}
-            </button>
-            {avail && <span className="text-xs font-bold">{avail}</span>}
-          </div>
+            </div>
+          )}
+        </div>
+        {deposited && <p className="text-xs text-[#6a6a74]">{tm.priceChangeNote}</p>}
+        {preview && (
+          <dl className="space-y-2 rounded-xl bg-[#fafafa] border border-[#ebebef] p-4">
+            <Row label={tm.newTotal} value={formatMoney(preview.total_rental_amount - preview.discount_amount)} />
+            <Row
+              label={tm.difference}
+              value={`${preview.price_difference < 0 ? '−' : '+'}${formatMoney(Math.abs(preview.price_difference))}`}
+            />
+            {!deposited && <Row label={tm.deposit30} value={formatMoney(preview.deposit_amount)} />}
+            <Row label={tm.remainingAtPickup} value={formatMoney(preview.remaining_amount)} />
+            {(preview.refund_amount ?? 0) > 0 && (
+              <Row label={tm.refundPending} value={formatMoney(preview.refund_amount ?? 0)} />
+            )}
+          </dl>
         )}
         {invalidRange && <p className="text-xs text-rose-700 font-bold">{tm.returnAfterPickup}</p>}
         {error && <p className="text-xs text-rose-700 font-bold bg-rose-50 border border-rose-200 rounded-xl p-3">{error}</p>}
@@ -199,14 +309,19 @@ export function ModifyBookingModal({ ag, onClose, onChanged, onPay }: Props) {
       <div className="flex gap-2 justify-end">
         <button type="button" onClick={onClose} className={ghost}>{tm.cancel}</button>
         <button type="button" onClick={handleSubmit} disabled={busy || invalidRange} className={primary}>
-          {busy ? tm.saving : tm.save}
+          {busy ? (preview ? tm.saving : tm.calculating) : preview ? tm.save : tm.seePrice}
         </button>
       </div>
     </Modal>
   );
 }
 
-export function ExtendRentalModal({ ag, onClose, onChanged, onPay }: Props) {
+export function ExtendRentalModal({
+  ag,
+  onClose,
+  onChanged,
+  onPay,
+}: Props & { onPay: (amount: number) => Promise<void> }) {
   const { t } = useLanguage();
   const tm = t.account.modals;
   const current = toLocal(ag.expected_return_at);
@@ -247,7 +362,7 @@ export function ExtendRentalModal({ ag, onClose, onChanged, onPay }: Props) {
         )}
         {result.additional_rental_amount > 0 && (
           <PayButton
-            onPay={() => onPay('RENTAL_PAYMENT', result.additional_rental_amount)}
+            onPay={() => onPay(result.additional_rental_amount)}
             label={tm.payExtra}
           />
         )}

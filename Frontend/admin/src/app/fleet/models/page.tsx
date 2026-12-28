@@ -1,13 +1,15 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Plus, RefreshCw, X, Pencil, Trash2, Power } from 'lucide-react';
+import { Bike, Camera, Plus, RefreshCw, X, Pencil, Trash2, Power } from 'lucide-react';
 import {
   fetchVehicleModels,
   createVehicleModel,
   updateVehicleModel,
   deleteVehicleModel,
+  uploadModelPhoto,
 } from '@/services/fleet.service';
+import { compressImageToDataUrl } from '@/lib/image-upload';
 import { StatusBadge } from '@/lib/labels';
 import Modal from '@/components/Modal';
 import ConfirmModal from '@/components/ConfirmModal';
@@ -38,11 +40,16 @@ export default function FleetModelsPage() {
   const [displacement, setDisplacement] = useState(125);
   const [dailyPrice, setDailyPrice] = useState(160000);
   const [description, setDescription] = useState('');
+  const [descriptionEn, setDescriptionEn] = useState('');
+  const [thumbnailUrl, setThumbnailUrl] = useState('');
+  /** Ảnh vừa chọn từ máy (data URL), chỉ tải lên khi bấm lưu. */
+  const [newPhoto, setNewPhoto] = useState('');
+  const [photoBusy, setPhotoBusy] = useState(false);
 
   const loadData = async () => {
     setLoading(true);
     try {
-      setModels((await fetchVehicleModels()) || []);
+      setModels((await fetchVehicleModels(true)) || []);
     } catch (err: any) {
       toast.error('Lỗi tải danh mục dòng xe', err.message);
     } finally {
@@ -62,6 +69,9 @@ export default function FleetModelsPage() {
     setDisplacement(125);
     setDailyPrice(160000);
     setDescription('');
+    setDescriptionEn('');
+    setThumbnailUrl('');
+    setNewPhoto('');
     setModalOpen(true);
   };
 
@@ -73,7 +83,22 @@ export default function FleetModelsPage() {
     setDisplacement(m.displacement || 0);
     setDailyPrice(m.daily_rent_price);
     setDescription(m.description || '');
+    setDescriptionEn(m.description_en || '');
+    setThumbnailUrl(m.thumbnail_url || '');
+    setNewPhoto('');
     setModalOpen(true);
+  };
+
+  const handlePickPhoto = async (file?: File) => {
+    if (!file) return;
+    setPhotoBusy(true);
+    try {
+      setNewPhoto(await compressImageToDataUrl(file, 1200, 0.85, 'image/webp'));
+    } catch (err: any) {
+      toast.error('Không dùng được ảnh này', err.message);
+    } finally {
+      setPhotoBusy(false);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -81,6 +106,13 @@ export default function FleetModelsPage() {
     if (!modelName.trim()) return;
     setSaving(true);
     try {
+      let photoUrl = thumbnailUrl.trim();
+      if (newPhoto) {
+        photoUrl = await uploadModelPhoto(newPhoto);
+        // Lưu dòng xe lỗi rồi bấm lại thì không tải ảnh lên lần nữa
+        setThumbnailUrl(photoUrl);
+        setNewPhoto('');
+      }
       const payload = {
         model_name: modelName.trim(),
         brand: brand.trim(),
@@ -88,6 +120,8 @@ export default function FleetModelsPage() {
         displacement: vehicleType === 'ELECTRIC' ? 0 : Number(displacement),
         daily_rent_price: Math.max(10000, Number(dailyPrice)),
         description: description.trim() || undefined,
+        description_en: descriptionEn.trim(),
+        thumbnail_url: photoUrl,
       };
       if (editing) {
         await updateVehicleModel(editing.model_id, payload);
@@ -335,6 +369,74 @@ export default function FleetModelsPage() {
                 className="w-full p-2 border border-hairline rounded-sm text-ink bg-canvas"
               />
             </div>
+            <div>
+              <label htmlFor="model-description-en" className="block font-medium text-muted mb-1">Mô tả ngắn (tiếng Anh)</label>
+              <input
+                id="model-description-en"
+                value={descriptionEn}
+                onChange={(e) => setDescriptionEn(e.target.value)}
+                className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas"
+              />
+            </div>
+            <div>
+              <span className="block font-medium text-muted mb-1">Ảnh xe</span>
+              <div className="flex items-center gap-3">
+                <div className="w-28 h-20 shrink-0 rounded-sm border border-hairline bg-surface-soft flex items-center justify-center overflow-hidden">
+                  {newPhoto || thumbnailUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={newPhoto || thumbnailUrl} alt="Ảnh xe đang chọn" className="w-full h-full object-contain" />
+                  ) : (
+                    <Bike className="w-7 h-7 text-subtle" aria-hidden="true" />
+                  )}
+                </div>
+                <div className="space-y-1">
+                  <div className="flex items-center gap-3">
+                    <label
+                      className={`h-9 px-3 rounded-sm border border-dashed border-hairline inline-flex items-center gap-1.5 text-ink cursor-pointer hover:bg-surface-soft focus-within:ring-2 focus-within:ring-primary ${
+                        photoBusy || saving ? 'opacity-50 pointer-events-none' : ''
+                      }`}
+                    >
+                      <Camera className="w-4 h-4" />
+                      {photoBusy ? 'Đang xử lý ảnh...' : 'Chọn ảnh từ máy'}
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="sr-only"
+                        disabled={photoBusy || saving}
+                        onChange={(e) => {
+                          handlePickPhoto(e.target.files?.[0]);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                    {(newPhoto || thumbnailUrl) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNewPhoto('');
+                          setThumbnailUrl('');
+                        }}
+                        className="text-danger hover:underline"
+                      >
+                        Bỏ ảnh
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-subtle">Ảnh JPG, PNG hoặc WebP. Đẹp nhất là ảnh xe tách nền.</p>
+                </div>
+              </div>
+              <label htmlFor="model-thumbnail" className="block text-muted mt-2 mb-1">Hoặc dán đường dẫn ảnh (https://...)</label>
+              <input
+                id="model-thumbnail"
+                value={newPhoto ? '' : thumbnailUrl}
+                onChange={(e) => {
+                  setNewPhoto('');
+                  setThumbnailUrl(e.target.value);
+                }}
+                placeholder={newPhoto ? 'Đang dùng ảnh chọn từ máy' : ''}
+                className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas"
+              />
+            </div>
           </div>
           <div className="flex justify-end gap-2 pt-3 border-t border-hairline">
             <button
@@ -346,7 +448,7 @@ export default function FleetModelsPage() {
             </button>
             <button
               type="submit"
-              disabled={saving}
+              disabled={saving || photoBusy}
               className="h-9 px-4 rounded-md bg-primary text-on-primary text-xs font-medium disabled:opacity-60"
             >
               {saving ? 'Đang lưu...' : editing ? 'Lưu thay đổi' : 'Lưu dòng xe'}

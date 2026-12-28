@@ -1,36 +1,107 @@
-import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  ConflictException,
+  InternalServerErrorException,
+  Optional,
+} from '@nestjs/common';
+import { ModelPhotoUploadUrlResponse } from '@shared/types';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+import { StorageService } from '../../core/supabase/storage.service';
+import { buildStorageObjectPath } from '../../core/supabase/storage.helper';
+import { applyWritePlan } from '../../core/supabase/write-plan';
+import { AuditActor, auditLogOp } from '../audit-logs/audit-log.op';
 import { CreateVehicleModelDto } from './dto/create-vehicle-model.dto';
 import { UpdateVehicleModelDto } from './dto/update-vehicle-model.dto';
+import { CreateModelPhotoUploadUrlDto } from './dto/create-model-photo-upload-url.dto';
+
+const MODEL_PHOTOS_BUCKET = 'vehicle-images';
 
 @Injectable()
 export class VehicleModelsService {
-  constructor(private supabaseService: SupabaseService) {}
+  constructor(
+    private supabaseService: SupabaseService,
+    @Optional() private readonly storageService?: StorageService,
+  ) {}
 
-  async findAll(filters?: { type?: string; branchId?: string; status?: string }): Promise<any[]> {
-    try {
-      const client = this.supabaseService.getClient();
-      if (!client) return [];
+  /** Cấp link để admin tải ảnh dòng xe từ máy lên kho công khai, kèm link xem để lưu vào `thumbnail_url`. */
+  async createPhotoUploadUrl(
+    dto: CreateModelPhotoUploadUrlDto = {},
+  ): Promise<ModelPhotoUploadUrlResponse> {
+    if (!this.storageService) {
+      throw new BadRequestException('Kho lưu trữ ảnh chưa được cấu hình');
+    }
+    const upload = await this.storageService.createSignedUploadUrl(
+      MODEL_PHOTOS_BUCKET,
+      buildStorageObjectPath({
+        segments: ['models'],
+        prefix: 'model',
+        contentType: dto.content_type,
+      }),
+    );
+    return {
+      ...upload,
+      publicUrl: this.storageService.getPublicUrl(MODEL_PHOTOS_BUCKET, upload.path),
+    };
+  }
 
-      let query = client.from('vehicle_models').select('*');
+  async findAll(filters?: {
+    type?: string;
+    branchId?: string;
+    status?: string;
+    includeInactive?: boolean;
+  }): Promise<any[]> {
+    const client = this.supabaseService.getClient();
+    if (!client) {
+      throw new InternalServerErrorException('Kết nối CSDL Supabase chưa sẵn sàng');
+    }
 
-      const status = filters?.status || 'ACTIVE';
-      query = query.eq('status', status);
+    let branchModelIds: string[] | null = null;
+    if (filters?.branchId) {
+      const { data: branchVehicles, error: bvErr } = await client
+        .from('vehicles')
+        .select('model_id')
+        .eq('current_branch_id', filters.branchId)
+        .neq('status', 'DECOMMISSIONED');
 
-      if (filters?.type && filters.type !== 'ALL') {
-        query = query.eq('vehicle_type', filters.type);
+      if (bvErr) {
+        throw new InternalServerErrorException(
+          `Không thể lọc dòng xe theo chi nhánh: ${bvErr.message}`,
+        );
       }
 
-      const { data, error } = await query.order('daily_rent_price', { ascending: true });
-      if (error) {
-        console.warn('⚠️ [VehicleModelsService.findAll] Supabase query warning:', error.message);
+      branchModelIds = Array.from(
+        new Set((branchVehicles || []).map((v: any) => v.model_id).filter(Boolean)),
+      );
+      if (branchModelIds.length === 0) {
         return [];
       }
-      return data || [];
-    } catch (e: any) {
-      console.warn('⚠️ [VehicleModelsService.findAll] Supabase exception:', e.message);
-      return [];
     }
+
+    let query = client.from('vehicle_models').select('*');
+
+    if (filters?.status) {
+      query = query.eq('status', filters.status);
+    } else if (!filters?.includeInactive) {
+      query = query.eq('status', 'ACTIVE');
+    }
+
+    if (filters?.type && filters.type !== 'ALL') {
+      query = query.eq('vehicle_type', filters.type);
+    }
+
+    if (branchModelIds) {
+      query = query.in('model_id', branchModelIds);
+    }
+
+    const { data, error } = await query.order('daily_rent_price', { ascending: true });
+    if (error) {
+      throw new InternalServerErrorException(
+        `Không thể lấy danh sách dòng xe: ${error.message}`,
+      );
+    }
+    return data || [];
   }
 
   async findOne(modelId: string): Promise<any> {
@@ -65,6 +136,8 @@ export class VehicleModelsService {
       displacement: dto.displacement,
       daily_rent_price: dto.daily_rent_price,
       thumbnail_url: dto.thumbnail_url || null,
+      description: dto.description ?? null,
+      description_en: dto.description_en || null,
       status: 'ACTIVE',
     };
 
@@ -81,13 +154,43 @@ export class VehicleModelsService {
     return data;
   }
 
-  async update(modelId: string, dto: UpdateVehicleModelDto): Promise<any> {
+  async update(modelId: string, dto: UpdateVehicleModelDto, user?: AuditActor): Promise<any> {
     const client = this.supabaseService.getClient();
     if (!client) {
       throw new BadRequestException('Kết nối CSDL Supabase chưa sẵn sàng');
     }
 
     const updatePayload = { ...dto, updated_at: new Date().toISOString() };
+
+    // [NV-06] Đổi giá thuê thì giá mới và dòng nhật ký phải cùng được ghi hoặc cùng không
+    if (dto.daily_rent_price !== undefined) {
+      const current = await this.findOne(modelId);
+      const currentPrice = Number(current.daily_rent_price);
+      if (currentPrice !== dto.daily_rent_price) {
+        const { model_name } = current;
+        await applyWritePlan(client, [
+          {
+            op: 'update',
+            table: 'vehicle_models',
+            label: 'đổi giá dòng xe',
+            // Cột numeric(12,2) so theo chuỗi trong fn_apply_write_plan nên phải đủ hai số lẻ
+            match: { model_id: modelId, daily_rent_price: currentPrice.toFixed(2) },
+            min_rows: 1,
+            values: updatePayload,
+          },
+          auditLogOp({
+            user,
+            action: 'UPDATE_MODEL_PRICE',
+            entityType: 'VEHICLE_MODEL',
+            entityId: modelId,
+            before: { model_name, daily_rent_price: currentPrice },
+            after: { model_name, daily_rent_price: dto.daily_rent_price },
+          }),
+        ]);
+        return this.findOne(modelId);
+      }
+    }
+
     const { data, error } = await client
       .from('vehicle_models')
       .update(updatePayload)

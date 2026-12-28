@@ -11,7 +11,7 @@
  * 2. [done] Specifications Table:
  *    - Brand, Displacement (cc), Transmission Type, Fuel type.
  * 3. [done] Deposit & Policy notice:
- *    - Cọc trước 30% giữ xe online qua VNPAY / Chuyển khoản.
+ *    - Cọc trước 30% giữ xe online qua VNPAY.
  *    - Đền bù trầy xước theo bảng giá niêm yết của hãng.
  * 4. [done] Free included accessories:
  *    - 2 Mũ bảo hiểm 1/2 đạt chuẩn CR.
@@ -29,6 +29,8 @@ import AvailabilityResult from '@/components/AvailabilityResult';
 import { checkAvailability, fetchBranches, fetchVehicleModelById, fetchVehicleModels } from '@/services/api';
 import type { AvailabilityCheckResponse, Branch, VehicleModel } from '@shared/types';
 import { useLanguage } from '@/i18n/LanguageContext';
+import { localized } from '@/lib/localized';
+import { formatPublicSettingsLabels, usePublicSettings } from '@/lib/use-public-settings';
 
 const fmt = (n: number) => n.toLocaleString('vi-VN') + 'đ';
 
@@ -45,8 +47,10 @@ function Check() {
 }
 
 function VehicleDetailContent({ modelId }: { modelId: string }) {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const d = t.public.vehicleDetail;
+  const publicSettings = usePublicSettings();
+  const pubLabels = formatPublicSettingsLabels(publicSettings);
   const TYPE_LABEL = t.public.typeLabels;
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -180,7 +184,7 @@ function VehicleDetailContent({ modelId }: { modelId: string }) {
   ];
 
   const total = model.daily_rent_price * days;
-  const deposit = Math.round(total * 0.3);
+  const deposit = publicSettings ? Math.round((total * publicSettings.deposit_rate_percent) / 100) : null;
 
   const bookingQuery = new URLSearchParams({
     modelId: model.model_id,
@@ -213,7 +217,7 @@ function VehicleDetailContent({ modelId }: { modelId: string }) {
                 {TYPE_LABEL[model.vehicle_type]}
               </span>
               <h1 className="text-3xl md:text-4xl font-extrabold tracking-tight">{model.model_name}</h1>
-              {model.description && <p className="text-slate-600 leading-relaxed">{model.description}</p>}
+              {model.description && <p className="text-slate-600 leading-relaxed">{localized(model, 'description', lang)}</p>}
             </div>
 
             <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
@@ -243,7 +247,7 @@ function VehicleDetailContent({ modelId }: { modelId: string }) {
               <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-3.5">
                 <h2 className="text-base font-bold">{d.policyTitle}</h2>
                 <ul className="list-disc pl-[18px] space-y-2.5 text-sm leading-normal text-slate-700">
-                  {d.policy.map((item) => (
+                  {d.policy(pubLabels.rate, pubLabels.mins).map((item) => (
                     <li key={item}>{item}</li>
                   ))}
                 </ul>
@@ -286,18 +290,18 @@ function VehicleDetailContent({ modelId }: { modelId: string }) {
                 <dd className="font-semibold">{fmt(total)}</dd>
               </div>
               <div className="flex justify-between">
-                <dt className="text-slate-500">{d.deposit}</dt>
-                <dd className="font-bold text-amber-700">{fmt(deposit)}</dd>
+                <dt className="text-slate-500">{d.deposit(pubLabels.rate)}</dt>
+                <dd className="font-bold text-amber-700">{deposit === null ? '…' : fmt(deposit)}</dd>
               </div>
               <div className="flex justify-between pt-2.5 border-t border-dashed border-slate-200">
                 <dt className="text-slate-500">{d.payAtPickup}</dt>
-                <dd className="font-semibold">{fmt(total - deposit)}</dd>
+                <dd className="font-semibold">{deposit === null ? '…' : fmt(total - deposit)}</dd>
               </div>
             </dl>
 
             {pickupBranch && pickupAt && returnAt && (
               <p className="text-xs text-slate-500">
-                {d.pickupStation} <b>{branches.find((b) => b.branch_id === pickupBranch)?.branch_name ?? pickupBranch}</b>
+                {d.pickupStation} <b>{localized(branches.find((b) => b.branch_id === pickupBranch), 'branch_name', lang) ?? pickupBranch}</b>
               </p>
             )}
             {checkError && <p role="alert" className="text-sm text-rose-700">{checkError}</p>}
@@ -321,7 +325,7 @@ function VehicleDetailContent({ modelId }: { modelId: string }) {
                 <circle cx="12" cy="12" r="9" />
                 <path d="M12 7v5l3 2" />
               </svg>
-              {d.holdNote}
+              {d.holdNote(pubLabels.mins)}
             </p>
           </aside>
         </div>

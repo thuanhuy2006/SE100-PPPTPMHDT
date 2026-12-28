@@ -1,6 +1,7 @@
 import React from 'react';
 import type {
   AgreementStatus,
+  CancelReason,
   VehicleStatus,
   VehicleType,
   DebtType,
@@ -9,6 +10,7 @@ import type {
   PaymentMethod,
   TransactionStatus,
   KycStatus,
+  ReceivableDebt,
   UserRole,
 } from '@shared/types';
 
@@ -20,12 +22,12 @@ export interface BadgeMeta {
 
 export const AGREEMENT_STATUS_META: Record<AgreementStatus, BadgeMeta> = {
   PENDING_DEPOSIT: {
-    label: 'Chờ cọc (15p)',
+    label: 'Chờ cọc',
     className: 'bg-warning-bg text-warning border-warning-border',
     dotClass: 'bg-warning-border',
   },
   CONFIRMED: {
-    label: 'Đã cọc 30%',
+    label: 'Đã cọc',
     className: 'bg-success-bg text-success border-success-border',
     dotClass: 'bg-success-border',
   },
@@ -49,6 +51,15 @@ export const AGREEMENT_STATUS_META: Record<AgreementStatus, BadgeMeta> = {
     className: 'bg-rose-50 text-rose-700 border-rose-200',
     dotClass: 'bg-rose-500',
   },
+};
+
+export const CANCEL_REASON_LABELS: Record<CancelReason, string> = {
+  CUSTOMER_CANCELLED: 'Khách tự hủy',
+  NO_SHOW: 'Khách không đến nhận, hoặc hủy sau giờ hẹn nhận xe',
+  PAYMENT_FAILED: 'Khách không thanh toán được tiền cọc',
+  DEPOSIT_EXPIRED: 'Quá hạn giữ chỗ chưa cọc',
+  CUSTOMER_FAULT: 'Lỗi do khách (không có giấy tờ hợp lệ...)',
+  COMPANY_FAULT: 'Lỗi do công ty (hết xe, xe hỏng...)',
 };
 
 export const VEHICLE_STATUS_META: Record<VehicleStatus, BadgeMeta> = {
@@ -101,7 +112,30 @@ export const VEHICLE_TYPE_LABELS: Record<VehicleType, string> = {
   ELECTRIC: 'Xe máy điện',
 };
 
+export const DEBT_STATUS_META: Record<ReceivableDebt['status'], BadgeMeta> = {
+  UNPAID: {
+    label: 'Chưa thu',
+    className: 'bg-danger-bg text-danger border-danger-border',
+    dotClass: 'bg-danger',
+  },
+  PAID: {
+    label: 'Đã tất toán',
+    className: 'bg-success-bg text-success border-success-border',
+    dotClass: 'bg-success-border',
+  },
+  CANCELLED: {
+    label: 'Đã hủy',
+    className: 'bg-surface-soft text-muted border-hairline',
+    dotClass: 'bg-subtle',
+  },
+};
+
 export const DEBT_TYPE_META: Record<DebtType, BadgeMeta> = {
+  UNPAID_RENTAL: {
+    label: 'Tiền thuê còn thiếu',
+    className: 'bg-attention-bg text-attention border-attention-border',
+    dotClass: 'bg-attention',
+  },
   DAMAGE_COMPENSATION: {
     label: 'Bồi thường hư hại',
     className: 'bg-danger-bg text-danger border-danger-border',

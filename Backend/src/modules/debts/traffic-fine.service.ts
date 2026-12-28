@@ -1,7 +1,11 @@
 import { Injectable, Logger, BadRequestException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { SupabaseService } from '../../core/supabase/supabase.service';
-import { TrafficViolation, TrafficFineScanResult } from '@shared/types';
+import { SystemSettings, TrafficViolation, TrafficFineScanResult } from '@shared/types';
+import { debtDueDate } from '../operations/return-money';
+import { SystemSettingsService } from '../system-settings/system-settings.service';
+import { withProcessingFee } from './traffic-fine-amount';
+import { isFineRecorded } from './traffic-fine-duplicate';
 
 /**
  * ============================================================================
@@ -77,6 +81,7 @@ export class HttpTrafficFineAdapter implements TrafficFineProvider {
           violation_code: String(r.violation_code),
           license_plate: r.license_plate || plate,
           violated_at: r.violated_at,
+          // 0 nghĩa là nguồn chưa có số tiền phạt: không tạo nợ, để nhân viên nhập tay
           fine_amount: Number(r.fine_amount) || 0,
           location: r.location ?? null,
           evidence_url: r.evidence_url ?? null,
@@ -87,8 +92,6 @@ export class HttpTrafficFineAdapter implements TrafficFineProvider {
     return results;
   }
 }
-
-const TRAFFIC_FINE_DUE_DAYS = 7;
 
 /**
  * ============================================================================
@@ -101,32 +104,48 @@ const TRAFFIC_FINE_DUE_DAYS = 7;
 @Injectable()
 export class TrafficFineService {
   private readonly logger = new Logger(TrafficFineService.name);
-  private provider: TrafficFineProvider;
+  private provider: TrafficFineProvider | null;
 
   constructor(
     private readonly supabaseService: SupabaseService,
     private readonly configService: ConfigService,
+    private readonly systemSettingsService: SystemSettingsService,
   ) {
-    const apiUrl = this.configService.get<string>('TRAFFIC_FINE_API_URL');
+    const apiUrl = this.configService.get<string>('TRAFFIC_FINE_API_URL')?.trim();
+    // BE2-10: Không tự fallback sang MockTrafficFineAdapter khi thiếu URL để tránh sinh nợ giả trên DB thật.
     this.provider = apiUrl
       ? new HttpTrafficFineAdapter(apiUrl, this.configService.get<string>('TRAFFIC_FINE_API_KEY'))
-      : new MockTrafficFineAdapter();
+      : null;
   }
 
   /** Cho phép thay nguồn tra cứu (dùng trong unit test). */
-  setProvider(provider: TrafficFineProvider): void {
+  setProvider(provider: TrafficFineProvider | null): void {
     this.provider = provider;
   }
 
   /**
    * Steps:
-   * 1. Lấy danh sách biển số xe đang khai thác (hoặc 1 biển số cụ thể).
-   * 2. Gọi nguồn phạt nguội lấy danh sách vi phạm.
-   * 3. Đối chiếu violated_at nằm trong [actual_pickup_at, actual_return_at] của rental_agreement_items.
-   * 4. Chống trùng theo provider_violation_id hoặc (agreement_id + violated_at).
-   * 5. Tạo receivable_debts TRAFFIC_FINE, due_date = now + 7 ngày, kèm evidence_url.
+   * 1. Nếu chưa cấu hình TRAFFIC_FINE_API_URL -> bỏ qua và báo "chưa cấu hình" (không sinh nợ giả).
+   * 2. Lấy danh sách biển số xe đang khai thác (hoặc 1 biển số cụ thể).
+   * 3. Gọi nguồn phạt nguội lấy danh sách vi phạm.
+   * 4. Đối chiếu violated_at nằm trong [actual_pickup_at, actual_return_at] của rental_agreement_items.
+   * 5. Chống trùng theo provider_violation_id hoặc (xe của hợp đồng + phút vi phạm).
+   * 6. Vi phạm chưa có số tiền phạt: không tạo nợ, báo lại để nhân viên nhập tay.
+   * 7. Tạo receivable_debts TRAFFIC_FINE gồm tiền phạt và phí xử lý, hạn trả theo cấu hình, kèm evidence_url.
    */
   async scanAndSyncTrafficFines(licensePlate?: string): Promise<TrafficFineScanResult> {
+    if (!this.provider) {
+      const message = 'Chưa cấu hình nguồn tra cứu phạt nguội (TRAFFIC_FINE_API_URL)';
+      this.logger.warn(`[Traffic Fine] ${message} — bỏ qua quét.`);
+      return {
+        scannedVehicles: 0,
+        violationsFound: 0,
+        debtsCreated: 0,
+        configured: false,
+        message,
+      };
+    }
+
     const client = this.supabaseService.getClient();
 
     let vehicleQuery = client.from('vehicles').select('vehicle_id, license_plate');
@@ -151,29 +170,74 @@ export class TrafficFineService {
       return result;
     }
 
+    const settings = await this.systemSettingsService.get();
     const violations = await this.provider.fetchViolations([...vehicleByPlate.keys()]);
     result.violationsFound = violations.length;
+    const missingAmount: string[] = [];
 
     for (const violation of violations) {
       const vehicleId = vehicleByPlate.get(violation.license_plate);
       if (!vehicleId) continue;
 
       try {
-        const created = await this.syncViolation(vehicleId, violation);
-        if (created) result.debtsCreated++;
+        const outcome = await this.syncViolation(vehicleId, violation, settings);
+        if (outcome === 'CREATED') result.debtsCreated++;
+        if (typeof outcome === 'object') {
+          const time = new Date(violation.violated_at).toLocaleString('vi-VN', {
+            timeZone: 'Asia/Ho_Chi_Minh',
+            hour: '2-digit',
+            minute: '2-digit',
+            day: '2-digit',
+            month: '2-digit',
+            year: 'numeric',
+          });
+          missingAmount.push(
+            `${violation.license_plate} lúc ${time}, hợp đồng #${outcome.unpricedAgreementId.slice(0, 8).toUpperCase()}, mã ${violation.violation_code}`,
+          );
+        }
       } catch (err: any) {
         this.logger.error(`[Traffic Fine] ${violation.violation_code}: ${err.message}`);
       }
     }
 
+    if (missingAmount.length > 0) {
+      result.missingAmount = missingAmount.length;
+      result.message = `Nguồn chưa trả số tiền phạt của ${missingAmount.length} vi phạm, cần nhập công nợ bằng tay kèm mã vi phạm: ${missingAmount.join('; ')}`;
+      this.logger.warn(`[Traffic Fine] ${result.message}`);
+    }
     this.logger.log(
       `[Traffic Fine] scanned=${result.scannedVehicles} found=${result.violationsFound} created=${result.debtsCreated}`,
     );
     return result;
   }
 
-  /** Trả về true nếu đã tạo công nợ mới cho vi phạm. */
-  private async syncViolation(vehicleId: string, violation: TrafficViolation): Promise<boolean> {
+  /** [BE1-24] Đọc lịch sử đổi xe; bảng chưa có (chưa chạy migration 019) thì trả danh sách rỗng. */
+  private async loadVehicleHistory(filter: { vehicle_id?: string; item_id?: string }): Promise<any[]> {
+    try {
+      let query: any = this.supabaseService
+        .getClient()
+        .from('rental_item_vehicle_history')
+        .select('item_id, agreement_id, vehicle_id, started_at, ended_at, agreement:rental_agreements(customer_id)');
+      for (const [col, val] of Object.entries(filter)) {
+        if (val) query = query.eq(col, val);
+      }
+      const { data, error } = await query;
+      if (error || !Array.isArray(data)) return [];
+      return data;
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * SKIPPED: vi phạm ngoài giờ thuê hoặc đã ghi nợ từ trước (kể cả nhập tay).
+   * `unpricedAgreementId`: vi phạm thuộc hợp đồng này nhưng nguồn không trả số tiền, nên chưa ghi nợ.
+   */
+  private async syncViolation(
+    vehicleId: string,
+    violation: TrafficViolation,
+    settings: Pick<SystemSettings, 'debt_due_days' | 'traffic_fine_processing_fee'>,
+  ): Promise<'CREATED' | 'SKIPPED' | { unpricedAgreementId: string }> {
     const client = this.supabaseService.getClient();
     const violatedTime = new Date(violation.violated_at).getTime();
     if (Number.isNaN(violatedTime)) {
@@ -188,53 +252,79 @@ export class TrafficFineService {
       .eq('vehicle_id', vehicleId)
       .lte('actual_pickup_at', violatedAt);
 
+    // [BE1-24] Lịch sử đổi xe (migration 019): xe này có thể đã được khách giữ rồi đổi giữa
+    // chuyến, khi đó hạng mục đã trỏ sang xe khác. Bảng chưa có thì coi như không có lịch sử.
+    const history = await this.loadVehicleHistory({ vehicle_id: vehicleId });
+    const historySegment = history.find(
+      (h: any) =>
+        new Date(h.started_at).getTime() <= violatedTime && new Date(h.ended_at).getTime() >= violatedTime,
+    );
+
     // So sánh theo thời gian (Supabase trả timestamptz dạng +00:00, không so chuỗi được)
-    const rental = (items || []).find(
-      (i: any) =>
-        i.actual_pickup_at &&
-        new Date(i.actual_pickup_at).getTime() <= violatedTime &&
-        (!i.actual_return_at || new Date(i.actual_return_at).getTime() >= violatedTime),
-    ) as any;
+    let rental: any = historySegment
+      ? { item_id: historySegment.item_id, agreement_id: historySegment.agreement_id, agreement: historySegment.agreement }
+      : (items || []).find(
+          (i: any) =>
+            i.actual_pickup_at &&
+            new Date(i.actual_pickup_at).getTime() <= violatedTime &&
+            (!i.actual_return_at || new Date(i.actual_return_at).getTime() >= violatedTime),
+        );
+    if (rental && !historySegment) {
+      // Xe hiện tại của hạng mục chỉ thuộc về khách từ lần đổi xe gần nhất
+      const itemHistory = await this.loadVehicleHistory({ item_id: rental.item_id });
+      const currentSince = itemHistory.reduce(
+        (max: number, h: any) => Math.max(max, new Date(h.ended_at).getTime() || 0),
+        0,
+      );
+      if (currentSince > violatedTime) rental = undefined;
+    }
     const customerId = rental?.agreement?.customer_id;
     if (!rental || !customerId) {
-      return false; // Vi phạm ngoài thời gian thuê -> trách nhiệm của công ty, không sinh nợ khách
+      return 'SKIPPED'; // Vi phạm ngoài thời gian thuê -> trách nhiệm của công ty, không sinh nợ khách
     }
 
-    // 2. Chống trùng: theo mã vi phạm của nguồn, hoặc cùng hợp đồng + cùng thời điểm
+    // 2. Chống trùng: theo mã vi phạm của nguồn, hoặc cùng xe + cùng phút vi phạm
     const { count: byCode } = await client
       .from('receivable_debts')
       .select('debt_id', { count: 'exact', head: true })
       .eq('provider_violation_id', violation.violation_code);
-    if ((byCode || 0) > 0) return false;
+    if ((byCode || 0) > 0) return 'SKIPPED';
 
-    const { count: byTime } = await client
-      .from('receivable_debts')
-      .select('debt_id', { count: 'exact', head: true })
-      .eq('agreement_id', rental.agreement_id)
-      .eq('debt_type', 'TRAFFIC_FINE')
-      .eq('violated_at', violatedAt);
-    if ((byTime || 0) > 0) return false;
+    if (await isFineRecorded(client, rental.agreement_id, rental.item_id, violatedAt)) return 'SKIPPED';
+    if (!(violation.fine_amount > 0)) return { unpricedAgreementId: rental.agreement_id };
 
     // 3. Sinh công nợ TRAFFIC_FINE
-    const dueDate = new Date();
-    dueDate.setDate(dueDate.getDate() + TRAFFIC_FINE_DUE_DAYS);
+    const { amount, description } = withProcessingFee(
+      violation.fine_amount,
+      settings.traffic_fine_processing_fee,
+      `Phạt nguội ${violation.license_plate} lúc ${violatedAt}${violation.location ? ` tại ${violation.location}` : ''}`,
+    );
 
     const { error } = await client.from('receivable_debts').insert({
       customer_id: customerId,
       agreement_id: rental.agreement_id,
       item_id: rental.item_id,
       debt_type: 'TRAFFIC_FINE',
-      amount: violation.fine_amount,
-      due_date: dueDate.toISOString().slice(0, 10),
-      description: `Phạt nguội ${violation.license_plate} lúc ${violatedAt}${violation.location ? ` tại ${violation.location}` : ''}`,
+      amount,
+      due_date: debtDueDate(new Date(), settings.debt_due_days),
+      description,
       evidence_url: violation.evidence_url || null,
       provider_violation_id: violation.violation_code,
       violated_at: violatedAt,
       status: 'UNPAID',
+      source: 'RULE',
     });
     if (error) {
       throw new Error(error.message);
     }
-    return true;
+
+    // BE2-16: Khách phát sinh nợ phạt nguội UNPAID -> đánh dấu hạn chế ngay
+    const customersTable = client.from('customers') as any;
+    if (customersTable && typeof customersTable.update === 'function') {
+      await customersTable
+        .update({ is_restricted: true, updated_at: new Date().toISOString() })
+        .eq('customer_id', customerId);
+    }
+    return 'CREATED';
   }
 }

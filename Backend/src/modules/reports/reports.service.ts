@@ -1,5 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, InternalServerErrorException } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+import { toVietnamDateKey } from '../../core/time/vietnam-date';
 import type {
   BranchOccupancyItem,
   CashflowByMethodItem,
@@ -8,6 +9,7 @@ import type {
   ModelUtilizationItem,
   OperationsReportResponse,
   RevenueByBranchResponse,
+  RevenueByDayItem,
 } from '@shared/types';
 import {
   BranchScopedUser,
@@ -21,18 +23,61 @@ const PAYMENT_METHODS: Array<'CASH' | 'BANK_TRANSFER' | 'VNPAY'> = [
   'VNPAY',
 ];
 const INFLOW_TYPES = new Set(['DEPOSIT', 'RENTAL_PAYMENT', 'SURCHARGE', 'DEBT_PAYMENT']);
+const NON_SURCHARGE_DEBT_TYPES = new Set(['TRAFFIC_FINE', 'UNPAID_RENTAL']);
 const PARKED_VEHICLE_STATUSES = new Set(['AVAILABLE', 'RESERVED', 'MAINTENANCE', 'CLEANING']);
+
+const REVENUE_AGREEMENT_STATUSES = [
+  'CONFIRMED',
+  'CHECKED_OUT',
+  'INCIDENT_PROCESSING',
+  'COMPLETED',
+];
+
+interface RevenueTotals {
+  agreements_count: number;
+  gross_revenue: number;
+  discount_amount: number;
+  net_revenue: number;
+  refund_amount: number;
+  collected_amount: number;
+}
+
+const emptyTotals = (): RevenueTotals => ({
+  agreements_count: 0,
+  gross_revenue: 0,
+  discount_amount: 0,
+  net_revenue: 0,
+  refund_amount: 0,
+  collected_amount: 0,
+});
+
+function roundTotals(t: RevenueTotals): RevenueTotals {
+  return {
+    agreements_count: t.agreements_count,
+    gross_revenue: Math.round(t.gross_revenue),
+    discount_amount: Math.round(t.discount_amount),
+    net_revenue: Math.round(t.net_revenue),
+    refund_amount: Math.round(t.refund_amount),
+    collected_amount: Math.round(t.collected_amount),
+  };
+}
+
+function normalizeStartBound(startDate?: string): string | undefined {
+  if (!startDate) return undefined;
+  return startDate.includes('T') ? startDate : `${startDate}T00:00:00+07:00`;
+}
 
 function normalizeEndBound(endDate?: string): string | undefined {
   if (!endDate) return undefined;
-  return endDate.includes('T') ? endDate : `${endDate}T23:59:59.999Z`;
+  return endDate.includes('T') ? endDate : `${endDate}T23:59:59.999+07:00`;
 }
 
 function isWithinRange(iso?: string | null, startDate?: string, endDate?: string): boolean {
   if (!iso) return !startDate && !endDate;
   const ts = new Date(iso).getTime();
   if (Number.isNaN(ts)) return false;
-  if (startDate && ts < new Date(startDate).getTime()) return false;
+  const startBound = normalizeStartBound(startDate);
+  if (startBound && ts < new Date(startBound).getTime()) return false;
   const endBound = normalizeEndBound(endDate);
   if (endBound && ts > new Date(endBound).getTime()) return false;
   return true;
@@ -54,53 +99,200 @@ export class ReportsService {
    */
   async getDashboardSummary(user?: BranchScopedUser): Promise<DashboardSummaryResponse> {
     const scopedBranchId = getRestrictedBranchId(user);
-    try {
-      const client = this.supabaseService.getClient();
-      if (client) {
-        // 1. Query live vehicles count and statuses
-        let vehicleQuery = client.from('vehicles').select('status');
-        if (scopedBranchId) {
-          vehicleQuery = vehicleQuery.eq('current_branch_id', scopedBranchId);
-        }
-        const { data: vehicles, error: vError } = await vehicleQuery;
-
-        // 2. Query active agreements count
-        let agQuery = client
-          .from('rental_agreements')
-          .select('*', { count: 'exact', head: true })
-          .in('status', ['CONFIRMED', 'CHECKED_OUT']);
-        if (scopedBranchId) {
-          agQuery = agQuery.eq('pickup_branch_id', scopedBranchId);
-        }
-        const { count: activeAgreementsCount, error: agError } = await agQuery;
-
-        const total = !vError && vehicles ? vehicles.length : 0;
-        const rented =
-          !vError && vehicles
-            ? vehicles.filter((v: any) => v.status === 'RENTED').length
-            : 0;
-        const activeAgreements =
-          !agError && activeAgreementsCount !== null ? activeAgreementsCount : 0;
-        const utilizationRate =
-          total > 0 ? Math.round((rented / total) * 100) : 0;
-
-        return {
-          total_vehicles: total,
-          rented_vehicles: rented,
-          active_agreements: activeAgreements,
-          utilization_rate: utilizationRate,
-        };
-      }
-    } catch (e: any) {
-      console.warn('⚠️ [ReportsService.getDashboardSummary] Exception:', e.message);
+    const client = this.supabaseService.getClient();
+    if (!client) {
+      throw new InternalServerErrorException('Kết nối CSDL Supabase chưa sẵn sàng');
     }
 
+    // 1. Query live vehicles count and statuses
+    let vehicleQuery = client.from('vehicles').select('status');
+    if (scopedBranchId) {
+      vehicleQuery = vehicleQuery.eq('current_branch_id', scopedBranchId);
+    }
+    const { data: vehicles, error: vError } = await vehicleQuery;
+    if (vError) {
+      throw new InternalServerErrorException(
+        `Không thể truy vấn thống kê đội xe: ${vError.message}`,
+      );
+    }
+
+    // 2. Query active agreements count
+    let agQuery = client
+      .from('rental_agreements')
+      .select('*', { count: 'exact', head: true })
+      .in('status', ['CONFIRMED', 'CHECKED_OUT', 'INCIDENT_PROCESSING']);
+    if (scopedBranchId) {
+      agQuery = agQuery.eq('pickup_branch_id', scopedBranchId);
+    }
+    const { count: activeAgreementsCount, error: agError } = await agQuery;
+    if (agError) {
+      throw new InternalServerErrorException(
+        `Không thể truy vấn hợp đồng đang hoạt động: ${agError.message}`,
+      );
+    }
+
+    const total = vehicles ? vehicles.length : 0;
+    const rented = vehicles
+      ? vehicles.filter((v: any) => v.status === 'RENTED').length
+      : 0;
+    const activeAgreements = activeAgreementsCount ?? 0;
+    const utilizationRate = total > 0 ? Math.round((rented / total) * 100) : 0;
+
     return {
-      total_vehicles: 0,
-      rented_vehicles: 0,
-      active_agreements: 0,
-      utilization_rate: 0,
+      total_vehicles: total,
+      rented_vehicles: rented,
+      active_agreements: activeAgreements,
+      utilization_rate: utilizationRate,
     };
+  }
+
+  /**
+   * [BE3-27] Nguồn số liệu chung của báo cáo doanh thu theo chi nhánh và theo ngày, nên hai báo cáo luôn khớp nhau.
+   * - gross / discount / net: theo hợp đồng, tính vào ngày tạo và chi nhánh nhận xe.
+   * - refund / collected (thực thu): theo giao dịch SUCCESS, tính vào ngày và chi nhánh của giao dịch,
+   *   cùng cách tính với cashflow.net_collected của báo cáo tài chính. Khoản hoàn PENDING chưa bị trừ.
+   * Không trừ hoàn tiền vào net_revenue: khi chấm dứt chuyến do lỗi xe, total_rental_amount đã được giảm sẵn.
+   */
+  private async aggregateRevenue(
+    filters: { branchId?: string | null; startDate?: string; endDate?: string },
+    keyOf: (branchId: string, createdAt: string) => string,
+  ): Promise<Map<string, RevenueTotals>> {
+    const startBound = normalizeStartBound(filters.startDate);
+    const endBound = normalizeEndBound(filters.endDate);
+    const client = this.supabaseService.getClient();
+    if (!client) {
+      throw new InternalServerErrorException('Kết nối CSDL Supabase chưa sẵn sàng');
+    }
+
+    let agReq = client
+      .from('rental_agreements')
+      .select('pickup_branch_id, total_rental_amount, discount_amount, status, created_at')
+      .in('status', REVENUE_AGREEMENT_STATUSES);
+    if (filters.branchId) agReq = agReq.eq('pickup_branch_id', filters.branchId);
+    if (startBound) agReq = agReq.gte('created_at', startBound);
+    if (endBound) agReq = agReq.lte('created_at', endBound);
+
+    let txReq = client
+      .from('payment_transactions')
+      .select('transaction_id, branch_id, transaction_type, amount, related_transaction_id, created_at')
+      .eq('status', 'SUCCESS');
+    if (filters.branchId) txReq = txReq.eq('branch_id', filters.branchId);
+    if (startBound) txReq = txReq.gte('created_at', startBound);
+    if (endBound) txReq = txReq.lte('created_at', endBound);
+
+    const [agRes, txRes] = await Promise.all([agReq, txReq]);
+    const error = agRes.error || txRes.error;
+    if (error) {
+      throw new InternalServerErrorException(`Không thể truy vấn doanh thu: ${error.message}`);
+    }
+
+    const totals = new Map<string, RevenueTotals>();
+    const bucketOf = (branchId: string, createdAt: string): RevenueTotals => {
+      const key = keyOf(branchId, createdAt);
+      if (!totals.has(key)) totals.set(key, emptyTotals());
+      return totals.get(key)!;
+    };
+
+    for (const ag of agRes.data || []) {
+      const bucket = bucketOf(ag.pickup_branch_id, ag.created_at);
+      const gross = Number(ag.total_rental_amount) || 0;
+      const discount = Number(ag.discount_amount) || 0;
+      bucket.agreements_count += 1;
+      bucket.gross_revenue += gross;
+      bucket.discount_amount += discount;
+      bucket.net_revenue += Math.max(0, gross - discount);
+    }
+
+    const transactions: any[] = txRes.data || [];
+    const txById = await this.loadOriginalTransactions(client, transactions);
+    for (const tx of transactions) {
+      // Giao dịch không gắn chi nhánh chỉ có trong báo cáo tài chính toàn hệ thống
+      if (!tx.branch_id) continue;
+      const amount = Number(tx.amount) || 0;
+      let refund = 0;
+      let collected = 0;
+      if (INFLOW_TYPES.has(tx.transaction_type)) {
+        collected = amount;
+      } else if (tx.transaction_type === 'REFUND') {
+        refund = amount;
+        collected = -amount;
+      } else if (tx.transaction_type === 'REVERSAL') {
+        const reversesRefund =
+          txById.get(tx.related_transaction_id)?.transaction_type === 'REFUND';
+        refund = reversesRefund ? -amount : 0;
+        collected = reversesRefund ? amount : -amount;
+      } else {
+        continue;
+      }
+      const bucket = bucketOf(tx.branch_id, tx.created_at);
+      bucket.refund_amount += refund;
+      bucket.collected_amount += collected;
+    }
+
+    return totals;
+  }
+
+  /**
+   * Tra giao dịch gốc của các REVERSAL và REFUND, kể cả khi nằm ngoài khoảng ngày đang lọc.
+   * Tra tiếp tới tận gốc, vì khoản đảo có thể đảo một khoản hoàn.
+   */
+  private async loadOriginalTransactions(client: any, transactions: any[]): Promise<Map<string, any>> {
+    const txById = new Map<string, any>();
+    for (const tx of transactions) {
+      if (tx.transaction_id) txById.set(tx.transaction_id, tx);
+    }
+
+    let pending = transactions;
+    for (;;) {
+      const missingIds = Array.from(
+        new Set(
+          pending
+            .filter(
+              (tx) =>
+                (tx.transaction_type === 'REVERSAL' || tx.transaction_type === 'REFUND') &&
+                tx.related_transaction_id &&
+                !txById.has(tx.related_transaction_id),
+            )
+            .map((tx) => tx.related_transaction_id as string),
+        ),
+      );
+      if (missingIds.length === 0) return txById;
+
+      const { data, error } = await client
+        .from('payment_transactions')
+        .select('transaction_id, transaction_type, related_transaction_id')
+        .in('transaction_id', missingIds);
+      if (error) {
+        throw new InternalServerErrorException(`Không thể tra giao dịch gốc: ${error.message}`);
+      }
+      pending = data || [];
+      for (const tx of pending) txById.set(tx.transaction_id, tx);
+    }
+  }
+
+  /**
+   * [NV-06] Phần của một giao dịch trong doanh thu phụ thu: dương khi thu, âm khi đảo hoặc hoàn,
+   * 0 khi giao dịch không thuộc phụ thu. Tiền thuê còn thiếu đã nằm trong doanh thu thuê, còn tiền
+   * phạt nguội là thu hộ, nên hai loại nợ này không tính.
+   */
+  private surchargeAmount(tx: any, txById: Map<string, any>): number {
+    const original = txById.get(tx.related_transaction_id);
+    if (tx.debt_id) {
+      if (!tx.debt || NON_SURCHARGE_DEBT_TYPES.has(tx.debt.debt_type)) return 0;
+    } else {
+      let root = tx;
+      while ((root.transaction_type === 'REVERSAL' || root.transaction_type === 'REFUND') && root.related_transaction_id) {
+        const next = txById.get(root.related_transaction_id);
+        if (!next) break;
+        root = next;
+      }
+      if (root.transaction_type !== 'SURCHARGE') return 0;
+    }
+
+    const amount = Number(tx.amount) || 0;
+    if (tx.transaction_type === 'REFUND') return -amount;
+    if (tx.transaction_type === 'REVERSAL') return original?.transaction_type === 'REFUND' ? amount : -amount;
+    return amount;
   }
 
   /**
@@ -112,47 +304,58 @@ export class ReportsService {
     user?: BranchScopedUser,
   ): Promise<RevenueByBranchResponse[]> {
     const scopedBranchId = getRestrictedBranchId(user);
-    try {
-      const client = this.supabaseService.getClient();
-      if (client) {
-        let branchQuery = client.from('branches').select('branch_id, branch_name');
-        if (scopedBranchId) {
-          branchQuery = branchQuery.eq('branch_id', scopedBranchId);
-        }
-        const { data: branches, error: bError } = await branchQuery;
-
-        if (!bError && branches && branches.length > 0) {
-          let query = client
-            .from('rental_agreements')
-            .select('pickup_branch_id, total_rental_amount, status, created_at')
-            .in('status', ['CONFIRMED', 'CHECKED_OUT', 'COMPLETED']);
-
-          if (scopedBranchId) query = query.eq('pickup_branch_id', scopedBranchId);
-          if (startDate) query = query.gte('created_at', startDate);
-          if (endDate) query = query.lte('created_at', endDate);
-
-          const { data: agreements, error: agError } = await query;
-          const revenueMap = new Map<string, number>();
-          if (!agError && agreements) {
-            for (const item of agreements) {
-              const bId = item.pickup_branch_id;
-              const amount = Number(item.total_rental_amount) || 0;
-              revenueMap.set(bId, (revenueMap.get(bId) || 0) + amount);
-            }
-          }
-
-          return branches.map((b: any) => ({
-            branch_id: b.branch_id,
-            branch_name: b.branch_name,
-            total_revenue: revenueMap.get(b.branch_id) || 0,
-          }));
-        }
-      }
-    } catch (e: any) {
-      console.warn('⚠️ [ReportsService.getRevenueByBranch] Exception:', e.message);
+    const client = this.supabaseService.getClient();
+    if (!client) {
+      throw new InternalServerErrorException('Kết nối CSDL Supabase chưa sẵn sàng');
     }
 
-    return [];
+    let branchQuery = client.from('branches').select('branch_id, branch_name');
+    if (scopedBranchId) {
+      branchQuery = branchQuery.eq('branch_id', scopedBranchId);
+    }
+    const { data: branches, error: bError } = await branchQuery;
+    if (bError) {
+      throw new InternalServerErrorException(
+        `Không thể truy vấn danh sách chi nhánh cho báo cáo doanh thu: ${bError.message}`,
+      );
+    }
+
+    if (!branches || branches.length === 0) {
+      return [];
+    }
+
+    const totals = await this.aggregateRevenue(
+      { branchId: scopedBranchId, startDate, endDate },
+      (branchId) => branchId,
+    );
+
+    return branches.map((b: any) => {
+      const t = roundTotals(totals.get(b.branch_id) ?? emptyTotals());
+      return {
+        branch_id: b.branch_id,
+        branch_name: b.branch_name,
+        // Giữ tên cũ cho trang Báo cáo hiện tại; bằng net_revenue như báo cáo theo ngày
+        total_revenue: t.net_revenue,
+        ...t,
+      };
+    });
+  }
+
+  /**
+   * [BE3-17] Daily revenue aggregation (grouped by YYYY-MM-DD in Vietnam time GMT+7)
+   */
+  async getRevenueByDay(
+    filters: { branchId?: string; startDate?: string; endDate?: string } = {},
+    user?: BranchScopedUser,
+  ): Promise<RevenueByDayItem[]> {
+    const totals = await this.aggregateRevenue(
+      { ...filters, branchId: resolveScopedBranchId(user, filters.branchId) },
+      (_branchId, createdAt) => toVietnamDateKey(createdAt),
+    );
+
+    return Array.from(totals, ([date, t]) => ({ date, ...roundTotals(t) })).sort((a, b) =>
+      a.date.localeCompare(b.date),
+    );
   }
 
   /**
@@ -169,23 +372,12 @@ export class ReportsService {
     const effectiveBranchId = resolveScopedBranchId(user, filters.branchId);
     const startDate = filters.startDate || undefined;
     const endDate = filters.endDate || undefined;
+    const startBound = normalizeStartBound(startDate);
     const endBound = normalizeEndBound(endDate);
 
     const client = this.supabaseService.getClient();
     if (!client) {
-      return {
-        branch_id: effectiveBranchId ?? null,
-        start_date: startDate ?? null,
-        end_date: endDate ?? null,
-        branch_occupancy: [],
-        model_utilization: [],
-        transfer_summary: { total_trips: 0, completed_trips: 0, total_vehicles_transferred: 0 },
-        maintenance_summary: {
-          completed_records_count: 0,
-          in_progress_records_count: 0,
-          total_maintenance_cost: 0,
-        },
-      };
+      throw new InternalServerErrorException('Kết nối CSDL Supabase chưa sẵn sàng');
     }
 
     let branchReq = client.from('branches').select('branch_id, branch_name, max_capacity');
@@ -203,7 +395,7 @@ export class ReportsService {
       )
       .in('status', ['CONFIRMED', 'CHECKED_OUT', 'INCIDENT_PROCESSING', 'COMPLETED']);
     if (effectiveBranchId) agReq = agReq.eq('pickup_branch_id', effectiveBranchId);
-    if (startDate) agReq = agReq.gte('created_at', startDate);
+    if (startBound) agReq = agReq.gte('created_at', startBound);
     if (endBound) agReq = agReq.lte('created_at', endBound);
 
     let transferReq = client
@@ -211,7 +403,7 @@ export class ReportsService {
       .select(
         'transfer_order_id, from_branch_id, to_branch_id, status, created_at, completed_at, items:transfer_order_items(vehicle_id, status)',
       );
-    if (startDate) transferReq = transferReq.gte('created_at', startDate);
+    if (startBound) transferReq = transferReq.gte('created_at', startBound);
     if (endBound) transferReq = transferReq.lte('created_at', endBound);
 
     let maintenanceReq = client
@@ -227,6 +419,19 @@ export class ReportsService {
       transferReq,
       maintenanceReq,
     ]);
+
+    const opsErr =
+      branchesRes.error ||
+      vehiclesRes.error ||
+      modelsRes.error ||
+      agRes.error ||
+      transfersRes.error ||
+      mntRes.error;
+    if (opsErr) {
+      throw new InternalServerErrorException(
+        `Không thể truy vấn báo cáo vận hành: ${opsErr.message}`,
+      );
+    }
 
     const branches: any[] = branchesRes.data || [];
     const vehicles: any[] = vehiclesRes.data || [];
@@ -349,6 +554,7 @@ export class ReportsService {
     const effectiveBranchId = resolveScopedBranchId(user, filters.branchId);
     const startDate = filters.startDate || undefined;
     const endDate = filters.endDate || undefined;
+    const startBound = normalizeStartBound(startDate);
     const endBound = normalizeEndBound(endDate);
 
     const emptyByMethod = (): CashflowByMethodItem[] =>
@@ -363,34 +569,7 @@ export class ReportsService {
 
     const client = this.supabaseService.getClient();
     if (!client) {
-      return {
-        branch_id: effectiveBranchId ?? null,
-        start_date: startDate ?? null,
-        end_date: endDate ?? null,
-        revenue: {
-          gross_rental_revenue: 0,
-          total_discount_amount: 0,
-          net_rental_revenue: 0,
-          surcharge_revenue: 0,
-          total_net_revenue: 0,
-        },
-        unapplied_deposits: { confirmed_agreements_count: 0, total_deposit_amount: 0 },
-        debts: {
-          unpaid_total: 0,
-          paid_total: 0,
-          traffic_fine_unpaid: 0,
-          traffic_fine_paid: 0,
-          other_debts_unpaid: 0,
-          other_debts_paid: 0,
-        },
-        cashflow: {
-          gross_inflow: 0,
-          total_refunds: 0,
-          total_reversals: 0,
-          net_collected: 0,
-          by_method: emptyByMethod(),
-        },
-      };
+      throw new InternalServerErrorException('Kết nối CSDL Supabase chưa sẵn sàng');
     }
 
     let agReq = client
@@ -400,7 +579,7 @@ export class ReportsService {
       )
       .in('status', ['CONFIRMED', 'CHECKED_OUT', 'INCIDENT_PROCESSING', 'COMPLETED']);
     if (effectiveBranchId) agReq = agReq.eq('pickup_branch_id', effectiveBranchId);
-    if (startDate) agReq = agReq.gte('created_at', startDate);
+    if (startBound) agReq = agReq.gte('created_at', startBound);
     if (endBound) agReq = agReq.lte('created_at', endBound);
 
     let confirmedReq = client
@@ -412,9 +591,9 @@ export class ReportsService {
     let debtReq = client
       .from('receivable_debts')
       .select(
-        'debt_id, debt_type, amount, status, created_at, agreement:rental_agreements(pickup_branch_id, return_branch_id)',
+        'debt_id, debt_type, amount, status, branch_id, created_at, agreement:rental_agreements(pickup_branch_id, return_branch_id)',
       );
-    if (startDate) debtReq = debtReq.gte('created_at', startDate);
+    if (startBound) debtReq = debtReq.gte('created_at', startBound);
     if (endBound) debtReq = debtReq.lte('created_at', endBound);
 
     let txReq = client
@@ -424,25 +603,47 @@ export class ReportsService {
       )
       .eq('status', 'SUCCESS');
     if (effectiveBranchId) txReq = txReq.eq('branch_id', effectiveBranchId);
-    if (startDate) txReq = txReq.gte('created_at', startDate);
+    if (startBound) txReq = txReq.gte('created_at', startBound);
     if (endBound) txReq = txReq.lte('created_at', endBound);
 
-    const [agRes, confirmedRes, debtsRes, txRes] = await Promise.all([
+    // [NV-06] Phụ thu ghi cho trạm phát sinh, có thể khác trạm thu tiền, nên không lọc theo trạm ở đây
+    let surchargeReq = client
+      .from('payment_transactions')
+      .select(
+        'transaction_id, debt_id, branch_id, transaction_type, amount, related_transaction_id, debt:receivable_debts(debt_type, branch_id, agreement:rental_agreements(return_branch_id))',
+      )
+      .eq('status', 'SUCCESS')
+      .in('transaction_type', ['SURCHARGE', 'DEBT_PAYMENT', 'REFUND', 'REVERSAL']);
+    if (startBound) surchargeReq = surchargeReq.gte('created_at', startBound);
+    if (endBound) surchargeReq = surchargeReq.lte('created_at', endBound);
+
+    const [agRes, confirmedRes, debtsRes, txRes, surchargeRes] = await Promise.all([
       agReq,
       confirmedReq,
       debtReq,
       txReq,
+      surchargeReq,
     ]);
+
+    const finErr =
+      agRes.error || confirmedRes.error || debtsRes.error || txRes.error || surchargeRes.error;
+    if (finErr) {
+      throw new InternalServerErrorException(
+        `Không thể truy vấn báo cáo tài chính: ${finErr.message}`,
+      );
+    }
 
     const agreements: any[] = agRes.data || [];
     const confirmedAgreements: any[] = confirmedRes.data || [];
     const debts: any[] = (debtsRes.data || []).filter((d: any) =>
       effectiveBranchId
-        ? d.agreement?.pickup_branch_id === effectiveBranchId ||
+        ? d.branch_id === effectiveBranchId ||
+          d.agreement?.pickup_branch_id === effectiveBranchId ||
           d.agreement?.return_branch_id === effectiveBranchId
         : true,
     );
     const transactions: any[] = txRes.data || [];
+    const surchargeTxs: any[] = surchargeRes.data || [];
 
     // 1. Rental & Discount Revenue
     let grossRentalRevenue = 0;
@@ -454,40 +655,23 @@ export class ReportsService {
     const netRentalRevenue = Math.max(0, grossRentalRevenue - totalDiscountAmount);
 
     // 2. Cashflow reconciliation by payment method & surcharge revenue (net of REVERSAL)
-    const txById = new Map<string, any>();
-    for (const tx of transactions) {
-      if (tx.transaction_id) txById.set(tx.transaction_id, tx);
-    }
+    const txById = await this.loadOriginalTransactions(client, [...transactions, ...surchargeTxs]);
 
-    // Resolve original transactions referenced by REVERSALs even if they occurred outside the date filter
-    const missingOriginalIds = Array.from(
-      new Set(
-        transactions
-          .filter(
-            (tx) =>
-              tx.transaction_type === 'REVERSAL' &&
-              tx.related_transaction_id &&
-              !txById.has(tx.related_transaction_id),
-          )
-          .map((tx) => tx.related_transaction_id as string),
-      ),
-    );
-    if (missingOriginalIds.length > 0) {
-      const { data: relatedTxs } = await client
-        .from('payment_transactions')
-        .select('transaction_id, transaction_type')
-        .in('transaction_id', missingOriginalIds);
-      for (const rel of relatedTxs || []) {
-        if (rel.transaction_id) txById.set(rel.transaction_id, rel);
-      }
+    let surchargeRevenue = 0;
+    for (const tx of surchargeTxs) {
+      const originBranchId =
+        tx.debt?.branch_id ?? tx.debt?.agreement?.return_branch_id ?? tx.branch_id;
+      if (effectiveBranchId && originBranchId !== effectiveBranchId) continue;
+      surchargeRevenue += this.surchargeAmount(tx, txById);
     }
+    // Có thể âm khi kỳ này chỉ đảo hoặc hoàn khoản thu của kỳ trước; ép về 0 thì cộng các kỳ bị lệch
+    surchargeRevenue = Math.round(surchargeRevenue);
 
     const methodMap = new Map<string, CashflowByMethodItem>();
     for (const item of emptyByMethod()) {
       methodMap.set(item.payment_method, item);
     }
 
-    let surchargeRevenue = 0;
     let totalGrossInflow = 0;
     let totalRefunds = 0;
     let totalReversals = 0;
@@ -506,9 +690,6 @@ export class ReportsService {
         bucket.net_amount += amount;
         totalGrossInflow += amount;
         totalNetCollected += amount;
-        if (tx.transaction_type === 'SURCHARGE') {
-          surchargeRevenue += amount;
-        }
       } else if (tx.transaction_type === 'REFUND') {
         bucket.refund_amount += amount;
         bucket.net_amount -= amount;
@@ -527,14 +708,9 @@ export class ReportsService {
         } else {
           bucket.net_amount -= amount;
           totalNetCollected -= amount;
-          if (original?.transaction_type === 'SURCHARGE') {
-            surchargeRevenue -= amount;
-          }
         }
       }
     }
-
-    surchargeRevenue = Math.max(0, Math.round(surchargeRevenue));
 
     // 3. Unapplied Deposits (CONFIRMED agreements not yet checked out/completed)
     const totalUnappliedDeposits = confirmedAgreements.reduce(

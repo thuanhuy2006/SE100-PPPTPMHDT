@@ -20,9 +20,11 @@ import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import DateTimeField from '@/components/DateTimeField';
 import { fetchBranches, fetchVehicleModels, Branch, VehicleModel } from '@/services/api';
-import { BLOG_POSTS } from '@/data/blogs';
+import { BLOG_POSTS, localizePost } from '@/data/blogs';
 import ModelImage from '@/components/ModelImage';
 import { useLanguage } from '@/i18n/LanguageContext';
+import { localized } from '@/lib/localized';
+import { formatPublicSettingsLabels, usePublicSettings } from '@/lib/use-public-settings';
 
 const GAS_ACCENTS = [
   { fill: '#F2AC00', footBg: 'rgba(242,172,0,0.08)', chipBg: 'rgba(242,172,0,0.09)' },
@@ -35,8 +37,9 @@ const WHY_ICONS = [Wallet, Clock, Repeat, ShieldCheck];
 
 export default function HomePage() {
   const router = useRouter();
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const h = t.public.home;
+  const pubSettings = formatPublicSettingsLabels(usePublicSettings());
   const [branches, setBranches] = useState<Branch[]>([]);
   const [models, setModels] = useState<VehicleModel[]>([])
   const [loadError, setLoadError] = useState<string>('');
@@ -210,9 +213,9 @@ export default function HomePage() {
                 onSubmit={handleSearch}
                 className="bg-white rounded-b-2xl rounded-tr-2xl shadow-[0_24px_60px_rgba(0,0,0,0.32)] p-5 sm:p-6 space-y-4"
               >
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-end">
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_13.5rem_minmax(0,1fr)_13.5rem_9rem] gap-3.5 items-end">
                   {/* Pickup Branch */}
-                  <div className="md:col-span-3 space-y-1.5">
+                  <div className="space-y-1.5">
                     <label className="flex items-center gap-1.5 text-xs font-bold text-[#141419]">
                       <MapPin className="w-3.5 h-3.5 text-[#ff8800]" />
                       {h.pickupInfo}
@@ -228,14 +231,14 @@ export default function HomePage() {
                       <option value="">{h.selectPickup}</option>
                       {branches.map((b) => (
                         <option key={b.branch_id} value={b.branch_id}>
-                          {b.branch_name}
+                          {localized(b, 'branch_name', lang)}
                         </option>
                       ))}
                     </select>
                   </div>
 
                   {/* Pickup Date */}
-                  <div className="md:col-span-2 space-y-1.5">
+                  <div className="space-y-1.5">
                     <label className="flex items-center gap-1.5 text-xs font-bold text-[#141419]">
                       <CalendarDays className="w-3.5 h-3.5 text-[#ff8800]" />
                       {h.pickupDate}
@@ -253,7 +256,7 @@ export default function HomePage() {
                   </div>
 
                   {/* Return Branch */}
-                  <div className="md:col-span-3 space-y-1.5">
+                  <div className="space-y-1.5">
                     <label className="flex items-center gap-1.5 text-xs font-bold text-[#141419]">
                       <MapPin className="w-3.5 h-3.5 text-[#ff8800]" />
                       {h.returnInfo}
@@ -270,14 +273,14 @@ export default function HomePage() {
                       <option value="">{h.selectReturn}</option>
                       {branches.map((b) => (
                         <option key={b.branch_id} value={b.branch_id}>
-                          {b.branch_name}
+                          {localized(b, 'branch_name', lang)}
                         </option>
                       ))}
                     </select>
                   </div>
 
                   {/* Return Date */}
-                  <div className="md:col-span-2 space-y-1.5">
+                  <div className="space-y-1.5">
                     <label className="flex items-center gap-1.5 text-xs font-bold text-[#141419]">
                       <CalendarDays className="w-3.5 h-3.5 text-[#ff8800]" />
                       {h.returnDate}
@@ -295,7 +298,7 @@ export default function HomePage() {
                   </div>
 
                   {/* Submit CTA */}
-                  <div className="md:col-span-2">
+                  <div className="md:col-span-2 xl:col-span-1">
                     <button
                       type="submit"
                       className="w-full h-11 bg-[#ffc709] hover:bg-[#f2ac00] text-[#141419] font-bold text-sm rounded-lg shadow-sm transition"
@@ -316,7 +319,7 @@ export default function HomePage() {
                     <span>{h.sameLocation}</span>
                   </label>
                   <span className="text-xs text-[#6a6a74]">
-                    {h.holdNote}
+                    {h.holdNote(pubSettings.mins, pubSettings.rate)}
                   </span>
                 </div>
 
@@ -397,7 +400,7 @@ export default function HomePage() {
                             {m.model_name}
                           </h3>
                           <p className="text-sm text-[#6a6a74] mt-2 leading-relaxed line-clamp-2">
-                            {m.description}
+                            {localized(m, 'description', lang)}
                           </p>
                         </div>
 
@@ -584,7 +587,7 @@ export default function HomePage() {
                       {featuredElectric.model_name}
                     </h3>
                     <p className="text-sm text-[#6a6a74] mt-2 leading-relaxed">
-                      {featuredElectric.description}
+                      {localized(featuredElectric, 'description', lang)}
                     </p>
                   </div>
 
@@ -662,7 +665,7 @@ export default function HomePage() {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-            {h.whyItems.map((item, i) => {
+            {h.whyItems(pubSettings.rate, pubSettings.rest, pubSettings.mins).map((item, i) => {
               const Icon = WHY_ICONS[i];
               return (
                 <div
@@ -713,12 +716,12 @@ export default function HomePage() {
                       <span className="text-xs font-semibold text-[#6a6a74]">06:30 – 21:30</span>
                     </div>
 
-                    <h3 className="text-lg font-bold text-[#141419]">{branch.branch_name}</h3>
+                    <h3 className="text-lg font-bold text-[#141419]">{localized(branch, 'branch_name', lang)}</h3>
 
                     <div className="space-y-2 text-sm text-[#6a6a74]">
                       <p className="flex items-start gap-2">
                         <MapPin className="w-4 h-4 text-[#ff8800] shrink-0 mt-0.5" />
-                        <span>{branch.address}</span>
+                        <span>{localized(branch, 'address', lang)}</span>
                       </p>
                       {branch.phone && (
                         <p className="flex items-center gap-2">
@@ -797,7 +800,7 @@ export default function HomePage() {
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-              {BLOG_POSTS.slice(0, 3).map((post) => (
+              {BLOG_POSTS.slice(0, 3).map((p) => localizePost(p, lang)).map((post) => (
                 <Link
                   key={post.slug}
                   href={`/blog/${post.slug}`}

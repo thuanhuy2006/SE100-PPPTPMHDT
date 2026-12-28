@@ -60,7 +60,7 @@ SE100_DichVuThueXe/
 │   └── README.md                # 📖 Kiến trúc Modular & bảng phân chia công việc (Thuận, Trạng, Sang)
 │
 ├── Database/                    # Cơ sở dữ liệu (Supabase / PostgreSQL)
-│   ├── Initial.sql              # Schema dữ liệu 12 bảng, Triggers, RLS
+│   ├── Initial.sql              # Schema ban đầu (đã cũ), schema mới nhất nằm ở migrations/
 │   ├── migrations/              # Lịch sử các bản migration theo thứ tự thời gian
 │   └── README.md                # 📖 Mô hình quan hệ ERD, Triggers & Hướng dẫn Migration
 │
@@ -124,6 +124,25 @@ npm --prefix Shared/types run build
 | **Backend REST API** | `npm run dev:backend` | `http://localhost:5000/api/v1` *(Docs: `/api/docs`)* |
 | **Client Web** (Khách hàng) | `npm run dev:client` | `http://localhost:3000` |
 | **Admin Portal** (Quản trị) | `npm run dev:admin` | `http://localhost:3001` |
+
+### Demo thanh toán khi không có tài khoản VNPAY
+
+Backend có sẵn một cổng thanh toán **mô phỏng**, không phải VNPAY. Cổng này nhận và trả dữ liệu theo đúng tài liệu VNPAY nên phần thanh toán, kiểm tra chữ ký và hoàn tiền chạy như thật, nhưng không chứng minh được VNPAY thật sẽ chấp nhận.
+
+Điền vào file `.env` mà Backend đang dùng rồi khởi động lại Backend:
+
+```bash
+VNPAY_MOCK=true
+VNP_TMN_CODE=<tự đặt, ví dụ MOCKSHOP>
+VNP_HASH_SECRET=<tự đặt một chuỗi bất kỳ>
+VNP_URL=http://localhost:5000/api/v1/vnpay-mock/pay
+VNP_API_URL=http://localhost:5000/api/v1/vnpay-mock/transaction
+VNP_RETURN_URL=http://localhost:3000/booking/vnpay-return
+```
+
+* Khách bấm thanh toán trên web, chọn một tài khoản thử in sẵn trên trang, nhập OTP `123456`.
+* Muốn thử hoàn tiền bị từ chối, đang xử lý hoặc không trả lời: mở `http://localhost:5000/api/v1/vnpay-mock` và chọn kết quả.
+* **Không bật khi thu tiền thật:** ai có link cũng trả được bằng tài khoản thử. Có tài khoản VNPAY thì xóa `VNPAY_MOCK` và điền lại các giá trị `VNP_*` theo `.env.example`.
 
 ### Bước 5: Kiểm tra biên dịch toàn bộ dự án
 ```bash
