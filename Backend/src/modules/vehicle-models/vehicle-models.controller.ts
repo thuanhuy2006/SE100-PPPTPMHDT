@@ -3,6 +3,7 @@ import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger'
 import { VehicleModelsService } from './vehicle-models.service';
 import { CreateVehicleModelDto } from './dto/create-vehicle-model.dto';
 import { UpdateVehicleModelDto } from './dto/update-vehicle-model.dto';
+import { CreateModelPhotoUploadUrlDto } from './dto/create-model-photo-upload-url.dto';
 import { JwtAuthGuard } from '../../core/auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../../core/auth/guards/roles.guard';
 import { Roles } from '../../core/auth/decorators/roles.decorator';
@@ -43,6 +44,15 @@ export class VehicleModelsController {
   @ApiOperation({ summary: 'Thêm mới mẫu xe & giá niêm yết (Admin)' })
   async create(@Body() dto: CreateVehicleModelDto) {
     return this.vehicleModelsService.create(dto);
+  }
+
+  @Post('photos/upload-url')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Cấp link tải ảnh dòng xe lên kho công khai vehicle-images (Admin)' })
+  async createPhotoUploadUrl(@Body() dto: CreateModelPhotoUploadUrlDto) {
+    return this.vehicleModelsService.createPhotoUploadUrl(dto);
   }
 
   @Put(':id')

@@ -41,4 +41,9 @@ export class CreateVehicleModelDto {
   @IsOptional()
   @IsString()
   description?: string;
+
+  @ApiPropertyOptional({ description: 'Mô tả bằng tiếng Anh, để trống thì web hiện mô tả tiếng Việt' })
+  @IsOptional()
+  @IsString()
+  description_en?: string;
 }

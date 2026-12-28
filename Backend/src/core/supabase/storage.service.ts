@@ -11,13 +11,15 @@ export type StorageBucket =
   | 'kyc-documents'
   | 'inspection-photos'
   | 'incident-photos'
-  | 'evidence-photos';
+  | 'evidence-photos'
+  | 'vehicle-images';
 
 export const ALLOWED_STORAGE_BUCKETS: ReadonlySet<StorageBucket> = new Set<StorageBucket>([
   'kyc-documents',
   'inspection-photos',
   'incident-photos',
   'evidence-photos',
+  'vehicle-images',
 ]);
 
 export type SignedUploadUrlResult = SignedUploadUrlResponse & { bucket: StorageBucket };
@@ -65,6 +67,15 @@ export class StorageService {
       { upsert: true },
     );
     return { ...result, bucket };
+  }
+
+  /** Link xem không hết hạn, chỉ dùng cho kho công khai `vehicle-images`. */
+  getPublicUrl(bucket: 'vehicle-images', objectPath: string): string {
+    const { data } = this.supabaseService
+      .getClient()
+      .storage.from(bucket)
+      .getPublicUrl(this.normalizeObjectPath(objectPath));
+    return data.publicUrl;
   }
 
   /**
