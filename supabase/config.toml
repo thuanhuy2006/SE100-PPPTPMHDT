@@ -1,0 +1,5 @@
+project_id = "yxildmtjnqjvekwvmbtl"
+
+# Function tự kiểm tra khóa service_role / secret trong header apikey
+[functions.send-mail]
+verify_jwt = false
