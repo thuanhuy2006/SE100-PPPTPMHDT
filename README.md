@@ -60,7 +60,7 @@ SE100_DichVuThueXe/
 │   └── README.md                # 📖 Kiến trúc Modular & bảng phân chia công việc (Thuận, Trạng, Sang)
 │
 ├── Database/                    # Cơ sở dữ liệu (Supabase / PostgreSQL)
-│   ├── Initial.sql              # Schema dữ liệu 12 bảng, Triggers, RLS
+│   ├── Initial.sql              # Schema ban đầu (đã cũ), schema mới nhất nằm ở migrations/
 │   ├── migrations/              # Lịch sử các bản migration theo thứ tự thời gian
 │   └── README.md                # 📖 Mô hình quan hệ ERD, Triggers & Hướng dẫn Migration
 │

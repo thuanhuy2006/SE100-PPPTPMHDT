@@ -62,6 +62,10 @@ checks(thu_tu, hang_muc, ok, can_lam) AS (
          AND (SELECT count(*) = 3 FROM col WHERE name IN ('rental_agreements.late_grace_hours', 'customers.id_expiry_date',
                                                           'receivable_debts.incident_id')),
          'Chạy 021'),
+    (22, '022 khách không sửa thẳng được bảng customers',
+         NOT EXISTS (SELECT 1 FROM pg_policies
+                     WHERE schemaname = 'public' AND tablename = 'customers' AND cmd IN ('UPDATE', 'ALL')),
+         'Chạy 022'),
     (90, 'Dữ liệu: có ADMIN đang hoạt động',
          EXISTS (SELECT 1 FROM public.staffs WHERE role = 'ADMIN' AND status = 'ACTIVE'), 'Database/README.md mục 5'),
     (91, 'Dữ liệu: đủ 3 chi nhánh mẫu',

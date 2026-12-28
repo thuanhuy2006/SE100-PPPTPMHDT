@@ -3,8 +3,8 @@
 Thư mục `Database/` chứa toàn bộ cấu trúc cơ sở dữ liệu quan hệ (PostgreSQL / Supabase) phục vụ cho **Hệ thống Dịch vụ Cho Thuê Xe Máy (SE100)**.
 
 Toàn bộ cấu trúc bảng, chỉ mục (Index), Triggers tự động và chính sách bảo mật hàng (Row Level Security - RLS) được lưu trữ tại:
-* 📄 **File Schema hoàn chỉnh**: [`Database/Initial.sql`](file:///d:/Workspace/SE100_DichVuThueXe/Database/Initial.sql)
-* 🗂 **Thư mục Migrations**: [`Database/migrations/001_initial_schema.sql`](file:///d:/Workspace/SE100_DichVuThueXe/Database/migrations/001_initial_schema.sql)
+* 🗂 **Thư mục Migrations (schema đầy đủ, mới nhất)**: [`Database/migrations/`](migrations/). Database mới thì chạy lần lượt các file theo thứ tự ở mục 4.
+* 📄 [`Database/Initial.sql`](Initial.sql): schema ban đầu, chỉ để tham khảo. File này **đã cũ** (thiếu nhiều bảng và cột), không dùng để tạo database và không chạy được `seed.sql` sau nó.
 
 ---
 
@@ -46,7 +46,7 @@ Hệ thống tích hợp sẵn các Triggers cấp Database để đảm bảo d
 
 Toàn bộ 12 bảng dữ liệu đều đã được kích hoạt tính năng **Row Level Security (RLS)**:
 * **Quyền đọc công khai (Public Read)**: Khách chưa đăng nhập vẫn có thể xem danh sách chi nhánh hoạt động (`branches`), danh mục dòng xe (`vehicle_models`), xe sẵn sàng (`vehicles`) và mã khuyến mãi còn hạn (`promotions`).
-* **Quyền riêng tư khách hàng (Supabase Auth)**: Khách hàng chỉ có thể xem và cập nhật hồ sơ cá nhân, hợp đồng thuê xe, giao dịch và công nợ gắn liền với `auth.uid() = user_id`.
+* **Quyền riêng tư khách hàng (Supabase Auth)**: Khách hàng chỉ có thể xem hồ sơ cá nhân, hợp đồng thuê xe, giao dịch và công nợ gắn liền với `auth.uid() = user_id`. Khách sửa hồ sơ qua Backend, không ghi thẳng vào bảng `customers` (migration `022`).
 * **Backend Quyền Quản trị**: Backend NestJS sử dụng `SUPABASE_SERVICE_ROLE_KEY` thông qua `SupabaseService` để xử lý các nghiệp vụ nội bộ của nhân viên và quản lý trạm.
 
 ---
@@ -77,6 +77,7 @@ Toàn bộ 12 bảng dữ liệu đều đã được kích hoạt tính năng *
    * `019_rental_item_vehicle_history.sql` (*đã chạy trên Supabase chung ngày 27/12/2026*) (THUẬN — BE1-24): bảng `rental_item_vehicle_history` lưu đoạn khách giữ từng xe khi đổi xe giữa chuyến (để tra phạt nguội của xe cũ), và cho `fn_apply_write_plan` ghi bảng này. Chạy sau `013`. Backend vẫn chạy khi chưa có 019 (bỏ qua bước ghi lịch sử).
    * `020_per_vehicle_return.sql` (**chưa chạy** trên Supabase chung) (SINH — NV-01): trả xe từng chiếc ở trạm bất kỳ (`lock_version`, `actual_return_branch_id`, chữ ký theo xe), công nợ `UNPAID_RENTAL` và cột `source`, biểu phí theo loại và theo trạm, các cột cho hoàn tiền VNPAY; `fn_create_booking_locked` ghi được khoản chờ hoàn và không tính xe đã trả; trigger trả xe chỉ đụng tới xe còn ở ngoài; công nợ trả trễ có từ trước chuyển thành `source = RULE`. Chạy sau `019` và **trước khi** cập nhật backend có NV-01 (backend cũ vẫn chạy đúng khi đã có 020).
    * `021_system_settings_and_audit_logs.sql` (**chưa chạy** trên Supabase chung) (SINH — NV-06): bảng `system_settings` (một dòng, 7 tham số nghiệp vụ), bảng `audit_logs` (chỉ thêm và đọc, không sửa hay xóa), `rental_agreements.late_grace_hours`, `customers.id_expiry_date`, `receivable_debts.incident_id` (công nợ sinh từ biên bản sự cố nào), và cho `fn_apply_write_plan` ghi thêm `vehicle_models`, `surcharge_policies`, `system_settings`, `audit_logs`. Chạy sau `020` và **trước khi** cập nhật backend có NV-06: thiếu `021` thì nhận trả xe, công nợ và đổi giá sẽ báo lỗi (backend cũ vẫn chạy đúng khi đã có 021).
+   * `022_customers_revoke_direct_update.sql` (**chưa chạy** trên Supabase chung) (SANG): bỏ policy cho khách sửa thẳng bảng `customers`, vì khách tự mở khóa tài khoản và tự duyệt KYC được bằng cách gọi thẳng Supabase. Không phụ thuộc `020`, `021` hay phiên bản backend.
 5. **Kiểm tra Supabase chung đã chạy đủ migration chưa** (BE3-20):
    * Dán `Database/check_shared_db.sql` vào SQL Editor và nhấn **RUN**. Script chỉ đọc, dòng nào `ok = false` thì làm theo cột `can_lam`.
    * Chạy xong migration nào thì ghi ngày chạy vào danh sách ở mục 4, giống `013`, `014`, `016`.

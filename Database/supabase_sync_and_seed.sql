@@ -3,7 +3,7 @@
 -- ============================================================================
 -- Dùng cho Supabase đã chạy migrations 001 -> 003 (hoặc cần đồng bộ lên mới nhất).
 -- Chạy toàn bộ file này 1 lần trong Supabase Dashboard -> SQL Editor -> RUN.
--- Bao gồm: Migrations 004 -> 021 (đầy đủ 010a/010b, 011a/011b, 012 đến 021)
+-- Bao gồm: Migrations 004 -> 022 (đầy đủ 010a/010b, 011a/011b, 012 đến 022)
 --          + Seed dữ liệu mẫu (Đà Lạt).
 -- Chạy lại cũng an toàn (idempotent): phần seed chỉ thêm dòng còn thiếu (ON CONFLICT DO NOTHING),
 -- không ghi đè trạng thái xe, số km, chi nhánh hay hồ sơ khách đang có trong DB.
@@ -1481,3 +1481,15 @@ GRANT EXECUTE ON FUNCTION public.fn_apply_write_plan(jsonb) TO service_role;
 
 -- PostgREST nạp lại schema để thấy bảng, cột và hàm mới
 NOTIFY pgrst, 'reload schema';
+
+-- ============================================================================
+-- MIGRATION 022: KHÁCH KHÔNG ĐƯỢC SỬA THẲNG BẢNG customers
+-- Assigned to: SANG
+-- Policy của 001 cho khách sửa mọi cột trong hồ sơ của mình. Gọi thẳng Supabase bằng token
+-- đăng nhập là tự đặt được is_restricted = false và kyc_status = 'ORIGINAL_VERIFIED'.
+-- Khách vẫn sửa hồ sơ qua backend (PUT /customers/:id), nơi chặn các cột này, và vẫn đọc được
+-- hồ sơ của mình. Backend dùng service role nên không bị ảnh hưởng.
+-- Idempotent, không đụng dữ liệu.
+-- ============================================================================
+
+DROP POLICY IF EXISTS "Customers can update their own profile" ON public.customers;
