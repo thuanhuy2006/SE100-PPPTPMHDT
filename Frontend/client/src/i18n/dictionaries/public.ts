@@ -58,10 +58,10 @@ export const publicVi = {
       MANUAL_CLUTCH: 'CÔN TAY',
       ELECTRIC: 'XE ĐIỆN',
     } as Record<string, string>,
-    whyItems: [
+    whyItems: (rate: string, rest: string, mins: string) => [
       {
-        title: 'Đặt cọc minh bạch 30%',
-        desc: 'Giữ chắc suất xe trong 15 phút online, 70% còn lại thanh toán khi kiểm tra và nhận xe tại trạm.',
+        title: `Đặt cọc minh bạch ${rate}`,
+        desc: `Giữ chắc suất xe trong ${mins} phút online, ${rest} còn lại thanh toán khi kiểm tra và nhận xe tại trạm.`,
       },
       {
         title: '1 ngày thuê = 24h',
@@ -93,7 +93,7 @@ export const publicVi = {
         name: 'Thảo Vy',
         trip: 'Thuê VinFast Feliz S · 2 ngày',
         quote:
-          'Lần đầu đi xe điện dạo quanh Hồ Xuân Hương mà mê luôn, chạy êm ru. Đặt online cọc 30% trước nên đến nơi nhận xe chỉ mất 5 phút.',
+          'Lần đầu đi xe điện dạo quanh Hồ Xuân Hương mà mê luôn, chạy êm ru. Đặt online cọc trước nên đến nơi nhận xe chỉ mất 5 phút.',
       },
     ],
     loadFailed: 'Không tải được dữ liệu từ máy chủ.',
@@ -121,7 +121,7 @@ export const publicVi = {
     selectReturn: '-- Chọn điểm trả xe --',
     bookNow: 'Đặt xe ngay',
     sameLocation: 'Nhận, trả xe cùng địa điểm',
-    holdNote: 'Giữ chỗ online 15 phút • Cọc trước chỉ 30%',
+    holdNote: (mins: string, rate: string) => `Giữ chỗ online ${mins} phút • Cọc trước chỉ ${rate}`,
     gasKicker: 'Danh mục xe máy xăng MotoRental',
     gasTitle: 'Thuê xe máy xăng',
     gasDesc:
@@ -230,9 +230,9 @@ export const publicVi = {
       '1 giá đỡ điện thoại gắn chân gương',
     ],
     policyTitle: 'Chính sách cọc & đền bù',
-    policy: [
-      'Cọc trước 30% giữ xe online qua VNPAY.',
-      'Đơn được giữ 15 phút; quá hạn chưa cọc sẽ tự động hủy.',
+    policy: (rate: string, mins: string) => [
+      `Cọc trước ${rate} giữ xe online qua VNPAY.`,
+      `Đơn được giữ ${mins} phút; quá hạn chưa cọc sẽ tự động hủy.`,
       'Trầy xước, hư hỏng đền bù theo bảng giá niêm yết của hãng.',
       'Mang CCCD và bằng lái bản gốc khi nhận xe.',
     ],
@@ -241,11 +241,11 @@ export const publicVi = {
     decreaseDays: 'Giảm số ngày',
     increaseDays: 'Tăng số ngày',
     subtotal: 'Tạm tính',
-    deposit: 'Cọc giữ xe (30%)',
+    deposit: (rate: string) => `Cọc giữ xe (${rate})`,
     payAtPickup: 'Thanh toán khi nhận xe',
     pickupStation: 'Trạm nhận:',
     bookCta: 'Đặt thuê mẫu xe này',
-    holdNote: 'Sau khi đặt, xe được giữ 15 phút để bạn hoàn tất cọc.',
+    holdNote: (mins: string) => `Sau khi đặt, xe được giữ ${mins} phút để bạn hoàn tất cọc.`,
     similarTitle: 'Mẫu xe tương tự',
     viewAll: 'Xem tất cả',
     loading: 'Đang tải chi tiết xe...',
@@ -264,7 +264,7 @@ export const publicVi = {
     readArticle: 'Đọc bài viết',
     empty: 'Chưa có bài viết trong chủ đề này.',
     ctaTitle: 'Sẵn sàng lên đường cùng MotoRental?',
-    ctaDesc: 'Đặt xe online, cọc 30% và giữ chỗ trong 15 phút.',
+    ctaDesc: (rate: string, mins: string) => `Đặt xe online, cọc ${rate} và giữ chỗ trong ${mins} phút.`,
     ctaButton: 'Xem dòng xe',
     back: 'Quay lại Cẩm nang du lịch',
     recommended: 'Gợi ý cho cung đường này',
@@ -316,8 +316,8 @@ export const publicVi = {
     panelTitle: 'Trở thành thành viên MotoRental',
     panelDesc:
       'Tạo tài khoản một lần để đặt xe nhanh chóng, lưu hồ sơ bằng lái và theo dõi hành trình thuận tiện.',
-    perks: [
-      'Giữ xe trực tuyến 15 phút, cọc chỉ 30%',
+    perks: (mins: string, rate: string) => [
+      `Giữ xe trực tuyến ${mins} phút, cọc chỉ ${rate}`,
       'Xác minh giấy tờ trước để nhận xe nhanh tại trạm',
       'Tặng kèm 2 mũ bảo hiểm, áo mưa và giá đỡ điện thoại',
     ],
@@ -444,10 +444,10 @@ export const publicEn: typeof publicVi = {
       MANUAL_CLUTCH: 'MANUAL CLUTCH',
       ELECTRIC: 'ELECTRIC',
     },
-    whyItems: [
+    whyItems: (rate: string, rest: string, mins: string) => [
       {
-        title: 'Transparent 30% deposit',
-        desc: 'Hold your bike online for 15 minutes; the remaining 70% is paid when you inspect and collect the bike at the station.',
+        title: `Transparent ${rate} deposit`,
+        desc: `Hold your bike online for ${mins} minutes; the remaining ${rest} is paid when you inspect and collect the bike at the station.`,
       },
       {
         title: '1 rental day = 24h',
@@ -479,7 +479,7 @@ export const publicEn: typeof publicVi = {
         name: 'Thảo Vy',
         trip: 'Rented VinFast Feliz S · 2 days',
         quote:
-          'My first time on an electric bike around Xuan Huong Lake and I loved it, so quiet and smooth. I paid the 30% deposit online, so pick-up took only 5 minutes.',
+          'My first time on an electric bike around Xuan Huong Lake and I loved it, so quiet and smooth. I paid the deposit online, so pick-up took only 5 minutes.',
       },
     ],
     loadFailed: 'Could not load data from the server.',
@@ -507,7 +507,7 @@ export const publicEn: typeof publicVi = {
     selectReturn: '-- Select return location --',
     bookNow: 'Book now',
     sameLocation: 'Return to the same location',
-    holdNote: '15-minute online hold • Only 30% deposit',
+    holdNote: (mins: string, rate: string) => `${mins}-minute online hold • Only ${rate} deposit`,
     gasKicker: 'MotoRental petrol motorbikes',
     gasTitle: 'Rent a petrol motorbike',
     gasDesc:
@@ -616,9 +616,9 @@ export const publicEn: typeof publicVi = {
       '1 mirror-mounted phone holder',
     ],
     policyTitle: 'Deposit & damage policy',
-    policy: [
-      'Pay a 30% deposit online via VNPAY to hold the bike.',
-      'Your booking is held for 15 minutes; it is cancelled automatically if the deposit is not paid.',
+    policy: (rate: string, mins: string) => [
+      `Pay a ${rate} deposit online via VNPAY to hold the bike.`,
+      `Your booking is held for ${mins} minutes; it is cancelled automatically if the deposit is not paid.`,
       'Scratches and damage are compensated according to the manufacturer\'s listed price.',
       'Bring your original passport/ID and driving licence (or international driving permit) when picking up.',
     ],
@@ -627,11 +627,11 @@ export const publicEn: typeof publicVi = {
     decreaseDays: 'Decrease days',
     increaseDays: 'Increase days',
     subtotal: 'Subtotal',
-    deposit: 'Deposit (30%)',
+    deposit: (rate: string) => `Deposit (${rate})`,
     payAtPickup: 'Pay at pick-up',
     pickupStation: 'Pick-up station:',
     bookCta: 'Book this model',
-    holdNote: 'After booking, the bike is held for 15 minutes so you can complete the deposit.',
+    holdNote: (mins: string) => `After booking, the bike is held for ${mins} minutes so you can complete the deposit.`,
     similarTitle: 'Similar models',
     viewAll: 'View all',
     loading: 'Loading vehicle details...',
@@ -650,7 +650,7 @@ export const publicEn: typeof publicVi = {
     readArticle: 'Read article',
     empty: 'No articles in this topic yet.',
     ctaTitle: 'Ready to hit the road with MotoRental?',
-    ctaDesc: 'Book online, pay a 30% deposit and hold your bike for 15 minutes.',
+    ctaDesc: (rate: string, mins: string) => `Book online, pay a ${rate} deposit and hold your bike for ${mins} minutes.`,
     ctaButton: 'View models',
     back: 'Back to Travel guide',
     recommended: 'Recommended for this route',
@@ -702,8 +702,8 @@ export const publicEn: typeof publicVi = {
     panelTitle: 'Become a MotoRental member',
     panelDesc:
       'Create an account once to book quickly, save your driving licence details and track your trips conveniently.',
-    perks: [
-      'Hold a bike online for 15 minutes, only a 30% deposit',
+    perks: (mins: string, rate: string) => [
+      `Hold a bike online for ${mins} minutes, only a ${rate} deposit`,
       'Verify your documents in advance for fast pick-up at the station',
       '2 helmets, a raincoat and a phone holder included',
     ],
