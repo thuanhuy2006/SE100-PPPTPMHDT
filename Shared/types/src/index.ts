@@ -73,13 +73,24 @@ export type StorageBucket =
   | 'kyc-documents'
   | 'inspection-photos'
   | 'incident-photos'
-  | 'evidence-photos';
+  | 'evidence-photos'
+  | 'vehicle-images';
 
 export interface SignedUploadUrlResponse {
   bucket: StorageBucket | string;
   path: string;
   signedUrl: string;
   token: string;
+}
+
+/** Yêu cầu cấp link tải ảnh dòng xe lên kho công khai `vehicle-images`. */
+export interface CreateModelPhotoUploadUrlDto {
+  content_type?: 'image/jpeg' | 'image/png' | 'image/webp';
+}
+
+/** Tải ảnh lên `signedUrl` xong thì lưu `publicUrl` vào `thumbnail_url` của dòng xe. */
+export interface ModelPhotoUploadUrlResponse extends SignedUploadUrlResponse {
+  publicUrl: string;
 }
 
 export interface KycDocumentUrlsResponse {
@@ -97,6 +108,9 @@ export interface Branch {
   branch_id: string;
   branch_name: string;
   address: string;
+  /** [FE-WEB-03] Bản tiếng Anh cho web khách; trống thì hiện bản tiếng Việt. */
+  branch_name_en?: string | null;
+  address_en?: string | null;
   phone?: string;
   max_capacity: number;
   target_capacity_rate: number;
@@ -107,6 +121,8 @@ export interface Branch {
 export interface CreateBranchDto {
   branch_name: string;
   address: string;
+  branch_name_en?: string;
+  address_en?: string;
   phone?: string;
   max_capacity?: number;
   target_capacity_rate?: number;
@@ -139,6 +155,8 @@ export interface VehicleModel {
   daily_rent_price: number;
   thumbnail_url?: string;
   description?: string;
+  /** [FE-WEB-03] Bản tiếng Anh cho web khách; trống thì hiện bản tiếng Việt. */
+  description_en?: string | null;
   status: 'ACTIVE' | 'INACTIVE';
 }
 
@@ -150,6 +168,7 @@ export interface CreateVehicleModelDto {
   daily_rent_price: number;
   thumbnail_url?: string;
   description?: string;
+  description_en?: string;
 }
 
 export interface UpdateVehicleModelDto extends Partial<CreateVehicleModelDto> {
