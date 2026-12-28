@@ -263,7 +263,8 @@ export const accountVi = {
     explore: 'Khám phá các dòng xe',
   },
   rentalDetail: {
-    photoLabels: ['Đầu xe', 'Đuôi xe', 'Bên trái', 'Bên phải'],
+    // Đúng thứ tự ảnh do web admin lưu (VEHICLE_PHOTO_ANGLES): đầu, trái, phải, đuôi
+    photoLabels: ['Đầu xe', 'Bên trái', 'Bên phải', 'Đuôi xe'],
     noPhoto: 'Chưa có ảnh',
     rentedVehicle: 'Xe thuê',
     plateTbd: 'Sẽ gán biển số trước giờ nhận',
@@ -741,7 +742,7 @@ export const accountEn: typeof accountVi = {
     explore: 'Explore vehicle models',
   },
   rentalDetail: {
-    photoLabels: ['Front', 'Rear', 'Left side', 'Right side'],
+    photoLabels: ['Front', 'Left side', 'Right side', 'Rear'],
     noPhoto: 'No photo',
     rentedVehicle: 'Rental vehicle',
     plateTbd: 'License plate assigned before pickup',

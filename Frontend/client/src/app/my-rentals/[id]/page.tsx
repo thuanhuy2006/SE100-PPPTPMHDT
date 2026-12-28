@@ -62,7 +62,7 @@ function MessageCard({
   );
 }
 
-function PhotoGrid({ photos }: { photos?: string[] }) {
+function PhotoGrid({ photos, loading }: { photos?: string[]; loading: boolean }) {
   const { t } = useLanguage();
   const td = t.account.rentalDetail;
   return (
@@ -73,6 +73,8 @@ function PhotoGrid({ photos }: { photos?: string[] }) {
             {photos?.[i] ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img src={photos[i]} alt={label} className="w-full h-full object-cover" />
+            ) : loading ? (
+              <div className="w-full h-full bg-zinc-200 animate-pulse" />
             ) : (
               <span className="text-xs text-[#8a8a94]">{td.noPhoto}</span>
             )}
@@ -86,12 +88,21 @@ function PhotoGrid({ photos }: { photos?: string[] }) {
 
 type InspectionItem = AgreementInspection['items'][number];
 
-function ItemSection({ item, record }: { item: RentalAgreementItem; record?: InspectionItem }) {
+function ItemSection({
+  item,
+  record,
+  recordLoading,
+}: {
+  item: RentalAgreementItem;
+  record?: InspectionItem;
+  recordLoading: boolean;
+}) {
   const { t } = useLanguage();
   const td = t.account.rentalDetail;
   const handedOver = item.status === 'CHECKED_OUT' || item.status === 'CHECKED_IN';
   const odo = (n?: number | null) => (n == null ? '—' : `${n.toLocaleString('vi-VN')} km`);
   // Ưu tiên biên bản từ GET /operations/inspections; thiếu thì dùng dữ liệu item của hợp đồng.
+  // Riêng ảnh chỉ lấy từ biên bản: item chỉ có đường dẫn trong kho ảnh riêng tư, trình duyệt không mở được.
   const out = record?.checkout;
   const back = record?.checkin;
 
@@ -156,7 +167,7 @@ function ItemSection({ item, record }: { item: RentalAgreementItem; record?: Ins
       {handedOver && (
         <div className={`${card} space-y-4`}>
           <h2 className="text-lg font-bold">{td.handoverReport}</h2>
-          <PhotoGrid photos={out?.photos ?? item.checkout_photos} />
+          <PhotoGrid photos={out?.photos} loading={recordLoading} />
           {!!item.accessories?.length && (
             <div className="flex flex-wrap gap-2">
               {item.accessories.map((a) => (
@@ -186,7 +197,7 @@ function ItemSection({ item, record }: { item: RentalAgreementItem; record?: Ins
       {item.status === 'CHECKED_IN' && (
         <div className={`${card} space-y-4`}>
           <h2 className="text-lg font-bold">{td.returnReport}</h2>
-          <PhotoGrid photos={back?.photos ?? item.checkin_photos} />
+          <PhotoGrid photos={back?.photos} loading={recordLoading} />
           {(back?.condition ?? item.checkin_condition) && (
             <p className="text-sm text-[#141419] bg-[#fafafa] border border-[#ebebef] rounded-xl px-4 py-3">
               <strong>{td.condition}</strong> {back?.condition ?? item.checkin_condition}
@@ -287,7 +298,8 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
   const { t, lang } = useLanguage();
   const td = t.account.rentalDetail;
   const [ag, setAg] = useState<RentalAgreement | null>(null);
-  const [inspection, setInspection] = useState<AgreementInspection | null>(null);
+  // undefined: đang tải; null: không tải được
+  const [inspection, setInspection] = useState<AgreementInspection | null>();
   const [error, setError] = useState<string | null>(null);
   const [notFound, setNotFound] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -555,6 +567,7 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
               key={it.item_id}
               item={it}
               record={inspection?.items.find((r) => r.item_id === it.item_id)}
+              recordLoading={inspection === undefined}
             />
           ))}
         </section>
