@@ -115,8 +115,6 @@ export const accountVi = {
   },
   payment: {
     loadFailed: 'Không tải được đơn đặt xe.',
-    depositSuccessTitle: 'Đặt cọc thành công',
-    depositSuccessDesc: (code: string) => `Đơn ${code} đã được xác nhận giữ xe.`,
     initFailed: 'Không thể khởi tạo thanh toán cọc. Vui lòng thử lại hoặc liên hệ trạm.',
     depositFailedToast: 'Thanh toán cọc thất bại',
     defaultModel: 'Xe máy',
@@ -135,9 +133,6 @@ export const accountVi = {
     payViaVnpay: 'Đặt cọc qua VNPAY',
     notPending: (status: string) => `Đơn thuê không còn ở trạng thái chờ đặt cọc (hiện tại: ${status}).`,
     viewDetail: 'Xem chi tiết đơn thuê →',
-    paidTitle: 'Đặt cọc thành công!',
-    paidPre: 'Đơn thuê ',
-    paidPost: ' đã được xác nhận. Đang chuyển tới chi tiết đơn thuê...',
     vnpayGate: 'Cổng VNPAY',
     cards: 'Thẻ ATM / Visa / Mastercard',
     vnpayNote:
@@ -597,8 +592,6 @@ export const accountEn: typeof accountVi = {
   },
   payment: {
     loadFailed: 'Could not load the booking.',
-    depositSuccessTitle: 'Deposit paid',
-    depositSuccessDesc: (code: string) => `Booking ${code} is confirmed and your vehicle is held.`,
     initFailed: 'Could not start the deposit payment. Please try again or contact the station.',
     depositFailedToast: 'Deposit payment failed',
     defaultModel: 'Motorbike',
@@ -617,9 +610,6 @@ export const accountEn: typeof accountVi = {
     payViaVnpay: 'Pay the deposit with VNPAY',
     notPending: (status: string) => `This booking is no longer awaiting a deposit (current status: ${status}).`,
     viewDetail: 'View booking details →',
-    paidTitle: 'Deposit paid!',
-    paidPre: 'Booking ',
-    paidPost: ' is confirmed. Redirecting to booking details...',
     vnpayGate: 'VNPAY gateway',
     cards: 'ATM / Visa / Mastercard',
     vnpayNote:

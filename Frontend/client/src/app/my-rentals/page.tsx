@@ -100,7 +100,7 @@ function RentalCard({ ag, onCancelled }: { ag: RentalAgreement; onCancelled: () 
   };
 
   let amountLabel = tm.totalRental;
-  let amount = ag.total_rental_amount;
+  let amount = Number(ag.total_rental_amount) - Number(ag.discount_amount || 0);
   if (pending) {
     amountLabel = tm.depositDue;
     amount = ag.deposit_amount;

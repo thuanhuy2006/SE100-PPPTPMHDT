@@ -368,7 +368,7 @@ function BookingContent() {
       Array.from({ length: line.quantity }, () => ({
         model_id: line.modelId,
         accessories: [
-          ...(includeHelmets ? [{ name: 'Mũ bảo hiểm nửa đầu', quantity: 2 }] : []),
+          ...(includeHelmets ? [{ name: 'Mũ bảo hiểm', quantity: 2 }] : []),
           ...(raincoat ? [{ name: 'Áo mưa', quantity: 1 }] : []),
           ...(phoneHolder ? [{ name: 'Giá đỡ điện thoại', quantity: 1 }] : []),
         ],
