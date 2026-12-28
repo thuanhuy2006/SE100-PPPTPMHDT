@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { NotFoundException } from '@nestjs/common';
+import { ConflictException, NotFoundException } from '@nestjs/common';
 import { VehiclesService } from './vehicles.service';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 
@@ -116,6 +116,59 @@ describe('VehiclesService (Physical Fleet Management)', () => {
 
       expect(updated.odometer).toBe(15000);
       expect(updated.status).toBe('MAINTENANCE');
+    });
+
+    describe('Đưa xe đang bảo dưỡng về Sẵn sàng (update)', () => {
+      const manager = { role: 'MANAGER', profile: { branch_id: 'b-1' } };
+      const mockVehicleWithRecords = (openRecords: any[]) => {
+        const vehicleUpdates: any[] = [];
+        const recordFilters: any[] = [];
+        mockSupabaseService.getClient.mockReturnValue({
+          from: (table: string) => {
+            const isVehicle = table === 'vehicles';
+            const result = isVehicle
+              ? { data: { vehicle_id: 'v-1', current_branch_id: 'b-1', odometer: 100, status: 'MAINTENANCE' }, error: null }
+              : { data: openRecords, error: null };
+            const chain: any = {
+              select: () => chain,
+              limit: () => chain,
+              eq: (...args: any[]) => {
+                if (!isVehicle) recordFilters.push(args);
+                return chain;
+              },
+              update: (values: any) => {
+                vehicleUpdates.push(values);
+                return chain;
+              },
+              single: () => Promise.resolve(result),
+              then: (ok: any, fail: any) => Promise.resolve(result).then(ok, fail),
+            };
+            return chain;
+          },
+        });
+        return { vehicleUpdates, recordFilters };
+      };
+
+      it('Cho đổi khi xe không có phiếu gara đang mở (hư hỏng lúc trả, đổi xe do sự cố)', async () => {
+        const { vehicleUpdates, recordFilters } = mockVehicleWithRecords([]);
+
+        await service.update('v-1', { status: 'AVAILABLE' }, manager);
+
+        expect(recordFilters).toEqual([
+          ['vehicle_id', 'v-1'],
+          ['status', 'IN_PROGRESS'],
+        ]);
+        expect(vehicleUpdates).toEqual([{ status: 'AVAILABLE' }]);
+      });
+
+      it('Từ chối khi xe còn phiếu gara chưa đóng', async () => {
+        const { vehicleUpdates } = mockVehicleWithRecords([{ record_id: 'mnt-1' }]);
+
+        await expect(service.update('v-1', { status: 'AVAILABLE' }, manager)).rejects.toThrow(
+          ConflictException,
+        );
+        expect(vehicleUpdates).toEqual([]);
+      });
     });
 
     it('Chuyển sang DECOMMISSIONED thay vì xóa cứng khi xe từng có phiếu bảo dưỡng hoặc lệnh điều chuyển (chưa có lịch sử thuê)', async () => {
