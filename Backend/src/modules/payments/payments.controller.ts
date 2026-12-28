@@ -84,13 +84,24 @@ export class PaymentsController {
     return this.paymentsService.findOne(id, user);
   }
 
+  @Post(':id/refund-vnpay')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'MANAGER')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Gửi lệnh hoàn tiền sang VNPAY cho khoản REFUND đang chờ (NV-03)' })
+  async refundViaVnPay(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: any, @Req() req: Request) {
+    const staffId = user?.type === 'STAFF' ? user?.profile?.id : null;
+    return this.paymentsService.refundViaVnPay(id, staffId, user, extractClientIp(req));
+  }
+
   @Post(':id/confirm-refund')
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('ADMIN', 'MANAGER')
   @ApiBearerAuth()
   @ApiOperation({
-    summary: 'Xác nhận đã chuyển khoản hoàn tiền (REFUND PENDING -> SUCCESS) kèm mã giao dịch ngân hàng (BE2-19)',
+    summary: 'Xác nhận đã hoàn tiền tại quầy hoặc xác nhận tay khoản hoàn VNPAY (REFUND PENDING -> SUCCESS, BE2-19, NV-03)',
   })
   async confirmRefund(
     @Param('id', ParseUUIDPipe) id: string,

@@ -25,6 +25,7 @@ import {
   canReceiveAtAnyBranch,
 } from '../rental-agreements/agreement-progress';
 import { DebtsService } from '../debts/debts.service';
+import { planAgreementRefund } from '../payments/refund-plan';
 import { CreateIncidentDto } from './dto/create-incident.dto';
 import { UpdateIncidentDto } from './dto/update-incident.dto';
 import { ResolveIncidentDto } from './dto/resolve-incident.dto';
@@ -419,22 +420,14 @@ export class IncidentsService {
         agreementValues.remaining_amount = remaining;
         if (remaining === 0) agreementValues.payment_status = 'FULLY_PAID';
       }
-      if (refundAmount > 0) {
-        moneyOps.push({
-          op: 'insert',
-          table: 'payment_transactions',
-          values: {
-            agreement_id: agreement.agreement_id,
-            branch_id: agreement.pickup_branch_id,
-            transaction_type: 'REFUND',
-            payment_method: 'BANK_TRANSFER',
-            amount: refundAmount,
-            // BE1-17: khoản chờ hoàn, nhân viên chuyển khoản rồi xác nhận mới thành SUCCESS
-            status: 'PENDING',
-            reason: `REFUND_REQUIRED: Incident refund (${incidentId})`,
-          },
-        });
-      }
+      // BE1-17: khoản chờ hoàn, quản lý hoàn qua VNPAY hoặc tại quầy xong mới thành SUCCESS
+      moneyOps.push(
+        ...(await planAgreementRefund(this.supabaseService.getClient(), refundAmount, {
+          agreement_id: agreement.agreement_id,
+          branch_id: agreement.pickup_branch_id,
+          reason: `REFUND_REQUIRED: Incident refund (${incidentId})`,
+        })),
+      );
     }
 
     const late =

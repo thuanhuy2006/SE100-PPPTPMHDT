@@ -292,6 +292,13 @@ describe('SchedulerService (Cron Job 15m Expiration, Daily VN Schedule & Scoped 
                   created_at: '2026-12-23T09:55:00Z',
                   agreement: { status: 'CONFIRMED' },
                 },
+                // [NV-03] Khoản hoàn qua VNPAY đang chờ quản lý, không phải link thanh toán bỏ dở
+                {
+                  transaction_id: 'tx-refund-waiting',
+                  transaction_type: 'REFUND',
+                  expires_at: null,
+                  created_at: '2026-12-01T00:00:00Z',
+                },
                 {
                   transaction_id: 'tx-legacy-expired',
                   agreement_id: 'agr-cancelled-3',

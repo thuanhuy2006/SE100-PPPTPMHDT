@@ -297,6 +297,8 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
     let closedCount = 0;
 
     for (const tx of pendingTxs as any[]) {
+      // [NV-03] Khoản hoàn qua VNPAY cũng là VNPAY + PENDING nhưng chờ quản lý xử lý, không có link để hết hạn
+      if (tx.transaction_type === 'REFUND') continue;
       const expireSource =
         tx.expires_at ||
         (tx.transaction_type === 'DEPOSIT' ? tx.agreement?.booking_expires_at : null);

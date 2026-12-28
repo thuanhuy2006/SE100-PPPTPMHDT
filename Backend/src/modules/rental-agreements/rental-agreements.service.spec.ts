@@ -918,6 +918,31 @@ describe('RentalAgreementsService', () => {
     const staffDetail = await service.findOne('ag-c2', staffUser);
     assert.equal(staffDetail.agreement_id, 'ag-c2');
   });
+  it('[NV-03] chi tiết đơn trả refunds[]: khoản chờ hoàn và đã hoàn, bỏ khoản đã đảo hoặc hỏng, không lộ lời VNPAY', async () => {
+    const refund = (id: string, over: Record<string, any> = {}) => ({
+      transaction_id: id, agreement_id: 'ag-r', transaction_type: 'REFUND', payment_method: 'CASH', amount: 100000, status: 'PENDING',
+      provider_message: 'nội bộ', created_by: 'mgr-1', created_at: '2026-10-30T08:00:00Z', ...over,
+    });
+    const mock = createMockSupabase({
+      rental_agreements: [{ agreement_id: 'ag-r', customer_id: 'cust-1', status: 'CANCELLED' }],
+      payment_transactions: [
+        refund('r-late', { amount: 200000, status: 'SUCCESS', created_at: '2026-10-31T08:00:00Z' }),
+        refund('r-vnpay', { payment_method: 'VNPAY', amount: 300000 }),
+        refund('r-failed', { status: 'FAILED' }),
+        refund('r-reversed', { status: 'SUCCESS' }),
+        refund('rev-1', { transaction_type: 'REVERSAL', status: 'SUCCESS', related_transaction_id: 'r-reversed' }),
+        refund('deposit', { transaction_type: 'DEPOSIT', status: 'SUCCESS' }),
+        refund('r-other', { agreement_id: 'ag-khac' }),
+      ],
+    });
+    const service = new RentalAgreementsService(mock.supabaseService as any, mock.promotionsService as any, mock.customersService as any);
+
+    const detail = await service.findOne('ag-r', { role: 'CUSTOMER', profile: { id: 'cust-1' } });
+    assert.deepEqual(detail.refunds, [
+      { transaction_id: 'r-vnpay', amount: 300000, payment_method: 'VNPAY', status: 'PENDING' },
+      { transaction_id: 'r-late', amount: 200000, payment_method: 'CASH', status: 'SUCCESS' },
+    ]);
+  });
   it('enforces booking permissions: CUSTOMER books only for self online, STAFF only at own branch (AGREEMENT-01)', async () => {
     const mock = createMockSupabase();
     const service = new RentalAgreementsService(
@@ -1973,6 +1998,25 @@ describe('RentalAgreementsService', () => {
       assert.equal(res.refund_amount, 300000);
       assert.equal(res.price_difference, -300000);
       assert.deepEqual(refundsOf(mock).map((r: any) => [r.amount, r.status]), [[300000, 'PENDING']]);
+    });
+
+    it('[NV-03] phần dư hoàn về đúng nơi đã thu: hết phần VNPAY rồi mới tới tiền mặt', async () => {
+      const mock = paidGroup();
+      Object.assign(mock.db.payment_transactions[0], { payment_method: 'VNPAY' });
+      Object.assign(mock.db.payment_transactions[1], { payment_method: 'CASH' });
+      const lines = () =>
+        refundsOf(mock).map((r: any) => [r.amount, r.payment_method, r.refund_source_transaction_id ?? null, r.status]);
+
+      const first = await svc(mock).modifyBooking('ag-g', { items: keep(1, 2, 3, 4) });
+      assert.equal(first.refund_amount, 300000);
+      assert.deepEqual(lines(), [[300000, 'VNPAY', 'tx-dep', 'PENDING']]);
+
+      // Khoản cọc VNPAY chỉ còn 150.000 đ chưa hứa hoàn
+      await svc(mock).cancelBooking('ag-g', 'Đổi lịch', 'COMPANY_FAULT');
+      assert.deepEqual(lines().slice(1), [
+        [150000, 'VNPAY', 'tx-dep', 'PENDING'],
+        [1050000, 'CASH', null, 'PENDING'],
+      ]);
     });
 
     it('bỏ hai xe liên tiếp: mỗi lần chỉ hoàn đúng phần của xe vừa bỏ', async () => {
