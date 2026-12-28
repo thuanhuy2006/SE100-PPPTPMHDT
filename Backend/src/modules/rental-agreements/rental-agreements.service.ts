@@ -1872,6 +1872,18 @@ export class RentalAgreementsService {
         'Không thể hủy hợp đồng khi xe đã được giao cho khách',
       );
     }
+    // Hủy do hết hạn giữ chỗ (job định kỳ) chỉ áp dụng cho đơn còn chờ cọc và đã quá hạn.
+    // Job đọc danh sách trước rồi mới hủy từng đơn: nếu khách vừa trả cọc (VNPAY / quầy) trong lúc đó,
+    // đơn đã CONFIRMED thì không được hủy với lý do DEPOSIT_EXPIRED (lý do này không hoàn cọc).
+    const isDepositExpiry = effectiveCancelReason === 'DEPOSIT_EXPIRED';
+    if (isDepositExpiry) {
+      const expiresAt = agreement.booking_expires_at ? new Date(agreement.booking_expires_at).getTime() : NaN;
+      if (agreement.status !== 'PENDING_DEPOSIT' || !(expiresAt <= Date.now())) {
+        throw new ConflictException(
+          `Hợp đồng '${agreementId}' không còn chờ cọc quá hạn (trạng thái '${agreement.status}'), không hủy do hết hạn giữ chỗ`,
+        );
+      }
+    }
 
     // Hoàn tiền: tính theo số tiền khách THỰC SỰ đã trả (cọc + tiền thuê, trừ phần đã đảo / đã hoàn).
     // - Lý do được hoàn (khách tự huỷ đúng hạn, lỗi công ty): hoàn toàn bộ.
@@ -1890,7 +1902,10 @@ export class RentalAgreementsService {
         op: 'update',
         table: 'rental_agreements',
         label: 'cancel agreement',
-        match: { agreement_id: agreementId, status: { in: ['PENDING_DEPOSIT', 'CONFIRMED'] } },
+        match: {
+          agreement_id: agreementId,
+          status: isDepositExpiry ? 'PENDING_DEPOSIT' : { in: ['PENDING_DEPOSIT', 'CONFIRMED'] },
+        },
         min_rows: 1,
         values: {
           status: 'CANCELLED',
