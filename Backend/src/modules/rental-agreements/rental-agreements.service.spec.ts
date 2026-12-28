@@ -6,7 +6,13 @@ import {
   NotFoundException,
   NotImplementedException,
   ServiceUnavailableException,
+  UnauthorizedException,
 } from '@nestjs/common';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
+import { ModifyBookingDto } from './dto/modify-booking.dto';
+import { ExcludeAgreementGuard } from './exclude-agreement.guard';
+import { RentalAgreementsController } from './rental-agreements.controller';
 import { RentalAgreementsService } from './rental-agreements.service';
 
 function createMockSupabase(initialState?: Partial<Record<string, any[]>>) {
@@ -1911,6 +1917,257 @@ describe('RentalAgreementsService', () => {
       assert.equal(mock.db.rental_agreements[0].expected_return_at, '2026-11-12T01:00:00Z');
     });
   });
+  describe('[NV-02] sửa số xe mà giữ nguyên các xe còn lại', () => {
+    const svc = (mock: ReturnType<typeof createMockSupabase>, client?: any) =>
+      new RentalAgreementsService(
+        client ? ({ getClient: () => client } as any) : (mock.supabaseService as any),
+        mock.promotionsService as any,
+        mock.customersService as any,
+      );
+    const N = [1, 2, 3, 4, 5];
+    /** Đơn 5 xe Vision, 2 ngày, giá chốt 150.000 đ/ngày, đã trả đủ 1.500.000 đ. Giá niêm yết nay là 180.000 đ. */
+    const paidGroup = (extra: any = {}) => {
+      const mock = createMockSupabase({
+        promotions: [],
+        vehicles: N.map((n) => ({
+          vehicle_id: `v-${n}`, model_id: 'm-vision', current_branch_id: 'bA', license_plate: `49-B1 00${n}`, odometer: 100,
+          last_maintenance_odo: 0, maintenance_interval_km: 5000, insurance_expiry_date: '2027-12-31', status: 'RESERVED',
+        })),
+        rental_agreements: [
+          {
+            agreement_id: 'ag-g', customer_id: 'cust-1', pickup_branch_id: 'bA', return_branch_id: 'bA',
+            expected_pickup_at: '2026-11-10T01:00:00Z', expected_return_at: '2026-11-12T01:00:00Z',
+            total_rental_amount: 1500000, discount_amount: 0, deposit_amount: 450000, remaining_amount: 0,
+            payment_status: 'FULLY_PAID', status: 'CONFIRMED', lock_version: 3, ...extra,
+          },
+        ],
+        rental_agreement_items: N.map((n) => ({
+          item_id: `it-${n}`, agreement_id: 'ag-g', model_id: 'm-vision', vehicle_id: `v-${n}`, daily_price: 150000,
+          rental_days: 2, status: 'RESERVED', accessories: [{ name: 'Mũ bảo hiểm', quantity: n }],
+        })),
+        payment_transactions: [
+          { transaction_id: 'tx-dep', agreement_id: 'ag-g', transaction_type: 'DEPOSIT', amount: 450000, status: 'SUCCESS' },
+          { transaction_id: 'tx-rent', agreement_id: 'ag-g', transaction_type: 'RENTAL_PAYMENT', amount: 1050000, status: 'SUCCESS' },
+        ],
+      });
+      mock.db.vehicle_models.find((m) => m.model_id === 'm-vision')!.daily_rent_price = 180000;
+      return mock;
+    };
+    const keep = (...ns: number[]) => ns.map((n) => ({ item_id: `it-${n}`, model_id: 'm-vision' }));
+    const refundsOf = (mock: any) => mock.db.payment_transactions.filter((t: any) => t.transaction_type === 'REFUND');
+
+    it('bỏ 1 trong 5 xe đã trả đủ: 4 xe kia giữ xe, giá, phụ kiện; xe bỏ được nhả và phần dư chờ hoàn', async () => {
+      const mock = paidGroup();
+      const res = await svc(mock).modifyBooking('ag-g', { items: keep(1, 2, 3, 4) });
+
+      assert.deepEqual(
+        mock.db.rental_agreement_items.map((i) => [i.item_id, i.status, i.vehicle_id, i.daily_price, i.accessories[0].quantity]),
+        [
+          ...[1, 2, 3, 4].map((n) => [`it-${n}`, 'RESERVED', `v-${n}`, 150000, n]),
+          ['it-5', 'CANCELLED', null, 150000, 5],
+        ],
+      );
+      assert.deepEqual(mock.db.vehicles.map((v) => v.status), ['RESERVED', 'RESERVED', 'RESERVED', 'RESERVED', 'AVAILABLE']);
+      assert.equal(res.total_rental_amount, 1200000);
+      assert.equal(res.remaining_amount, 0);
+      assert.equal(res.refund_amount, 300000);
+      assert.equal(res.price_difference, -300000);
+      assert.deepEqual(refundsOf(mock).map((r: any) => [r.amount, r.status]), [[300000, 'PENDING']]);
+    });
+
+    it('bỏ hai xe liên tiếp: mỗi lần chỉ hoàn đúng phần của xe vừa bỏ', async () => {
+      const mock = paidGroup();
+      await svc(mock).modifyBooking('ag-g', { items: keep(1, 2, 3, 4) });
+      const second = await svc(mock).modifyBooking('ag-g', { items: keep(1, 2, 3) });
+      assert.equal(second.price_difference, -300000);
+      assert.equal(second.refund_amount, 300000);
+      assert.equal(second.remaining_amount, 0);
+      assert.deepEqual(refundsOf(mock).map((r: any) => r.amount), [300000, 300000]);
+    });
+
+    it('mới trả cọc mà bỏ gần hết xe: tiền cọc vượt giá mới thì phần dư chờ hoàn', async () => {
+      const mock = paidGroup({ payment_status: 'DEPOSITED', remaining_amount: 1050000 });
+      mock.db.payment_transactions.pop();
+      const res = await svc(mock).modifyBooking('ag-g', { items: keep(1) });
+      assert.deepEqual([res.total_rental_amount, res.remaining_amount, res.refund_amount], [300000, 0, 150000]);
+      assert.equal(mock.db.rental_agreements[0].payment_status, 'FULLY_PAID');
+    });
+
+    it('chỉ bớt xe thì không bị từ chối dù trạm hết xe trống hay khách không còn đủ điều kiện đặt', async () => {
+      const mock = paidGroup();
+      mock.db.vehicles[0].status = 'MAINTENANCE';
+      mock.db.vehicles[1].status = 'MAINTENANCE';
+      mock.db.customers[0].kyc_status = 'PENDING';
+      const res = await svc(mock).modifyBooking('ag-g', { items: keep(1, 2, 3, 4) });
+      assert.equal(res.refund_amount, 300000);
+    });
+
+    it('thêm xe vẫn phải còn chỗ, và xe thêm tính theo giá hiện tại', async () => {
+      const mock = paidGroup();
+      const add = { items: [...keep(1, 2, 3, 4, 5), { model_id: 'm-vision' }] };
+      await assert.rejects(() => svc(mock).modifyBooking('ag-g', add), ConflictException);
+
+      mock.db.vehicles.push({ ...mock.db.vehicles[0], vehicle_id: 'v-6', status: 'AVAILABLE' });
+      const res = await svc(mock).modifyBooking('ag-g', add);
+      assert.equal(res.total_rental_amount, 1500000 + 180000 * 2);
+      assert.equal(res.remaining_amount, 360000);
+      const added = mock.db.rental_agreement_items[5];
+      assert.deepEqual([added.daily_price, added.vehicle_id, added.status], [180000, null, 'RESERVED']);
+    });
+
+    it('đổi dòng một xe: xe đó lấy giá mới và nhả xe cũ, các xe khác giữ nguyên', async () => {
+      const mock = paidGroup();
+      mock.db.vehicles.push({ ...mock.db.vehicles[0], vehicle_id: 'v-ab', model_id: 'm-airblade', status: 'AVAILABLE' });
+      await svc(mock).modifyBooking('ag-g', { items: [{ item_id: 'it-1', model_id: 'm-airblade' }, ...keep(2, 3, 4, 5)] });
+      const [first, second] = mock.db.rental_agreement_items;
+      assert.deepEqual([first.model_id, first.daily_price, first.vehicle_id], ['m-airblade', 200000, null]);
+      assert.deepEqual([second.daily_price, second.vehicle_id], [150000, 'v-2']);
+      assert.equal(mock.db.vehicles[0].status, 'AVAILABLE');
+    });
+
+    it('chỉ đổi ngày: tổng tiền tính theo đơn giá đã chốt, và trả đủ rồi rút ngắn thì có khoản chờ hoàn', async () => {
+      const mock = paidGroup();
+      const res = await svc(mock).modifyBooking('ag-g', { expected_return_at: '2026-11-11T01:00:00Z' });
+      assert.equal(res.total_rental_amount, 150000 * 5);
+      assert.equal(res.refund_amount, 750000);
+      assert.equal(mock.db.rental_agreement_items[0].vehicle_id, 'v-1');
+    });
+
+    it.each([
+      ['hạng mục không thuộc đơn', [{ item_id: 'it-la', model_id: 'm-vision' }]],
+      ['hạng mục bị lặp', [{ item_id: 'it-1', model_id: 'm-vision' }, { item_id: 'it-1', model_id: 'm-vision' }]],
+      ['bỏ hết xe', []],
+    ])('400 khi %s', async (_name, items) => {
+      const mock = paidGroup();
+      await assert.rejects(() => svc(mock).modifyBooking('ag-g', { items }), BadRequestException);
+      assert.equal(mock.db.rental_agreements[0].total_rental_amount, 1500000);
+    });
+
+    it('xem trước trả đúng số tiền của lần lưu và không ghi gì', async () => {
+      const mock = paidGroup();
+      const before = JSON.stringify(mock.db);
+      const dto = { items: keep(1, 2, 3, 4) };
+      const { message: _p, ...preview } = await svc(mock).previewModifyBooking('ag-g', dto);
+      assert.equal(JSON.stringify(mock.db), before);
+      const { message: _m, ...saved } = await svc(mock).modifyBooking('ag-g', dto);
+      assert.deepEqual(preview, saved);
+    });
+
+    it('xem trước cũng chỉ dành cho chủ đơn và nhân viên đúng trạm', async () => {
+      await assert.rejects(
+        () => svc(paidGroup()).previewModifyBooking('ag-g', {}, { role: 'CUSTOMER', profile: { id: 'cust-2' } }),
+        ForbiddenException,
+      );
+    });
+
+    it('đơn vừa bị người khác đổi thì trả 409, không ghi đè', async () => {
+      const mock = paidGroup();
+      const plans: any[] = [];
+      const client = {
+        ...mock.supabaseService.getClient(),
+        rpc: async (fn: string, args: any) => {
+          plans.push({ fn, ops: args.p_ops });
+          return { data: null, error: { message: 'WRITE_PLAN_GUARD: modify booking on rental_agreements matched 0 row(s)' } };
+        },
+      };
+      await assert.rejects(() => svc(mock, client).modifyBooking('ag-g', { items: keep(1, 2, 3, 4) }), ConflictException);
+      assert.equal(plans[0].ops[0].match.lock_version, 3);
+      // Không có chỗ nào cần kiểm tra thì không gọi RPC đặt xe (hàm đó từ chối danh sách rỗng)
+      assert.equal(plans[0].fn, 'fn_apply_write_plan');
+    });
+
+    it('đơn tại quầy chưa trả gì: bỏ bớt xe thì vẫn phải thu đủ phần còn lại lúc giao', async () => {
+      const mock = paidGroup({ payment_status: 'UNPAID', deposit_amount: 0, remaining_amount: 1500000 });
+      mock.db.payment_transactions.length = 0;
+      const res = await svc(mock).modifyBooking('ag-g', { items: keep(1, 2, 3, 4) });
+      assert.deepEqual([res.deposit_amount, res.remaining_amount, res.refund_amount], [0, 1200000, 0]);
+    });
+
+    it('xe thêm không chọn phụ kiện thì có bộ phụ kiện mặc định như lúc đặt', async () => {
+      const mock = paidGroup();
+      mock.db.vehicles.push({ ...mock.db.vehicles[0], vehicle_id: 'v-6', status: 'AVAILABLE' });
+      await svc(mock).modifyBooking('ag-g', { items: [...keep(1, 2, 3, 4, 5), { model_id: 'm-vision' }] });
+      assert.deepEqual(mock.db.rental_agreement_items[5].accessories.map((a: any) => a.name), ['Mũ bảo hiểm', 'Áo mưa', 'Giá đỡ điện thoại']);
+    });
+
+    it('đổi ngày đúng lúc đơn vừa bị người khác đổi: báo tải lại, không báo hết xe', async () => {
+      const mock = paidGroup();
+      const client = {
+        ...mock.supabaseService.getClient(),
+        rpc: async () => ({ data: null, error: { message: 'WRITE_PLAN_GUARD: modify booking on rental_agreements matched 0 row(s), expected at least 1' } }),
+      };
+      await assert.rejects(
+        () => svc(mock, client).modifyBooking('ag-g', { expected_return_at: '2026-11-13T01:00:00Z' }),
+        (err: any) => err instanceof ConflictException && /tải lại/.test(err.message),
+      );
+    });
+
+    it('DTO: từ chối danh sách xe rỗng và item_id không phải UUID', async () => {
+      const uuid = '11111111-1111-4111-8111-111111111111';
+      const failed = async (items: any[]) =>
+        (await validate(plainToInstance(ModifyBookingDto, { items }))).length > 0;
+      assert.equal(await failed([]), true);
+      assert.equal(await failed([{ model_id: uuid, item_id: 'abc' }]), true);
+      assert.equal(await failed([{ model_id: uuid, item_id: uuid }]), false);
+      assert.equal(await failed([{ model_id: uuid }]), false);
+    });
+
+    it('quá giờ hẹn nhận xe: khách không tự sửa được để lấy lại cọc, nhân viên thì được', async () => {
+      const late = { expected_pickup_at: '2026-09-30T01:00:00Z', expected_return_at: '2026-10-02T01:00:00Z' };
+      const mock = paidGroup(late);
+      const customer = { role: 'CUSTOMER', profile: { id: 'cust-1' } };
+      await assert.rejects(() => svc(mock).modifyBooking('ag-g', { items: keep(1) }, customer), BadRequestException);
+      const staff = { role: 'STAFF', branch_id: 'bA' } as any;
+      assert.equal((await svc(mock).modifyBooking('ag-g', { items: keep(1, 2, 3, 4) }, staff)).refund_amount, 300000);
+    });
+  });
+
+  describe('[FIX-07] kiểm tra chỗ trống khi đang sửa đơn', () => {
+    const PICKUP = '2026-11-10T01:00:00Z';
+    const RETURN = '2026-11-12T01:00:00Z';
+    /** Trạm bA chỉ có 1 xe Vision, và chính đơn này đang giữ. */
+    const controller = () => {
+      const mock = createMockSupabase({
+        rental_agreements: [
+          {
+            agreement_id: 'ag-1', customer_id: 'cust-1', pickup_branch_id: 'bA', return_branch_id: 'bA',
+            expected_pickup_at: PICKUP, expected_return_at: RETURN, status: 'CONFIRMED',
+          },
+        ],
+        rental_agreement_items: [{ item_id: 'it-1', agreement_id: 'ag-1', model_id: 'm-vision', vehicle_id: null, status: 'RESERVED' }],
+      });
+      return new RentalAgreementsController(
+        new RentalAgreementsService(
+          mock.supabaseService as any,
+          mock.promotionsService as any,
+          mock.customersService as any,
+        ),
+      );
+    };
+    const check = (excludeAgreementId?: string, user?: any) =>
+      controller().checkAvailability('bA', 'm-vision', PICKUP, RETURN, 1, excludeAgreementId, user);
+
+    it('không loại trừ thì đơn của mình vẫn chiếm chỗ; chủ đơn và nhân viên đúng trạm loại trừ được', async () => {
+      assert.equal((await check()).remainingSlots, 0);
+      assert.equal((await check('ag-1', { role: 'CUSTOMER', profile: { id: 'cust-1' } })).remainingSlots, 1);
+      assert.equal((await check('ag-1', { role: 'STAFF', branch_id: 'bA' })).remainingSlots, 1);
+    });
+
+    it('khách khác hoặc nhân viên trạm khác bị 403, đơn không tồn tại trả 404', async () => {
+      await assert.rejects(() => check('ag-1', { role: 'CUSTOMER', profile: { id: 'cust-2' } }), ForbiddenException);
+      await assert.rejects(() => check('ag-1', { role: 'STAFF', branch_id: 'bB' }), ForbiddenException);
+      await assert.rejects(() => check('ag-la', { role: 'ADMIN' }), NotFoundException);
+    });
+
+    it('chỉ đòi đăng nhập khi có tham số loại trừ, kể cả khi trình duyệt còn giữ token cũ', async () => {
+      const guard = new ExcludeAgreementGuard({} as any, {} as any);
+      const ctx = (query: any, headers: any = {}) =>
+        ({ switchToHttp: () => ({ getRequest: () => ({ query, headers }) }) }) as any;
+      assert.equal(await guard.canActivate(ctx({}, { authorization: 'Bearer het-han' })), true);
+      await assert.rejects(async () => guard.canActivate(ctx({ excludeAgreementId: 'ag-1' })), UnauthorizedException);
+    });
+  });
+
   describe('BE1-23: cancelling a deposited booking gives the promotion use back; extend message is honest', () => {
     const svc = (mock: ReturnType<typeof createMockSupabase>) =>
       new RentalAgreementsService(mock.supabaseService as any, mock.promotionsService as any, mock.customersService as any);

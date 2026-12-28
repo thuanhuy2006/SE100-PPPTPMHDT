@@ -31,6 +31,9 @@ describe('OperationsService (Field Inspection & Turnover)', () => {
   let agreementItems: any[];
   let vehiclesById: Record<string, any>;
   let conflictingVehicleItems: any[];
+  let customer: any;
+  let unpaidDebts: any[];
+  let lockVersion: number | undefined;
   let rpcCalls: any[] = [];
   let storageMock: any;
 
@@ -38,6 +41,22 @@ describe('OperationsService (Field Inspection & Turnover)', () => {
     currentAgreementStatus = 'CONFIRMED';
     currentRemainingAmount = 0;
     conflictingVehicleItems = [];
+    lockVersion = undefined;
+    unpaidDebts = [];
+    customer = {
+      customer_id: 'cust-1',
+      kyc_status: 'PRE_VERIFIED',
+      is_restricted: false,
+      id_type: 'CCCD',
+      id_number: '079200000001',
+      id_front_image_url: 'front.jpg',
+      id_back_image_url: 'back.jpg',
+      date_of_birth: '1995-01-01',
+      license_number: '790000000001',
+      license_class: 'A',
+      license_expiry_date: '2099-12-31',
+      license_image_url: 'gplx.jpg',
+    };
     agreementItems = [
       {
         item_id: 'item-1',
@@ -133,7 +152,9 @@ describe('OperationsService (Field Inspection & Turnover)', () => {
                         payment_status: currentRemainingAmount === 0 ? 'FULLY_PAID' : 'DEPOSITED',
                         customer_id: 'cust-1',
                         return_branch_id: 'branch-1',
-                        expected_return_at: new Date(Date.now() + 86400000).toISOString(),
+                        lock_version: lockVersion,
+                        expected_pickup_at: '2099-03-01T02:00:00.000Z',
+                        expected_return_at: '2099-03-03T02:00:00.000Z',
                         pickup_branch_id: 'branch-1',
                         rental_agreement_items: agreementItems,
                       },
@@ -166,6 +187,37 @@ describe('OperationsService (Field Inspection & Turnover)', () => {
                     error: vehiclesById[id] ? null : { message: 'not found' },
                   }),
                 })),
+              }),
+            };
+          }
+
+          if (table === 'customers') {
+            return {
+              select: () => ({
+                eq: () => ({ single: () => Promise.resolve({ data: customer, error: null }) }),
+              }),
+            };
+          }
+
+          if (table === 'receivable_debts') {
+            return {
+              select: () => ({
+                eq: () => ({ eq: () => Promise.resolve({ data: unpaidDebts, error: null }) }),
+              }),
+            };
+          }
+
+          if (table === 'vehicle_models') {
+            return {
+              select: () => ({
+                in: () =>
+                  Promise.resolve({
+                    data: [
+                      { model_id: 'model-1', model_name: 'Vision', displacement: 110, vehicle_type: 'SCOOTER' },
+                      { model_id: 'model-big', model_name: 'Winner X', displacement: 150, vehicle_type: 'MANUAL_CLUTCH' },
+                    ].filter((m) => agreementItems.some((i) => i.model_id === m.model_id)),
+                    error: null,
+                  }),
               }),
             };
           }
@@ -248,6 +300,7 @@ describe('OperationsService (Field Inspection & Turnover)', () => {
         service.checkoutAgreement(
           {
             agreement_id: 'agr-1',
+            originals_verified: true,
             items: [
               {
                 item_id: 'item-1',
@@ -269,6 +322,7 @@ describe('OperationsService (Field Inspection & Turnover)', () => {
     it('Bàn giao xe thành công trong MỘT fn_apply_write_plan kèm đủ 4 ảnh storage path & chữ ký hai bên', async () => {
       const dto = {
         agreement_id: 'agr-1',
+        originals_verified: true,
         customer_signature: 'agr-1/item-1/checkout/customer_sig.png',
         staff_signature: 'agr-1/item-1/checkout/staff_sig.png',
         items: [
@@ -322,6 +376,7 @@ describe('OperationsService (Field Inspection & Turnover)', () => {
         service.checkoutAgreement(
           {
             agreement_id: 'agr-1',
+            originals_verified: true,
             items: [
               {
                 item_id: 'item-1',
@@ -342,6 +397,7 @@ describe('OperationsService (Field Inspection & Turnover)', () => {
         service.checkoutAgreement(
           {
             agreement_id: 'agr-1',
+            originals_verified: true,
             items: [
               {
                 item_id: 'item-1',
@@ -364,6 +420,7 @@ describe('OperationsService (Field Inspection & Turnover)', () => {
         service.checkoutAgreement(
           {
             agreement_id: 'agr-1',
+            originals_verified: true,
             items: [
               {
                 item_id: 'item-1',
@@ -386,6 +443,7 @@ describe('OperationsService (Field Inspection & Turnover)', () => {
         service.checkoutAgreement(
           {
             agreement_id: 'agr-1',
+            originals_verified: true,
             items: [
               {
                 item_id: 'item-1',
@@ -407,6 +465,7 @@ describe('OperationsService (Field Inspection & Turnover)', () => {
       await service.checkoutAgreement(
         {
           agreement_id: 'agr-1',
+          originals_verified: true,
           items: [
             {
               item_id: 'item-1',
@@ -428,7 +487,7 @@ describe('OperationsService (Field Inspection & Turnover)', () => {
 
     it('[BE2-12] Danh sách xe rỗng trả 400 và không ghi gì vào DB', async () => {
       await expect(
-        service.checkoutAgreement({ agreement_id: 'agr-1', items: [] } as any, 'staff-1'),
+        service.checkoutAgreement({ agreement_id: 'agr-1', originals_verified: true, items: [] } as any, 'staff-1'),
       ).rejects.toThrow(BadRequestException);
 
       expect(rpcCalls).toHaveLength(0);
@@ -447,6 +506,7 @@ describe('OperationsService (Field Inspection & Turnover)', () => {
         service.checkoutAgreement(
           {
             agreement_id: 'agr-1',
+            originals_verified: true,
             items: [
               {
                 item_id: 'item-1',
@@ -468,6 +528,7 @@ describe('OperationsService (Field Inspection & Turnover)', () => {
         service.checkoutAgreement(
           {
             agreement_id: 'agr-1',
+            originals_verified: true,
             items: [
               {
                 item_id: 'item-1',
@@ -489,6 +550,7 @@ describe('OperationsService (Field Inspection & Turnover)', () => {
         service.checkoutAgreement(
           {
             agreement_id: 'agr-1',
+            originals_verified: true,
             items: [
               {
                 item_id: 'item-1',
@@ -510,6 +572,7 @@ describe('OperationsService (Field Inspection & Turnover)', () => {
         service.checkoutAgreement(
           {
             agreement_id: 'agr-1',
+            originals_verified: true,
             items: [
               {
                 item_id: 'item-1',
@@ -523,6 +586,108 @@ describe('OperationsService (Field Inspection & Turnover)', () => {
         ),
       ).rejects.toThrow(BadRequestException);
       expect(rpcCalls).toHaveLength(0);
+    });
+
+    describe('[NV-02] Giấy tờ gốc, điều kiện thuê và bảo hiểm lúc giao', () => {
+      const checkout = (over: any = {}) =>
+        service.checkoutAgreement(
+          {
+            agreement_id: 'agr-1',
+            originals_verified: true,
+            items: [
+              {
+                item_id: 'item-1',
+                vehicle_id: 'veh-1',
+                checkout_odometer: 12500,
+                checkout_photos: FOUR_CHECKOUT_PHOTOS,
+              },
+            ],
+            ...over,
+          } as any,
+          'staff-1',
+        );
+
+      it.each([undefined, false])('chưa tick đã xem bản gốc (%s) → 400, không ghi gì', async (originals_verified) => {
+        await expect(checkout({ originals_verified })).rejects.toThrow(/bản gốc/);
+        expect(rpcCalls).toHaveLength(0);
+      });
+
+      it('DTO từ chối khi thiếu originals_verified hoặc gửi false', async () => {
+        const errorsFor = async (over: any) =>
+          (
+            await validate(
+              plainToInstance(CheckoutAgreementDto, {
+                agreement_id: '11111111-1111-4111-8111-111111111111',
+                items: [
+                  {
+                    item_id: '22222222-2222-4222-8222-222222222222',
+                    checkout_odometer: 1000,
+                    checkout_photos: FOUR_CHECKOUT_PHOTOS,
+                  },
+                ],
+                ...over,
+              }),
+            )
+          ).map((e) => e.property);
+        expect(await errorsFor({})).toEqual(['originals_verified']);
+        expect(await errorsFor({ originals_verified: false })).toEqual(['originals_verified']);
+        expect(await errorsFor({ originals_verified: true })).toEqual([]);
+      });
+
+      it('ghi người và giờ đối chiếu, chuyển hồ sơ khách thành ORIGINAL_VERIFIED trong cùng một lần ghi', async () => {
+        await checkout();
+        expect(rpcCalls).toHaveLength(1);
+        const ops = rpcCalls[0].ops;
+        expect(ops[0].values).toMatchObject({
+          originals_verified_at: expect.any(String),
+          originals_verified_by: 'staff-1',
+        });
+        expect(ops.find((o: any) => o.table === 'customers')).toMatchObject({
+          op: 'update',
+          match: { customer_id: 'cust-1' },
+          min_rows: 1,
+          values: { kyc_status: 'ORIGINAL_VERIFIED' },
+        });
+      });
+
+      it('khách có hồ sơ PENDING: xem bản gốc tại quầy thì giao được', async () => {
+        customer.kyc_status = 'PENDING';
+        await expect(checkout()).resolves.toMatchObject({ success: true });
+      });
+
+      it.each([
+        ['bằng lái hết hạn trước ngày trả', () => (customer.license_expiry_date = '2099-03-02'), /GPLX hết hạn/],
+        ['khách đang bị khóa quyền thuê', () => (customer.is_restricted = true), /hạn chế/],
+        ['khách còn công nợ', () => unpaidDebts.push({ debt_id: 'debt-1' }), /công nợ/],
+        ['bằng A1 mới không lái được xe 150cc', () => {
+          customer.license_class = 'A1';
+          customer.license_issue_date = '2025-06-01';
+          agreementItems[0].model_id = 'model-big';
+          vehiclesById['veh-1'].model_id = 'model-big';
+        }, /125cc/],
+        ['hồ sơ thiếu số CCCD/hộ chiếu', () => (customer.id_number = null), /CCCD\/Hộ chiếu/],
+      ])('đã tick vẫn từ chối: %s', async (_name, arrange, message) => {
+        arrange();
+        await expect(checkout()).rejects.toThrow(message);
+        expect(rpcCalls).toHaveLength(0);
+      });
+
+      it('bảo hiểm xe hết hạn trước ngày trả dự kiến → 400, nêu biển số', async () => {
+        Object.assign(vehiclesById['veh-1'], { license_plate: '59A1-12345', insurance_expiry_date: '2099-03-02' });
+        await expect(checkout()).rejects.toThrow(/59A1-12345/);
+        expect(rpcCalls).toHaveLength(0);
+      });
+
+      it('bảo hiểm còn hạn qua ngày trả dự kiến → giao được', async () => {
+        Object.assign(vehiclesById['veh-1'], { license_plate: '59A1-12345', insurance_expiry_date: '2099-03-03' });
+        await expect(checkout()).resolves.toMatchObject({ success: true });
+      });
+
+      it('chỉ ghi khi hợp đồng chưa đổi kể từ lúc đọc (lock_version)', async () => {
+        lockVersion = 7;
+        await checkout();
+        expect(rpcCalls[0].ops[0].match).toEqual({ agreement_id: 'agr-1', status: 'CONFIRMED', lock_version: 7 });
+      });
     });
 
     it('[BE2-12 & BE2-23] DTO @ValidateNested bắt lỗi mảng rỗng, thiếu 4 ảnh và phần tử lồng nhau không hợp lệ', async () => {
