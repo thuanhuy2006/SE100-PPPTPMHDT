@@ -55,4 +55,39 @@ describe('AuthService.registerCustomer duplicate check', () => {
     expect(verify).toHaveBeenCalledWith('a@example.com', 'REGISTER', '000000');
     expect(createUser).not.toHaveBeenCalled();
   });
+
+  it('trả hạng bằng lái vừa đăng ký trong hồ sơ người dùng', async () => {
+    const chain: any = {
+      select: () => chain,
+      or: () => chain,
+      limit: () => Promise.resolve({ data: [], error: null }),
+      insert: (row: any) => ({
+        select: () => ({
+          single: () => Promise.resolve({ data: { customer_id: 'c-1', ...row }, error: null }),
+        }),
+      }),
+    };
+    const client = {
+      from: () => chain,
+      auth: {
+        admin: {
+          createUser: () => Promise.resolve({ data: { user: { id: 'u-1' } }, error: null }),
+        },
+        signInWithPassword: () => Promise.resolve({ data: { session: null }, error: null }),
+      },
+    };
+    const service = new AuthService(
+      { getClient: () => client } as any,
+      { get: () => null } as any,
+      { verify: () => Promise.resolve() } as any,
+    );
+
+    const { user } = await service.registerCustomer({
+      ...dto,
+      licenseClass: 'A',
+      licenseNumber: 'GPLX-TEST',
+    } as any);
+
+    expect(user.licenseClass).toBe('A');
+  });
 });
