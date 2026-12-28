@@ -661,6 +661,38 @@ describe('PaymentsService (Cash, Transfer, VNPAY & Hardening – BE2-13, 14, 19,
       ]);
     });
 
+    it('cọc VNPAY bằng link cũ sau khi đơn được sửa: không xác nhận cọc, ghi nhận đã thu và tạo phiếu chờ hoàn', async () => {
+      // Khách mở link cọc 150.000 rồi thêm xe, cọc của đơn thành 210.000; sau đó mới trả link cũ
+      agreementRow.deposit_amount = 210000;
+      const ipn = await service.handleVnPayIpn(
+        signedCallback({ vnp_Amount: '15000000', vnp_ResponseCode: '00', vnp_TxnRef: 'txn-123' }),
+      );
+      expect(ipn.RspCode).toBe('00');
+      expect(rpcCalls).toHaveLength(1);
+      const ops = rpcCalls[0].ops;
+      expect(ops.some((o: any) => o.table === 'rental_agreements')).toBe(false);
+      expect(ops[0]).toMatchObject({ table: 'payment_transactions', values: expect.objectContaining({ status: 'SUCCESS' }) });
+      expect(ops[1]).toMatchObject({
+        op: 'insert',
+        table: 'payment_transactions',
+        values: expect.objectContaining({
+          transaction_type: 'REFUND',
+          amount: 150000,
+          status: 'PENDING',
+          refund_source_transaction_id: 'txn-123',
+        }),
+      });
+      expect(agreementRow.status).toBe('PENDING_DEPOSIT');
+    });
+
+    it('cọc VNPAY đúng số tiền cọc hiện tại vẫn xác nhận đơn như cũ', async () => {
+      const ipn = await service.handleVnPayIpn(
+        signedCallback({ vnp_Amount: '15000000', vnp_ResponseCode: '00', vnp_TxnRef: 'txn-123' }),
+      );
+      expect(ipn.RspCode).toBe('00');
+      expect(rpcCalls[0].ops.some((o: any) => o.table === 'rental_agreements' && o.values.status === 'CONFIRMED')).toBe(true);
+    });
+
     it('[BE2-21] Đụng độ đồng thời khi VNPAY tiền thuê về: đọc lại remaining_amount mới và tự hoàn phần thừa', async () => {
       txnRow = {
         transaction_id: 'txn-race',
