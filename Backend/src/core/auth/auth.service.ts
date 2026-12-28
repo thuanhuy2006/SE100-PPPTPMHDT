@@ -351,6 +351,8 @@ export class AuthService {
       role: 'CUSTOMER',
       type: 'CUSTOMER',
       idNumber: customerRecord.id_number,
+      // CSDL mặc định license_class = 'A1', nên chỉ trả hạng khi khách đã có số bằng lái
+      licenseClass: customerRecord.license_number ? customerRecord.license_class : undefined,
       licenseNumber: customerRecord.license_number,
       address: customerRecord.address,
     };
@@ -518,6 +520,8 @@ export class AuthService {
           role: 'CUSTOMER',
           type: 'CUSTOMER',
           idNumber: cust.id_number,
+          // CSDL mặc định license_class = 'A1', nên chỉ trả hạng khi khách đã có số bằng lái
+          licenseClass: cust.license_number ? cust.license_class : undefined,
           licenseNumber: cust.license_number,
           address: cust.address,
         },
