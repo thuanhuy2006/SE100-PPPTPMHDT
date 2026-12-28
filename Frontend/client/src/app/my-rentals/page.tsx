@@ -12,6 +12,8 @@ import { useToast } from '@/components/ToastProvider';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { cancelBooking, fetchMyAgreements, fetchMyDebts } from '@/services/api';
 import {
+  cancelNotice,
+  cancelResultText,
   currentItems,
   statusBadge,
   formatDateTime,
@@ -82,9 +84,12 @@ function RentalCard({ ag, onCancelled }: { ag: RentalAgreement; onCancelled: () 
   const handleCancel = async () => {
     setCancelling(true);
     try {
-      await cancelBooking(ag.agreement_id);
+      const result = await cancelBooking(ag.agreement_id);
       setConfirmingCancel(false);
-      toast.warning(tm.cancelledToast, tm.cancelledDesc(shortCode(ag.agreement_id)));
+      toast.warning(
+        tm.cancelledToast,
+        `${tm.cancelledDesc(shortCode(ag.agreement_id))} ${cancelResultText(result, t)}`.trim(),
+      );
       onCancelled();
     } catch (err: any) {
       toast.error(tm.cancelFailed, err?.message || tm.retryLater);
@@ -195,7 +200,8 @@ function RentalCard({ ag, onCancelled }: { ag: RentalAgreement; onCancelled: () 
 
         {canCancel && (
           confirmingCancel ? (
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center sm:justify-end gap-1.5">
+              <p className="basis-full text-xs text-rose-800">{cancelNotice(ag, t)}</p>
               <button
                 type="button"
                 disabled={cancelling}

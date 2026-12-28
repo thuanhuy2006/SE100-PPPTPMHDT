@@ -210,6 +210,20 @@ export const accountVi = {
     dateAria: (label: string) => `${label} – ngày (dd/mm/yyyy)`,
     timeAria: (label: string) => `${label} – giờ`,
   },
+  refund: {
+    title: 'Hoàn tiền',
+    vnpayPending: (money: string) => `Chờ hoàn ${money} qua VNPAY`,
+    vnpayDone: (money: string) => `VNPAY đã nhận lệnh hoàn ${money}, tiền về tài khoản theo lịch của ngân hàng`,
+    counterPending: (money: string) => `Đến quầy nhận lại ${money}`,
+    counterDone: (money: string) => `Đã hoàn ${money} tại quầy`,
+    cancelUnpaid: 'Đơn chưa cọc nên hủy không mất phí. Hủy rồi không khôi phục được.',
+    cancelOnTime:
+      'Hủy trước giờ hẹn nhận xe thì được hoàn toàn bộ số tiền đã trả. Tiền trả qua VNPAY được hoàn qua VNPAY, tiền trả tại quầy thì nhận lại tại quầy, sau khi nhân viên xử lý. Hủy rồi không khôi phục được.',
+    cancelLate: (deposit: string) =>
+      `Đã qua giờ hẹn nhận xe. Nếu hủy bây giờ, bạn mất tiền cọc ${deposit}. Hủy rồi không khôi phục được.`,
+    willRefund: (money: string) => `Bạn sẽ được hoàn ${money}.`,
+    forfeited: (money: string) => `Bạn mất tiền cọc ${money} vì hủy sau giờ hẹn nhận xe.`,
+  },
   myRentals: {
     tabs: { ALL: 'Tất cả', PENDING_DEPOSIT: 'Chờ cọc', CONFIRMED: 'Sắp nhận', CHECKED_OUT: 'Đang thuê', COMPLETED: 'Hoàn tất', CANCELLED: 'Đã hủy' } as Record<string, string>,
     cancelledToast: 'Đã hủy đơn thuê xe',
@@ -300,8 +314,6 @@ export const accountVi = {
     keep: 'Giữ lại',
     cancelOrder: 'Hủy đơn thuê',
     policyTitle: 'Chính sách hủy:',
-    policyBody:
-      ' hủy trước khi nhận xe được hoàn 100% tiền cọc đã thanh toán (đơn chưa cọc hủy miễn phí). Đơn đã nhận xe không thể hủy. Việc hủy không thể hoàn tác.',
     cancelledBanner: 'Đơn đã bị hủy.',
     reason: (r: string) => `Lý do: ${r}`,
     renterInfo: 'Thông tin người thuê',
@@ -678,6 +690,21 @@ export const accountEn: typeof accountVi = {
     dateAria: (label: string) => `${label} – date (dd/mm/yyyy)`,
     timeAria: (label: string) => `${label} – time`,
   },
+  refund: {
+    title: 'Refund',
+    vnpayPending: (money: string) => `${money} waiting to be refunded via VNPAY`,
+    vnpayDone: (money: string) =>
+      `VNPAY has received the ${money} refund. The money reaches your account on your bank's schedule`,
+    counterPending: (money: string) => `Collect your ${money} refund at the counter`,
+    counterDone: (money: string) => `${money} refunded at the counter`,
+    cancelUnpaid: 'No deposit has been paid, so cancelling is free. A cancelled booking cannot be restored.',
+    cancelOnTime:
+      'Cancel before the pickup time and you get back everything you have paid. Money paid via VNPAY is refunded via VNPAY, money paid at the counter is returned at the counter, once our staff process it. A cancelled booking cannot be restored.',
+    cancelLate: (deposit: string) =>
+      `The pickup time has passed. If you cancel now, you lose your ${deposit} deposit. A cancelled booking cannot be restored.`,
+    willRefund: (money: string) => `You will be refunded ${money}.`,
+    forfeited: (money: string) => `You lose your ${money} deposit because you cancelled after the pickup time.`,
+  },
   myRentals: {
     tabs: { ALL: 'All', PENDING_DEPOSIT: 'Awaiting deposit', CONFIRMED: 'Upcoming', CHECKED_OUT: 'On rental', COMPLETED: 'Completed', CANCELLED: 'Cancelled' },
     cancelledToast: 'Booking cancelled',
@@ -768,8 +795,6 @@ export const accountEn: typeof accountVi = {
     keep: 'Keep',
     cancelOrder: 'Cancel booking',
     policyTitle: 'Cancellation policy:',
-    policyBody:
-      ' cancelling before pickup refunds 100% of the deposit paid (bookings without a deposit cancel for free). Bookings already picked up cannot be cancelled. Cancellation cannot be undone.',
     cancelledBanner: 'This booking has been cancelled.',
     reason: (r: string) => `Reason: ${r}`,
     renterInfo: 'Renter information',

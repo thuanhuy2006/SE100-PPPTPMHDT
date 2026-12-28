@@ -13,6 +13,8 @@ import { useLanguage } from '@/i18n/LanguageContext';
 import { cancelBooking, getAgreementDetails, getInspection, startVnPayPayment } from '@/services/api';
 import { ExtendRentalModal, ModifyBookingModal } from '@/components/RentalChangeModals';
 import {
+  cancelNotice,
+  cancelResultText,
   currentItems,
   statusBadge,
   formatCancelReason,
@@ -20,6 +22,7 @@ import {
   formatDateTime,
   formatMmSs,
   formatMoney,
+  refundText,
   shortCode,
   useCountdown,
 } from '@/lib/rental-format';
@@ -425,9 +428,12 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
   const handleCancelOrder = async () => {
     setCancelling(true);
     try {
-      await cancelBooking(ag.agreement_id);
+      const result = await cancelBooking(ag.agreement_id);
       setConfirmingCancel(false);
-      toast.warning(td.cancelledToast, td.cancelledDesc(shortCode(ag.agreement_id)));
+      toast.warning(
+        td.cancelledToast,
+        `${td.cancelledDesc(shortCode(ag.agreement_id))} ${cancelResultText(result, t)}`.trim(),
+      );
       load();
     } catch (err: any) {
       toast.error(td.cancelFailed, err?.message || td.retryLater);
@@ -502,7 +508,7 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
 
       {canCancel && confirmingCancel && (
         <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 text-sm text-rose-900">
-          <strong>{td.policyTitle}</strong>{td.policyBody}
+          <strong>{td.policyTitle}</strong> {cancelNotice(ag, t)}
         </div>
       )}
 
@@ -522,6 +528,25 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
         <Progress ag={ag} />
       )}
       {ag.status === 'PENDING_DEPOSIT' && <PendingNotice ag={ag} />}
+
+      {!!ag.refunds?.length && (
+        <section className={`${card} space-y-2`}>
+          <h2 className="font-bold text-base">{t.account.refund.title}</h2>
+          <ul className="space-y-1.5 text-sm">
+            {ag.refunds.map((refund) => (
+              <li key={refund.transaction_id} className="flex items-start gap-2.5">
+                <span
+                  aria-hidden
+                  className={`mt-1.5 w-2 h-2 rounded-full flex-none ${
+                    refund.status === 'SUCCESS' ? 'bg-[#12a05c]' : 'bg-[#ffc709]'
+                  }`}
+                />
+                {refundText(refund, t)}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <div className="flex flex-wrap gap-6 items-start">
         <section className="flex-[999_1_560px] min-w-0 space-y-5">
