@@ -12,6 +12,7 @@ import { useToast } from '@/components/ToastProvider';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { cancelBooking, fetchMyAgreements, fetchMyDebts } from '@/services/api';
 import {
+  currentItems,
   statusBadge,
   formatDateTime,
   formatDebtType,
@@ -71,7 +72,7 @@ function RentalCard({ ag, onCancelled }: { ag: RentalAgreement; onCancelled: () 
   const [confirmingCancel, setConfirmingCancel] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const badge = statusBadge(ag.status, t);
-  const items = ag.items ?? [];
+  const items = currentItems(ag);
   const first = items[0];
   const days = first?.rental_days ?? 1;
   const pending = ag.status === 'PENDING_DEPOSIT';
