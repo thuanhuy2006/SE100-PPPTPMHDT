@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowLeft, PhoneCall, User as UserIcon } from 'lucide-react';
 import type { AgreementInspection, RentalAgreement, RentalAgreementItem } from '@shared/types';
+import Highlight from '@/components/Highlight';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/auth-context';
@@ -279,9 +280,11 @@ function PendingNotice({ ag }: { ag: RentalAgreement }) {
   return (
     <div className="bg-[#ffc709]/15 border border-[#ffc709] rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
       <p className="text-sm font-bold text-[#141419]">
-        {expired
-          ? td.overdueAutoCancel
-          : td.holdingNotice(left === null ? '—' : formatMmSs(left), formatMoney(ag.deposit_amount))}
+        <Highlight className="font-bold text-rose-700">
+          {expired
+            ? td.overdueAutoCancel
+            : td.holdingNotice(left === null ? '—' : formatMmSs(left), formatMoney(ag.deposit_amount))}
+        </Highlight>
       </p>
       {!expired && (
         <Link href={`/booking/${ag.agreement_id}/payment`} className={btn}>
@@ -520,7 +523,7 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
 
       {canCancel && confirmingCancel && (
         <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 text-sm text-rose-900">
-          <strong>{td.policyTitle}</strong> {cancelNotice(ag, t)}
+          <strong>{td.policyTitle}</strong> <Highlight className="font-bold text-rose-700">{cancelNotice(ag, t)}</Highlight>
         </div>
       )}
 
@@ -553,7 +556,7 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
                     refund.status === 'SUCCESS' ? 'bg-[#12a05c]' : 'bg-[#ffc709]'
                   }`}
                 />
-                {refundText(refund, t)}
+                <Highlight>{refundText(refund, t)}</Highlight>
               </li>
             ))}
           </ul>

@@ -2,6 +2,7 @@
 
 import React, { createContext, useCallback, useContext, useState } from 'react';
 import { CheckCircle2, AlertCircle, AlertTriangle, Info, X } from 'lucide-react';
+import Highlight from '@/components/Highlight';
 import { useLanguage } from '@/i18n/LanguageContext';
 
 export type ToastVariant = 'success' | 'error' | 'warning' | 'info';
@@ -102,7 +103,9 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
               <div className="min-w-0 flex-1 pr-5">
                 <p className="text-sm font-bold text-[#141419] leading-snug">{t.title}</p>
                 {t.description && (
-                  <p className="text-xs text-[#6a6a74] mt-0.5 leading-relaxed">{t.description}</p>
+                  <p className="text-xs text-[#6a6a74] mt-0.5 leading-relaxed">
+                    <Highlight>{t.description}</Highlight>
+                  </p>
                 )}
               </div>
               <button
