@@ -1,6 +1,6 @@
 import { adminApiClient } from './api-client';
 import { IS_DEMO_MODE, loadDemoDb, saveDemoDb, makeDemoId } from './demo-store';
-import type { PaymentTransaction, QueryPaymentDto } from '@shared/types';
+import type { ConfirmRefundDto, PaymentTransaction, QueryPaymentDto } from '@shared/types';
 
 /**
  * [FE-ADMIN-05] Nhat ky dong tien: GET /api/v1/payments (loc theo phuong thuc, loai, ngay).
@@ -85,6 +85,24 @@ export async function reversePaymentTransaction(
   return adminApiClient<PaymentTransaction>(`/payments/${transactionId}/reverse`, {
     method: 'POST',
     body: JSON.stringify({ reason: trimmed }),
+  });
+}
+
+/**
+ * [NV-03] Hoàn qua VNPAY: POST /api/v1/payments/:id/refund-vnpay (chỉ ADMIN/MANAGER).
+ * Gọi thành công chưa chắc đã hoàn xong, phải đọc trạng thái của giao dịch trả về.
+ */
+export async function refundViaVnPay(transactionId: string): Promise<PaymentTransaction> {
+  if (IS_DEMO_MODE) throw new Error('Chế độ demo không hỗ trợ hoàn tiền');
+  return adminApiClient<PaymentTransaction>(`/payments/${transactionId}/refund-vnpay`, { method: 'POST' });
+}
+
+/** [NV-03] Xác nhận đã trả lại tiền cho khách: POST /api/v1/payments/:id/confirm-refund (chỉ ADMIN/MANAGER). */
+export async function confirmRefund(transactionId: string, dto: ConfirmRefundDto): Promise<PaymentTransaction> {
+  if (IS_DEMO_MODE) throw new Error('Chế độ demo không hỗ trợ hoàn tiền');
+  return adminApiClient<PaymentTransaction>(`/payments/${transactionId}/confirm-refund`, {
+    method: 'POST',
+    body: JSON.stringify(dto),
   });
 }
 

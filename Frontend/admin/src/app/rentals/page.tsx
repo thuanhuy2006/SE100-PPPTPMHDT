@@ -32,7 +32,6 @@ import {
   recordAgreementPayment,
   extendRentalAgreement,
   markAgreementOverdue,
-  type CancelAgreementResponse,
 } from '@/services/rental.service';
 import { fetchVehicles, fetchVehicleModels } from '@/services/fleet.service';
 import { fetchCustomers, verifyCustomerOriginal } from '@/services/customer.service';
@@ -51,6 +50,7 @@ import { useToast } from '@/components/ToastProvider';
 import type {
   RentalAgreement,
   AgreementStatus,
+  CancelBookingResponse,
   CancelReason,
   Vehicle,
   Customer,
@@ -188,7 +188,7 @@ function RentalsContent() {
   const [depositMethod, setDepositMethod] = useState<'CASH' | 'BANK_TRANSFER' | null>(null);
   const [cancelTarget, setCancelTarget] = useState<RentalAgreement | null>(null);
   const [cancelReason, setCancelReason] = useState<CancelReason | null>(null);
-  const [cancelResult, setCancelResult] = useState<CancelAgreementResponse | null>(null);
+  const [cancelResult, setCancelResult] = useState<CancelBookingResponse | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
 
   // Confirm Modal state
