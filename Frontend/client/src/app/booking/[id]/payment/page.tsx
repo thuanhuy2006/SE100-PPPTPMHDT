@@ -2,11 +2,9 @@
 
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import {
   ArrowRight,
   Check,
-  CheckCircle2,
   Clock,
   CreditCard,
   Lock,
@@ -23,7 +21,6 @@ import type { RentalAgreement } from '@shared/types';
 const VNPAY_AGREEMENT_KEY = 'vnpay_agreement_id';
 
 export default function BookingPaymentPage({ params }: { params: { id: string } }) {
-  const router = useRouter();
   const { isAuthenticated, isLoading } = useAuth();
   const toast = useToast();
   const { t } = useLanguage();
@@ -32,7 +29,6 @@ export default function BookingPaymentPage({ params }: { params: { id: string } 
   const [agreement, setAgreement] = useState<RentalAgreement | null>(null);
   const [loadError, setLoadError] = useState<string>('');
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
-  const [isPaid, setIsPaid] = useState<boolean>(false);
   const [paymentError, setPaymentError] = useState<string>('');
 
   useEffect(() => {
@@ -57,15 +53,10 @@ export default function BookingPaymentPage({ params }: { params: { id: string } 
         agreement_id: params.id,
         amount: Number(agreement.deposit_amount),
       });
-      if (res.paymentUrl) {
-        // vnpay-return page reads this back (VNPAY query does not carry the agreement id)
-        sessionStorage.setItem(VNPAY_AGREEMENT_KEY, params.id);
-        window.location.href = res.paymentUrl;
-        return;
-      }
-      setIsPaid(true); // demo mode: confirmed instantly
-      toast.success(tp.depositSuccessTitle, tp.depositSuccessDesc(orderCode));
-      setTimeout(() => router.push(`/my-rentals/${params.id}`), 1400);
+      if (!res.paymentUrl) throw new Error(tp.initFailed);
+      // vnpay-return page reads this back (VNPAY query does not carry the agreement id)
+      sessionStorage.setItem(VNPAY_AGREEMENT_KEY, params.id);
+      window.location.href = res.paymentUrl;
     } catch (err) {
       const msg = (err instanceof Error && err.message) || tp.initFailed;
       setPaymentError(msg);
@@ -198,7 +189,7 @@ export default function BookingPaymentPage({ params }: { params: { id: string } 
               <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-sm font-semibold">
                 {loadError}
               </div>
-            ) : agreement && !isPending && !isPaid ? (
+            ) : agreement && !isPending ? (
               <div className="p-6 rounded-2xl bg-[#fafafa] border border-[#ebebef] space-y-3 text-sm">
                 <p className="font-bold text-[#141419]">
                   {tp.notPending(t.common.agreementStatus[agreement.status] ?? agreement.status)}
@@ -209,16 +200,6 @@ export default function BookingPaymentPage({ params }: { params: { id: string } 
                 >
                   {tp.viewDetail}
                 </Link>
-              </div>
-            ) : isPaid ? (
-              <div className="p-8 bg-[#12a05c]/10 border border-[#12a05c]/30 rounded-2xl text-center space-y-3">
-                <span className="w-12 h-12 rounded-full bg-[#12a05c] text-white flex items-center justify-center mx-auto">
-                  <CheckCircle2 className="w-6 h-6" />
-                </span>
-                <h2 className="text-lg font-bold text-[#0F884E]">{tp.paidTitle}</h2>
-                <p className="text-sm text-[#141419]/80">
-                  {tp.paidPre}<strong>{orderCode}</strong>{tp.paidPost}
-                </p>
               </div>
             ) : (
               <>

@@ -64,6 +64,8 @@ export class BranchesService {
     const payload = {
       branch_name: dto.branch_name,
       address: dto.address,
+      branch_name_en: dto.branch_name_en || null,
+      address_en: dto.address_en || null,
       phone: dto.phone,
       max_capacity: dto.max_capacity ?? 50,
       target_capacity_rate: dto.target_capacity_rate ?? 85.0,

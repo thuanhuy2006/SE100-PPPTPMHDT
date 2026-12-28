@@ -12,6 +12,16 @@ export class CreateBranchDto {
   @IsString()
   address: string;
 
+  @ApiPropertyOptional({ description: 'Tên trạm bằng tiếng Anh, để trống thì web hiện tên tiếng Việt' })
+  @IsOptional()
+  @IsString()
+  branch_name_en?: string;
+
+  @ApiPropertyOptional({ description: 'Địa chỉ bằng tiếng Anh' })
+  @IsOptional()
+  @IsString()
+  address_en?: string;
+
   @ApiPropertyOptional({ description: 'Số điện thoại hotline chi nhánh', example: '02838123456' })
   @IsOptional()
   @IsString()

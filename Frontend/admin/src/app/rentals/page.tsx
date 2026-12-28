@@ -5,16 +5,13 @@ import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import {
-  FileText,
   Search,
-  Filter,
   RefreshCw,
   Plus,
   Bike,
   CheckCircle,
   AlertCircle,
   X,
-  ExternalLink,
   MoreVertical,
   KeyRound,
   ClipboardCheck,
@@ -22,22 +19,17 @@ import {
   AlertTriangle,
   Clock,
   XCircle,
+  Pencil,
 } from 'lucide-react';
 import {
   fetchRentalAgreements,
   assignVehicleToAgreement,
   confirmAgreementDeposit,
   cancelRentalAgreement,
-  createWalkInBooking,
-  recordAgreementPayment,
   extendRentalAgreement,
   markAgreementOverdue,
 } from '@/services/rental.service';
-import { fetchVehicles, fetchVehicleModels } from '@/services/fleet.service';
-import { fetchCustomers, verifyCustomerOriginal } from '@/services/customer.service';
-import { getLockedBranchId } from '@/services/api-client';
-import { fetchBranches } from '@/services/branch.service';
-import { fetchPublicSettings } from '@/services/settings.service';
+import { fetchVehicles } from '@/services/fleet.service';
 import {
   AGREEMENT_STATUS_META,
   CANCEL_REASON_LABELS,
@@ -48,17 +40,14 @@ import { AlertBanner } from '@/components/AlertBanner';
 import ConfirmModal from '@/components/ConfirmModal';
 import Modal from '@/components/Modal';
 import { useToast } from '@/components/ToastProvider';
+import ModifyBookingModal from './ModifyBookingModal';
+import WalkInBookingModal from './WalkInBookingModal';
 import type {
   RentalAgreement,
   AgreementStatus,
   CancelBookingResponse,
   CancelReason,
   Vehicle,
-  Customer,
-  Branch,
-  VehicleModel,
-  PaymentMethod,
-  PublicSettings,
 } from '@shared/types';
 
 const STATUS_TABS: { label: string; value?: AgreementStatus }[] = [
@@ -145,7 +134,7 @@ function RentalsContent() {
     }
     const rect = e.currentTarget.getBoundingClientRect();
     const spaceBelow = window.innerHeight - rect.bottom;
-    const openUp = spaceBelow < 210;
+    const openUp = spaceBelow < 245;
     setActionMenu({
       agreement: ag,
       top: openUp ? rect.top - 6 : rect.bottom + 6,
@@ -163,24 +152,8 @@ function RentalsContent() {
 
   // Walk-in creation modal state
   const [createModalOpen, setCreateModalOpen] = useState(false);
-  const [customers, setCustomers] = useState<Customer[]>([]);
-  const [branches, setBranches] = useState<Branch[]>([]);
-  const [models, setModels] = useState<VehicleModel[]>([]);
-  const [walkInCustomerId, setWalkInCustomerId] = useState('');
-  const [walkInBranchId, setWalkInBranchId] = useState('');
-  const [walkInModelId, setWalkInModelId] = useState('');
-  const [walkInDays, setWalkInDays] = useState(2);
-  // [FE-ADMIN-02] Walk-in that: tra xe, xe vat ly, nhan ngay (100%) hoac coc 30%
-  const [walkInReturnBranchId, setWalkInReturnBranchId] = useState('');
-  const [walkInVehicles, setWalkInVehicles] = useState<Vehicle[]>([]);
-  const [walkInVehiclesFailed, setWalkInVehiclesFailed] = useState(false);
-  const [walkInVehicleId, setWalkInVehicleId] = useState('');
-  const [walkInImmediate, setWalkInImmediate] = useState(true);
-  const [walkInPayMethod, setWalkInPayMethod] = useState<PaymentMethod>('CASH');
-  const [walkInSaving, setWalkInSaving] = useState(false);
-  const [walkInPaymentUrl, setWalkInPaymentUrl] = useState<string | null>(null);
-  const [publicSettings, setPublicSettings] = useState<PublicSettings | null>(null);
-  const [verifyingKyc, setVerifyingKyc] = useState(false);
+  const [walkInCustomerId, setWalkInCustomerId] = useState<string>();
+  const [modifyTarget, setModifyTarget] = useState<RentalAgreement | null>(null);
 
   // Extend & Incident modals
   const [extendTarget, setExtendTarget] = useState<RentalAgreement | null>(null);
@@ -254,151 +227,21 @@ function RentalsContent() {
   };
 
   // Ô tìm kiếm trên thanh đầu trang chuyển đến /rentals?q=..., kể cả khi đang ở trang này
-  const urlQuery = useSearchParams().get('q');
+  const searchParams = useSearchParams();
+  const urlQuery = searchParams.get('q');
   useEffect(() => {
     if (!urlQuery) return;
     setSearchQuery(urlQuery);
     setActiveTab(undefined);
   }, [urlQuery]);
 
-  const handleOpenCreateModal = async () => {
-    setCreateModalOpen(true);
-    let cList: Customer[], bList: Branch[], mList: VehicleModel[];
-    try {
-      const [custs, branchList, modelList, pubSettings] = await Promise.all([
-        fetchCustomers(),
-        fetchBranches(),
-        fetchVehicleModels(),
-        fetchPublicSettings().catch(() => null),
-      ]);
-      cList = custs;
-      bList = branchList;
-      mList = modelList;
-      setPublicSettings(pubSettings);
-    } catch (err: any) {
-      setCreateModalOpen(false);
-      toast.error('Không mở được form tạo đơn', err.message);
-      return;
-    }
-    const eligibleCusts = (cList || []).filter((c) => !c.is_restricted);
-    const activeModels = (mList || []).filter((m) => m.status === 'ACTIVE');
-    setCustomers(eligibleCusts);
-    setBranches(bList || []);
-    setModels(activeModels);
-    setWalkInImmediate(true);
-    setWalkInPayMethod('CASH');
-    setWalkInPaymentUrl(null);
-    if (eligibleCusts.length) setWalkInCustomerId(eligibleCusts[0].customer_id);
-    const branchId = getLockedBranchId() || bList?.[0]?.branch_id || '';
-    setWalkInBranchId(branchId);
-    setWalkInReturnBranchId(branchId);
-    if (activeModels.length) setWalkInModelId(activeModels[0].model_id);
-  };
-
-  // Danh sach xe san sang cua dong xe tai chi nhanh nhan
+  // Quay lại từ trang Khách hàng sau khi thêm khách mới
+  const newCustomerId = searchParams.get('walkin');
   useEffect(() => {
-    if (!createModalOpen || !walkInBranchId || !walkInModelId) return;
-    let cancelled = false;
-    fetchVehicles({ status: 'AVAILABLE', branchId: walkInBranchId, modelId: walkInModelId })
-      .then((list) => {
-        if (cancelled) return;
-        setWalkInVehiclesFailed(false);
-        setWalkInVehicles(list || []);
-        setWalkInVehicleId(list?.[0]?.vehicle_id || '');
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setWalkInVehiclesFailed(true);
-          setWalkInVehicles([]);
-          setWalkInVehicleId('');
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [createModalOpen, walkInBranchId, walkInModelId]);
-
-  const walkInCustomer = customers.find((c) => c.customer_id === walkInCustomerId);
-  const walkInModel = models.find((m) => m.model_id === walkInModelId);
-  const walkInEstimate = (Number(walkInModel?.daily_rent_price) || 0) * Math.max(1, Number(walkInDays) || 1);
-  const walkInDepositRateLabel = publicSettings ? `${publicSettings.deposit_rate_percent}%` : '…';
-  const walkInDepositEstimate = publicSettings
-    ? Math.round((walkInEstimate * publicSettings.deposit_rate_percent) / 100)
-    : null;
-
-  const handleVerifyWalkInCustomer = async () => {
-    if (!walkInCustomer) return;
-    setVerifyingKyc(true);
-    try {
-      const updated = await verifyCustomerOriginal(walkInCustomer.customer_id);
-      setCustomers((prev) => prev.map((c) => (c.customer_id === updated.customer_id ? { ...c, ...updated } : c)));
-      toast.success('Đã xác nhận đối chiếu bản gốc', walkInCustomer.full_name);
-    } catch (err: any) {
-      toast.error('Không thể xác nhận đối chiếu bản gốc', err.message);
-    } finally {
-      setVerifyingKyc(false);
-    }
-  };
-
-  // [FE-ADMIN-02] POST /rental-agreements/booking (WALK_IN) roi thu tien qua POST /payments
-  const handleCreateWalkIn = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!walkInCustomerId || !walkInBranchId || !walkInModelId) return;
-    if (walkInCustomer?.kyc_status !== 'ORIGINAL_VERIFIED') {
-      toast.warning('Cần đối chiếu bản gốc giấy tờ trước khi giao xe tại quầy');
-      return;
-    }
-    setWalkInSaving(true);
-    let createdId: string | null = null;
-    try {
-      const pickupAt = new Date();
-      const returnAt = new Date(pickupAt.getTime() + Math.max(1, Number(walkInDays) || 1) * 86_400_000);
-      const booking = await createWalkInBooking({
-        customer_id: walkInCustomerId,
-        pickup_branch_id: walkInBranchId,
-        return_branch_id: walkInReturnBranchId || walkInBranchId,
-        expected_pickup_at: pickupAt.toISOString(),
-        expected_return_at: returnAt.toISOString(),
-        rental_channel: 'WALK_IN',
-        immediate_checkout: walkInImmediate,
-        items: [{ model_id: walkInModelId, vehicle_id: walkInVehicleId || undefined }],
-      });
-      createdId = booking.agreement_id;
-      const amount = walkInImmediate ? Number(booking.remaining_amount) : Number(booking.deposit_amount);
-      const payment = await recordAgreementPayment({
-        agreement_id: booking.agreement_id,
-        transaction_type: walkInImmediate ? 'RENTAL_PAYMENT' : 'DEPOSIT',
-        payment_method: walkInPayMethod,
-        amount,
-      });
-      loadAgreements();
-      if (payment.paymentUrl) {
-        setWalkInPaymentUrl(payment.paymentUrl);
-        toast.info('Đã tạo hợp đồng, chờ khách thanh toán VNPAY', `${amount.toLocaleString('vi-VN')} đ`);
-        return;
-      }
-      setCreateModalOpen(false);
-      toast.success(
-        'Tạo hợp đồng tại quầy thành công',
-        walkInImmediate
-          ? `Đã thu đủ ${amount.toLocaleString('vi-VN')} đ, có thể bàn giao xe ngay.`
-          : `Đã thu cọc (${amount.toLocaleString('vi-VN')} đ).`,
-      );
-    } catch (err: any) {
-      if (createdId) {
-        toast.error(
-          `Đã tạo hợp đồng #${createdId.slice(0, 8).toUpperCase()} nhưng chưa ghi nhận được thanh toán`,
-          err.message,
-        );
-        setCreateModalOpen(false);
-        loadAgreements();
-      } else {
-        toast.error('Không thể tạo hợp đồng tại quầy', err.message);
-      }
-    } finally {
-      setWalkInSaving(false);
-    }
-  };
+    if (!newCustomerId) return;
+    setWalkInCustomerId(newCustomerId);
+    setCreateModalOpen(true);
+  }, [newCustomerId]);
 
   const handleConfirmDeposit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -525,52 +368,6 @@ function RentalsContent() {
     return matchId || matchName || matchPhone;
   });
 
-  const getStatusBadge = (status: AgreementStatus) => {
-    switch (status) {
-      case 'CONFIRMED':
-        return (
-          <span className="px-2 py-0.5 rounded-sm text-xs font-medium bg-success-bg text-success border border-success-border">
-            Đã cọc
-          </span>
-        );
-      case 'CHECKED_OUT':
-        return (
-          <span className="px-2 py-0.5 rounded-sm text-xs font-medium bg-info-bg text-info border border-info-border">
-            Đang thuê
-          </span>
-        );
-      case 'INCIDENT_PROCESSING':
-        return (
-          <span className="px-2 py-0.5 rounded-sm text-xs font-medium bg-danger-bg text-danger border border-danger-border">
-            Đang xử lý sự cố
-          </span>
-        );
-      case 'PENDING_DEPOSIT':
-        return (
-          <span className="px-2 py-0.5 rounded-sm text-xs font-medium bg-warning-bg text-warning border border-warning-border">
-            Chờ cọc
-          </span>
-        );
-      case 'COMPLETED':
-        return (
-          <span className="px-2 py-0.5 rounded-sm text-xs font-medium bg-surface-strong text-muted border border-hairline">
-            Hoàn tất
-          </span>
-        );
-      case 'CANCELLED':
-        return (
-          <span className="px-2 py-0.5 rounded-sm text-xs font-medium bg-danger-bg text-danger border border-danger-border">
-            Đã hủy
-          </span>
-        );
-      default:
-        return (
-          <span className="px-2 py-0.5 rounded-sm text-xs font-medium bg-surface-strong text-body">
-            {status}
-          </span>
-        );
-    }
-  };
 
   return (
     <div className="space-y-6 font-sans">
@@ -597,7 +394,10 @@ function RentalsContent() {
           </button>
           <button
             type="button"
-            onClick={handleOpenCreateModal}
+            onClick={() => {
+              setWalkInCustomerId(undefined);
+              setCreateModalOpen(true);
+            }}
             className="h-10 px-4 rounded-md bg-primary hover:bg-primary-active text-on-primary text-sm font-medium inline-flex items-center gap-1.5 transition-colors shadow-sm"
           >
             <Plus className="w-4 h-4" />
@@ -807,7 +607,7 @@ function RentalsContent() {
                       {/* Financials */}
                       <td className="px-3 py-3 text-xs text-right font-mono tabular-nums whitespace-nowrap">
                         <div className="font-semibold text-ink">
-                          {Number(ag.total_rental_amount).toLocaleString('vi-VN')}&nbsp;đ
+                          {(Number(ag.total_rental_amount) - Number(ag.discount_amount || 0)).toLocaleString('vi-VN')}&nbsp;đ
                         </div>
                         <div className="text-[11px] text-subtle mt-0.5">
                           <span className="font-sans">Tiền cọc:</span>{' '}
@@ -901,6 +701,18 @@ function RentalsContent() {
                     type="button"
                     role="menuitem"
                     onClick={() => {
+                      setModifyTarget(actionMenu.agreement);
+                      setActionMenu(null);
+                    }}
+                    className="w-full px-3 py-2 text-left flex items-center gap-2 text-ink hover:bg-surface-soft font-medium transition-colors"
+                  >
+                    <Pencil className="w-3.5 h-3.5 shrink-0" />
+                    <span>Sửa đơn</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
                       openCancelModal(actionMenu.agreement);
                       setActionMenu(null);
                     }}
@@ -940,6 +752,18 @@ function RentalsContent() {
                       <span>Gán xe vật lý</span>
                     </button>
                   )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setModifyTarget(actionMenu.agreement);
+                      setActionMenu(null);
+                    }}
+                    className="w-full px-3 py-2 text-left flex items-center gap-2 text-ink hover:bg-surface-soft font-medium transition-colors"
+                  >
+                    <Pencil className="w-3.5 h-3.5 shrink-0" />
+                    <span>Sửa đơn</span>
+                  </button>
                   <button
                     type="button"
                     role="menuitem"
@@ -1171,224 +995,22 @@ function RentalsContent() {
       </Modal>
 
       {/* MODAL: TẠO HỢP ĐỒNG WALK-IN TẠI QUẦY */}
-      <Modal
-        open={createModalOpen}
-        onClose={() => setCreateModalOpen(false)}
-        maxWidthClass="max-w-md"
-      >
-        <form
-          onSubmit={handleCreateWalkIn}
-          className="bg-canvas border border-hairline rounded-lg w-full p-6 space-y-4 shadow-overlay"
-        >
-            <div className="flex items-center justify-between pb-3 border-b border-hairline">
-              <h3 className="text-base font-medium text-ink">Tạo hợp đồng thuê tại quầy (Walk-in)</h3>
-              <button type="button" onClick={() => setCreateModalOpen(false)} className="text-subtle hover:text-ink">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="space-y-3 text-xs">
-              <div>
-                <label className="block font-medium text-muted mb-1">Khách hàng hợp lệ (không bị khóa nợ)</label>
-                <select
-                  value={walkInCustomerId}
-                  onChange={(e) => setWalkInCustomerId(e.target.value)}
-                  className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
-                >
-                  {customers.map((c) => (
-                    <option key={c.customer_id} value={c.customer_id}>
-                      {c.full_name} ({c.phone}){c.kyc_status === 'ORIGINAL_VERIFIED' ? '' : ' · chưa đối chiếu bản gốc'}
-                    </option>
-                  ))}
-                </select>
-                <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
-                  {walkInCustomer && walkInCustomer.kyc_status !== 'ORIGINAL_VERIFIED' ? (
-                    <>
-                      <span className="text-warning">Khách chưa được đối chiếu CCCD/GPLX bản gốc.</span>
-                      <button
-                        type="button"
-                        onClick={handleVerifyWalkInCustomer}
-                        disabled={verifyingKyc}
-                        className="text-link hover:underline disabled:opacity-50"
-                      >
-                        {verifyingKyc ? 'Đang xác nhận...' : 'Xác nhận đã đối chiếu bản gốc'}
-                      </button>
-                    </>
-                  ) : walkInCustomer ? (
-                    <span className="text-success">Đã đối chiếu bản gốc giấy tờ</span>
-                  ) : null}
-                  <Link href="/customers" className="text-link hover:underline ml-auto">
-                    Khách mới? Thêm hồ sơ (có quét OCR)
-                  </Link>
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block font-medium text-muted mb-1">Chi nhánh nhận xe</label>
-                  <select
-                    value={walkInBranchId}
-                    onChange={(e) => setWalkInBranchId(e.target.value)}
-                    disabled={!!getLockedBranchId()}
-                    className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
-                  >
-                    {branches.map((b) => (
-                      <option key={b.branch_id} value={b.branch_id}>
-                        {b.branch_name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-medium text-muted mb-1">Chi nhánh trả xe</label>
-                  <select
-                    value={walkInReturnBranchId}
-                    onChange={(e) => setWalkInReturnBranchId(e.target.value)}
-                    className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
-                  >
-                    {branches.map((b) => (
-                      <option key={b.branch_id} value={b.branch_id}>
-                        {b.branch_name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                <div className="col-span-2">
-                  <label className="block font-medium text-muted mb-1">Dòng xe</label>
-                  <select
-                    value={walkInModelId}
-                    onChange={(e) => setWalkInModelId(e.target.value)}
-                    className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
-                  >
-                    {models.map((m) => (
-                      <option key={m.model_id} value={m.model_id}>
-                        {m.model_name} ({Number(m.daily_rent_price).toLocaleString('vi-VN')}đ)
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-medium text-muted mb-1">Số ngày</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={30}
-                    value={walkInDays}
-                    onChange={(e) => setWalkInDays(Number(e.target.value))}
-                    className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas font-mono"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block font-medium text-muted mb-1">Xe giao cho khách</label>
-                <select
-                  value={walkInVehicleId}
-                  onChange={(e) => setWalkInVehicleId(e.target.value)}
-                  className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas font-mono"
-                >
-                  <option value="">Gán biển số sau</option>
-                  {walkInVehicles.map((v) => (
-                    <option key={v.vehicle_id} value={v.vehicle_id}>
-                      {v.license_plate} · ODO {v.odometer.toLocaleString('vi-VN')} km
-                    </option>
-                  ))}
-                </select>
-                {walkInVehicles.length === 0 && (
-                  <p className="mt-1 text-[11px] text-warning">
-                    {walkInVehiclesFailed
-                      ? 'Không tải được danh sách xe. Chọn lại dòng xe hoặc chi nhánh để thử lại.'
-                      : 'Chi nhánh hiện không còn xe sẵn sàng của dòng này.'}
-                  </p>
-                )}
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <label
-                  className={`p-2 rounded-sm border cursor-pointer ${
-                    walkInImmediate ? 'border-ink bg-surface-soft' : 'border-hairline'
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    className="mr-1.5"
-                    checked={walkInImmediate}
-                    onChange={() => setWalkInImmediate(true)}
-                  />
-                  <span className="font-medium text-ink">Nhận xe ngay</span>
-                  <span className="block text-subtle mt-0.5">Thu 100% tiền thuê</span>
-                </label>
-                <label
-                  className={`p-2 rounded-sm border cursor-pointer ${
-                    !walkInImmediate ? 'border-ink bg-surface-soft' : 'border-hairline'
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    className="mr-1.5"
-                    checked={!walkInImmediate}
-                    onChange={() => setWalkInImmediate(false)}
-                  />
-                  <span className="font-medium text-ink">Giữ chỗ</span>
-                  <span className="block text-subtle mt-0.5">Thu cọc {walkInDepositRateLabel}</span>
-                </label>
-              </div>
-              <div className="grid grid-cols-2 gap-2 items-end">
-                <div>
-                  <label className="block font-medium text-muted mb-1">Phương thức thu</label>
-                  <select
-                    value={walkInPayMethod}
-                    onChange={(e) => setWalkInPayMethod(e.target.value as PaymentMethod)}
-                    className="w-full h-9 px-2 border border-hairline rounded-sm text-ink bg-canvas"
-                  >
-                    <option value="CASH">Tiền mặt</option>
-                    <option value="BANK_TRANSFER">Chuyển khoản</option>
-                    <option value="VNPAY">VNPAY</option>
-                  </select>
-                </div>
-                <div className="text-right">
-                  <div className="text-subtle">Tạm tính (chưa gồm khuyến mãi)</div>
-                  <div className="font-mono font-semibold text-ink">
-                    {walkInImmediate
-                      ? `${walkInEstimate.toLocaleString('vi-VN')} đ`
-                      : walkInDepositEstimate !== null
-                        ? `${walkInDepositEstimate.toLocaleString('vi-VN')} đ`
-                        : '…'}
-                  </div>
-                </div>
-              </div>
-              {walkInPaymentUrl && (
-                <div className="p-2 rounded-sm bg-info-bg/50 border border-info-border text-[11px] space-y-1">
-                  <div className="text-ink">Hợp đồng đã tạo. Mở trang VNPAY để khách thanh toán:</div>
-                  <a href={walkInPaymentUrl} target="_blank" rel="noreferrer" className="text-link hover:underline break-all">
-                    Mở cổng thanh toán VNPAY
-                  </a>
-                </div>
-              )}
-            </div>
-            <div className="flex justify-end gap-2 pt-3 border-t border-hairline">
-              <button
-                type="button"
-                onClick={() => setCreateModalOpen(false)}
-                disabled={walkInSaving}
-                className="h-9 px-4 rounded-md border border-hairline text-xs font-medium text-ink"
-              >
-                {walkInPaymentUrl ? 'Đóng' : 'Hủy'}
-              </button>
-              {!walkInPaymentUrl && (
-                <button
-                  type="submit"
-                  disabled={walkInSaving || walkInCustomer?.kyc_status !== 'ORIGINAL_VERIFIED'}
-                  className="h-9 px-4 rounded-md bg-primary text-on-primary text-xs font-medium disabled:opacity-50"
-                >
-                  {walkInSaving
-                    ? 'Đang tạo...'
-                    : walkInImmediate
-                      ? 'Tạo hợp đồng & thu 100%'
-                      : `Tạo hợp đồng & thu cọc ${walkInDepositRateLabel}`}
-                </button>
-              )}
-            </div>
-          </form>
-      </Modal>
+      {createModalOpen && (
+        <WalkInBookingModal
+          initialCustomerId={walkInCustomerId}
+          onClose={() => setCreateModalOpen(false)}
+          onCreated={loadAgreements}
+        />
+      )}
+
+      {/* MODAL: SỬA ĐƠN CHƯA GIAO XE */}
+      {modifyTarget && (
+        <ModifyBookingModal
+          agreement={modifyTarget}
+          onClose={() => setModifyTarget(null)}
+          onSaved={loadAgreements}
+        />
+      )}
 
       {/* MODAL: GIA HẠN NGÀY THUÊ (FR-12) */}
       <Modal
@@ -1427,7 +1049,12 @@ function RentalsContent() {
               <div className="p-3 bg-surface-soft rounded-sm border border-hairline flex justify-between">
                 <span className="text-muted">Tiền thuê thu bổ sung:</span>
                 <strong className="font-mono text-ink">
-                  {((extendTarget.items?.[0]?.daily_price || 150000) * extraDays).toLocaleString('vi-VN')} đ
+                  {(
+                    (extendTarget.items ?? [])
+                      .filter((it) => it.status === 'CHECKED_OUT')
+                      .reduce((sum, it) => sum + Number(it.daily_price), 0) * extraDays
+                  ).toLocaleString('vi-VN')}{' '}
+                  đ
                 </strong>
               </div>
             </div>

@@ -37,6 +37,7 @@ export const publicVi = {
     stationsTitle: 'Hệ thống trạm xe',
     branchN: (n: number) => `Cơ sở ${n}: `,
     copyright: (year: number) => `© ${year} MotoRental. Bảo lưu mọi quyền.`,
+    photoCredits: 'Ảnh xe: Motogo, Honda Việt Nam, Yamaha Motor Việt Nam',
     tagline: 'Dịch vụ cho thuê xe máy chuyên nghiệp • Hỗ trợ cứu hộ 24/7',
   },
   typeLabels: {
@@ -423,6 +424,7 @@ export const publicEn: typeof publicVi = {
     stationsTitle: 'Our stations',
     branchN: (n: number) => `Branch ${n}: `,
     copyright: (year: number) => `© ${year} MotoRental. All rights reserved.`,
+    photoCredits: 'Vehicle photos: Motogo, Honda Vietnam, Yamaha Motor Vietnam',
     tagline: 'Professional motorbike rental • 24/7 roadside assistance',
   },
   typeLabels: {

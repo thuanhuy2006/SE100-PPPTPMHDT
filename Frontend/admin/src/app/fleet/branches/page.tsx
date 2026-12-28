@@ -41,6 +41,8 @@ export default function FleetBranchesPage() {
   const [editing, setEditing] = useState<Branch | null>(null);
   const [branchName, setBranchName] = useState('');
   const [address, setAddress] = useState('');
+  const [branchNameEn, setBranchNameEn] = useState('');
+  const [addressEn, setAddressEn] = useState('');
   const [phone, setPhone] = useState('');
   const [maxCapacity, setMaxCapacity] = useState(25);
   const [targetRate, setTargetRate] = useState(85);
@@ -94,6 +96,8 @@ export default function FleetBranchesPage() {
     setEditing(null);
     setBranchName('');
     setAddress('');
+    setBranchNameEn('');
+    setAddressEn('');
     setPhone('');
     setMaxCapacity(25);
     setTargetRate(85);
@@ -105,6 +109,8 @@ export default function FleetBranchesPage() {
     setEditing(b);
     setBranchName(b.branch_name);
     setAddress(b.address);
+    setBranchNameEn(b.branch_name_en || '');
+    setAddressEn(b.address_en || '');
     setPhone(b.phone || '');
     setMaxCapacity(b.max_capacity || 25);
     setTargetRate(b.target_capacity_rate || 85);
@@ -121,6 +127,8 @@ export default function FleetBranchesPage() {
         await updateBranch(editing.branch_id, {
           branch_name: branchName.trim(),
           address: address.trim(),
+          branch_name_en: branchNameEn.trim(),
+          address_en: addressEn.trim(),
           phone: phone.trim() || undefined,
           max_capacity: Math.max(1, Number(maxCapacity) || 1),
           target_capacity_rate: Math.min(100, Math.max(10, Number(targetRate) || 85)),
@@ -131,6 +139,8 @@ export default function FleetBranchesPage() {
         await createBranch({
           branch_name: branchName.trim(),
           address: address.trim(),
+          branch_name_en: branchNameEn.trim(),
+          address_en: addressEn.trim(),
           phone: phone.trim() || undefined,
           max_capacity: Math.max(1, Number(maxCapacity) || 1),
           target_capacity_rate: Math.min(100, Math.max(10, Number(targetRate) || 85)),
@@ -349,6 +359,24 @@ export default function FleetBranchesPage() {
                 value={address}
                 onChange={(e) => setAddress(e.target.value)}
                 placeholder="Số nhà, tên đường, phường, TP. Đà Lạt"
+                className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas"
+              />
+            </div>
+            <div>
+              <label htmlFor="branch-name-en" className="block font-medium text-muted mb-1">Tên trạm (tiếng Anh)</label>
+              <input
+                id="branch-name-en"
+                value={branchNameEn}
+                onChange={(e) => setBranchNameEn(e.target.value)}
+                className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas"
+              />
+            </div>
+            <div>
+              <label htmlFor="branch-address-en" className="block font-medium text-muted mb-1">Địa chỉ (tiếng Anh)</label>
+              <input
+                id="branch-address-en"
+                value={addressEn}
+                onChange={(e) => setAddressEn(e.target.value)}
                 className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas"
               />
             </div>

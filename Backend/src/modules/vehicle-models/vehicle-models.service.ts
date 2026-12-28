@@ -4,16 +4,47 @@ import {
   BadRequestException,
   ConflictException,
   InternalServerErrorException,
+  Optional,
 } from '@nestjs/common';
+import { ModelPhotoUploadUrlResponse } from '@shared/types';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+import { StorageService } from '../../core/supabase/storage.service';
+import { buildStorageObjectPath } from '../../core/supabase/storage.helper';
 import { applyWritePlan } from '../../core/supabase/write-plan';
 import { AuditActor, auditLogOp } from '../audit-logs/audit-log.op';
 import { CreateVehicleModelDto } from './dto/create-vehicle-model.dto';
 import { UpdateVehicleModelDto } from './dto/update-vehicle-model.dto';
+import { CreateModelPhotoUploadUrlDto } from './dto/create-model-photo-upload-url.dto';
+
+const MODEL_PHOTOS_BUCKET = 'vehicle-images';
 
 @Injectable()
 export class VehicleModelsService {
-  constructor(private supabaseService: SupabaseService) {}
+  constructor(
+    private supabaseService: SupabaseService,
+    @Optional() private readonly storageService?: StorageService,
+  ) {}
+
+  /** Cấp link để admin tải ảnh dòng xe từ máy lên kho công khai, kèm link xem để lưu vào `thumbnail_url`. */
+  async createPhotoUploadUrl(
+    dto: CreateModelPhotoUploadUrlDto = {},
+  ): Promise<ModelPhotoUploadUrlResponse> {
+    if (!this.storageService) {
+      throw new BadRequestException('Kho lưu trữ ảnh chưa được cấu hình');
+    }
+    const upload = await this.storageService.createSignedUploadUrl(
+      MODEL_PHOTOS_BUCKET,
+      buildStorageObjectPath({
+        segments: ['models'],
+        prefix: 'model',
+        contentType: dto.content_type,
+      }),
+    );
+    return {
+      ...upload,
+      publicUrl: this.storageService.getPublicUrl(MODEL_PHOTOS_BUCKET, upload.path),
+    };
+  }
 
   async findAll(filters?: {
     type?: string;
@@ -106,6 +137,7 @@ export class VehicleModelsService {
       daily_rent_price: dto.daily_rent_price,
       thumbnail_url: dto.thumbnail_url || null,
       description: dto.description ?? null,
+      description_en: dto.description_en || null,
       status: 'ACTIVE',
     };
 

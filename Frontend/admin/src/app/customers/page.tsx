@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   Search,
   RefreshCw,
@@ -40,7 +41,10 @@ const KYC_IMAGES: { key: keyof CustomerKycImages; label: string }[] = [
   { key: 'license_url', label: 'Giấy phép lái xe' },
 ];
 
+const openedFromWalkIn = () => new URLSearchParams(window.location.search).get('new') === 'walkin';
+
 export default function CustomersAdminPage() {
+  const router = useRouter();
   const toast = useToast();
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [search, setSearch] = useState('');
@@ -95,6 +99,14 @@ export default function CustomersAdminPage() {
   useEffect(() => {
     loadData();
   }, [search]);
+
+  // Mở từ form tạo đơn tại quầy: thêm khách xong thì quay lại tạo đơn với khách đó
+  useEffect(() => {
+    if (!openedFromWalkIn()) return;
+    openCreateModal();
+    // Chỉ xét lúc mở trang
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const openCreateModal = () => {
     setEditing(null);
@@ -224,8 +236,12 @@ export default function CustomersAdminPage() {
         });
         toast.success('Đã cập nhật hồ sơ khách hàng', payload.full_name);
       } else {
-        await createCustomer(payload);
+        const created = await createCustomer(payload);
         toast.success('Đã thêm khách hàng mới', payload.full_name);
+        if (openedFromWalkIn()) {
+          router.push(`/rentals?walkin=${created.customer_id}`);
+          return;
+        }
       }
       setModalOpen(false);
       loadData();

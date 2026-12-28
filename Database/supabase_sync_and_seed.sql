@@ -3,7 +3,7 @@
 -- ============================================================================
 -- Dùng cho Supabase đã chạy migrations 001 -> 003 (hoặc cần đồng bộ lên mới nhất).
 -- Chạy toàn bộ file này 1 lần trong Supabase Dashboard -> SQL Editor -> RUN.
--- Bao gồm: Migrations 004 -> 022 (đầy đủ 010a/010b, 011a/011b, 012 đến 022)
+-- Bao gồm: Migrations 004 -> 024 (đầy đủ 010a/010b, 011a/011b, 012 đến 024)
 --          + Seed dữ liệu mẫu (Đà Lạt).
 -- Chạy lại cũng an toàn (idempotent): phần seed chỉ thêm dòng còn thiếu (ON CONFLICT DO NOTHING),
 -- không ghi đè trạng thái xe, số km, chi nhánh hay hồ sơ khách đang có trong DB.
@@ -387,11 +387,11 @@ ON CONFLICT ("customer_id") DO NOTHING;
 
 INSERT INTO "vehicle_models" ("model_id", "model_name", "brand", "vehicle_type", "displacement", "daily_rent_price", "thumbnail_url", "description", "status")
 VALUES
-  ('30000000-0000-4000-8000-000000000001', 'Honda Vision 2024 Smartkey', 'Honda', 'SCOOTER', 110, 150000, 'https://images.unsplash.com/photo-1558981403-c5f9899a28bc?w=500&auto=format&fit=crop&q=60', 'Xe tay ga quốc dân tiết kiệm xăng, cốp rộng, khóa thông minh smartkey.', 'ACTIVE'),
-  ('30000000-0000-4000-8000-000000000002', 'Honda Air Blade 125cc', 'Honda', 'SCOOTER', 125, 180000, 'https://images.unsplash.com/photo-1568772585407-9361f9bf3a87?w=500&auto=format&fit=crop&q=60', 'Động cơ eSP+ mạnh mẽ, phanh ABS an toàn, leo dốc Đà Lạt khỏe.', 'ACTIVE'),
-  ('30000000-0000-4000-8000-000000000003', 'Yamaha Exciter 155 VVA', 'Yamaha', 'MANUAL_CLUTCH', 155, 200000, 'https://images.unsplash.com/photo-1609630875171-b1321377ee65?w=500&auto=format&fit=crop&q=60', 'Xe côn tay thể thao, thích hợp săn mây Cầu Đất, leo đèo Tà Nung.', 'ACTIVE'),
-  ('30000000-0000-4000-8000-000000000004', 'Honda Wave Alpha 110', 'Honda', 'SEMI_AUTOMATIC', 110, 100000, 'https://images.unsplash.com/photo-1591637333184-19aa84b3e01f?w=500&auto=format&fit=crop&q=60', 'Xe số bền bỉ, dễ đi dốc đèo, tiết kiệm nhiên liệu tối đa.', 'ACTIVE'),
-  ('30000000-0000-4000-8000-000000000005', 'VinFast Feliz S Smart Electric', 'VinFast', 'ELECTRIC', 0, 160000, 'https://images.unsplash.com/photo-1571188654248-7a89213915f7?w=500&auto=format&fit=crop&q=60', 'Xe máy điện cao cấp, vận hành êm ái quanh Hồ Xuân Hương.', 'ACTIVE')
+  ('30000000-0000-4000-8000-000000000001', 'Honda Vision 2024 Smartkey', 'Honda', 'SCOOTER', 110, 150000, 'https://motogo.vn/wp-content/uploads/2026/08/honda-vision.png', 'Xe tay ga quốc dân tiết kiệm xăng, cốp rộng, khóa thông minh smartkey.', 'ACTIVE'),
+  ('30000000-0000-4000-8000-000000000002', 'Honda Air Blade 125cc', 'Honda', 'SCOOTER', 125, 180000, 'https://motogo.vn/wp-content/uploads/2026/08/honda-airblade-1.png', 'Động cơ eSP+ mạnh mẽ, phanh ABS an toàn, leo dốc Đà Lạt khỏe.', 'ACTIVE'),
+  ('30000000-0000-4000-8000-000000000003', 'Yamaha Exciter 155 VVA', 'Yamaha', 'MANUAL_CLUTCH', 155, 200000, 'https://yamaha-motor.com.vn/wp/wp-content/uploads/2025/04/Exciter-155VVA-STD-Mat-Blue-004-768x576.png', 'Xe côn tay thể thao, thích hợp săn mây Cầu Đất, leo đèo Tà Nung.', 'ACTIVE'),
+  ('30000000-0000-4000-8000-000000000004', 'Honda Wave Alpha 110', 'Honda', 'SEMI_AUTOMATIC', 110, 100000, 'https://cdn.honda.com.vn/motorbike-versions/Image360/August2024/1725011319/7.png', 'Xe số bền bỉ, dễ đi dốc đèo, tiết kiệm nhiên liệu tối đa.', 'ACTIVE'),
+  ('30000000-0000-4000-8000-000000000005', 'VinFast Feliz S Smart Electric', 'VinFast', 'ELECTRIC', 0, 160000, 'https://motogo.vn/wp-content/uploads/2026/08/vf-feliz-1.png', 'Xe máy điện cao cấp, vận hành êm ái quanh Hồ Xuân Hương.', 'ACTIVE')
 ON CONFLICT ("model_id") DO NOTHING;
 
 INSERT INTO "vehicles" (
@@ -443,7 +443,6 @@ VALUES
   ('40000000-0000-4000-8000-000000000010', 11.9510, 108.4490, 0, 79, 'Khu vực Đại học Đà Lạt', 'ONLINE', now()),
   ('40000000-0000-4000-8000-000000000011', 11.9220, 108.4550, 0, 92, 'Trung tâm TP. Đà Lạt', 'ONLINE', now())
 ON CONFLICT ("vehicle_id") DO NOTHING;
-
 
 -- ============================================================================
 -- MIGRATION 011b: BUCKET STORAGE RIÊNG TƯ CHO ẢNH GIẤY TỜ KYC
@@ -1493,3 +1492,53 @@ NOTIFY pgrst, 'reload schema';
 -- ============================================================================
 
 DROP POLICY IF EXISTS "Customers can update their own profile" ON public.customers;
+
+-- ============================================================================
+-- MIGRATION 023: TÊN TRẠM, ĐỊA CHỈ VÀ MÔ TẢ XE BẰNG TIẾNG ANH (FE-WEB-03)
+-- Web khách ở chế độ tiếng Anh đọc các cột *_en này; để trống thì hiện bản tiếng Việt.
+-- Chạy trước khi cập nhật backend có FE-WEB-03. Backend cũ vẫn chạy đúng.
+-- Idempotent: chỉ điền cho dữ liệu mẫu đang để trống, không đè nội dung nhóm đã nhập.
+-- ============================================================================
+
+ALTER TABLE public.branches ADD COLUMN IF NOT EXISTS branch_name_en varchar(150);
+ALTER TABLE public.branches ADD COLUMN IF NOT EXISTS address_en text;
+ALTER TABLE public.vehicle_models ADD COLUMN IF NOT EXISTS description_en text;
+
+UPDATE public.branches b
+SET branch_name_en = COALESCE(b.branch_name_en, v.name_en),
+    address_en = COALESCE(b.address_en, v.address_en)
+FROM (VALUES
+  ('10000000-0000-4000-8000-000000000001'::uuid, 'Da Lat Intercity Bus Station', '01 To Hien Thanh, Ward 3, Da Lat, Lam Dong'),
+  ('10000000-0000-4000-8000-000000000002'::uuid, 'Night Market - Da Lat Center', '18 Nguyen Thi Minh Khai, Ward 1, Da Lat, Lam Dong'),
+  ('10000000-0000-4000-8000-000000000003'::uuid, 'Tuyen Lam Lake Tourist Area', 'Hoa Phuong Tim Street, Ward 4, Da Lat, Lam Dong')
+) AS v(branch_id, name_en, address_en)
+WHERE b.branch_id = v.branch_id;
+
+UPDATE public.vehicle_models m
+SET description_en = COALESCE(m.description_en, v.description_en)
+FROM (VALUES
+  ('30000000-0000-4000-8000-000000000001'::uuid, 'Vietnam''s most popular scooter: fuel-efficient, with roomy storage and a smart key.'),
+  ('30000000-0000-4000-8000-000000000002'::uuid, 'Strong eSP+ engine and safe ABS brakes, comfortable on Da Lat''s slopes.'),
+  ('30000000-0000-4000-8000-000000000003'::uuid, 'Sporty manual-clutch bike, great for cloud hunting in Cau Dat and climbing Ta Nung Pass.'),
+  ('30000000-0000-4000-8000-000000000004'::uuid, 'Durable semi-automatic, easy on mountain passes and very fuel-efficient.'),
+  ('30000000-0000-4000-8000-000000000005'::uuid, 'Premium electric scooter, smooth and quiet for rides around Xuan Huong Lake.')
+) AS v(model_id, description_en)
+WHERE m.model_id = v.model_id;
+
+-- PostgREST nạp lại schema để thấy cột mới
+NOTIFY pgrst, 'reload schema';
+
+-- ============================================================================
+-- MIGRATION 024: KHO ẢNH DÒNG XE
+-- Admin chọn ảnh từ máy ở form Dòng xe, ảnh lưu vào kho `vehicle-images`. Kho này công khai vì
+-- khách chưa đăng nhập cũng xem danh mục xe; tải lên thì chỉ qua link backend cấp cho ADMIN.
+-- Supabase chung đã có sẵn kho này nhưng chưa giới hạn cỡ và loại file, nên cập nhật luôn.
+-- Idempotent, không đụng ảnh đã có.
+-- ============================================================================
+
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES ('vehicle-images', 'vehicle-images', true, 10485760, ARRAY['image/jpeg', 'image/png', 'image/webp'])
+ON CONFLICT (id) DO UPDATE
+SET public = EXCLUDED.public,
+    file_size_limit = EXCLUDED.file_size_limit,
+    allowed_mime_types = EXCLUDED.allowed_mime_types;

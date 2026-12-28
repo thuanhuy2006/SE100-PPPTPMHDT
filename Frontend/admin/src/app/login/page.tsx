@@ -12,8 +12,7 @@ import {
   MapPin,
   ShieldCheck,
 } from 'lucide-react';
-import { loginAdmin, quickLoginAdmin } from '@/services/auth.service';
-import { IS_DEMO_MODE } from '@/services/demo-store';
+import { loginAdmin } from '@/services/auth.service';
 import { useToast } from '@/components/ToastProvider';
 
 export default function LoginPage() {
@@ -52,19 +51,6 @@ export default function LoginPage() {
       setErrorMessage(
         err.message || 'Đăng nhập không thành công. Vui lòng kiểm tra lại thông tin.',
       );
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleQuickLogin = async (role: 'ADMIN' | 'MANAGER' | 'STAFF') => {
-    setErrorMessage(null);
-    setLoading(true);
-    try {
-      await quickLoginAdmin(role, rememberMe);
-      router.replace('/');
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Không thể đăng nhập nhanh.');
     } finally {
       setLoading(false);
     }
@@ -265,32 +251,6 @@ export default function LoginPage() {
               )}
             </button>
           </form>
-
-          {/* Compact Demo Quick Login */}
-          {IS_DEMO_MODE && (
-            <div className="pt-5 border-t border-hairline space-y-2.5">
-              <div className="text-xs text-muted text-center">Đăng nhập nhanh</div>
-              <div className="grid grid-cols-3 gap-2">
-                {(
-                  [
-                    { role: 'ADMIN', label: 'Admin' },
-                    { role: 'MANAGER', label: 'Quản lý trạm' },
-                    { role: 'STAFF', label: 'Nhân viên' },
-                  ] as const
-                ).map((item) => (
-                  <button
-                    key={item.role}
-                    type="button"
-                    disabled={loading}
-                    onClick={() => handleQuickLogin(item.role)}
-                    className="h-9 px-2 rounded-sm border border-hairline bg-surface-soft hover:bg-surface-strong text-xs font-medium text-ink transition-colors disabled:opacity-60"
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
       </main>
     </div>

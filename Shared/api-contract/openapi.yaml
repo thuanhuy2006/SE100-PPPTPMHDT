@@ -416,6 +416,28 @@ paths:
               schema:
                 $ref: '#/components/schemas/VehicleModel'
 
+  /vehicle-models/photos/upload-url:
+    post:
+      tags: [Vehicle Models]
+      summary: Create a signed upload URL for a model photo in the public bucket `vehicle-images`
+      description: Admin uploads the image to `signedUrl`, then saves `publicUrl` as the model's `thumbnail_url`.
+      operationId: createModelPhotoUploadUrl
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateModelPhotoUploadUrlDto'
+      responses:
+        '201':
+          description: Signed upload URL created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelPhotoUploadUrlResponse'
+
   /vehicle-models/{id}:
     get:
       tags: [Vehicle Models]
@@ -3155,6 +3177,22 @@ components:
         signedUrl: { type: string }
         token: { type: string }
 
+    CreateModelPhotoUploadUrlDto:
+      type: object
+      properties:
+        content_type:
+          type: string
+          enum: [image/jpeg, image/png, image/webp]
+          default: image/jpeg
+
+    ModelPhotoUploadUrlResponse:
+      allOf:
+        - $ref: '#/components/schemas/SignedUploadUrlResponse'
+        - type: object
+          required: [publicUrl]
+          properties:
+            publicUrl: { type: string, description: Permanent public link to store in `thumbnail_url` }
+
     AgreementInspection:
       type: object
       properties:
@@ -3294,6 +3332,12 @@ components:
         address:
           type: string
           example: 123 Nguyễn Thị Minh Khai, Q.1, TP.HCM
+        branch_name_en:
+          type: string
+          nullable: true
+        address_en:
+          type: string
+          nullable: true
         phone:
           type: string
           example: '02838123456'
@@ -3321,6 +3365,10 @@ components:
         address:
           type: string
           example: 45 Võ Văn Ngân, TP. Thủ Đức
+        branch_name_en:
+          type: string
+        address_en:
+          type: string
         phone:
           type: string
           example: '02839998888'
@@ -3339,6 +3387,10 @@ components:
         branch_name:
           type: string
         address:
+          type: string
+        branch_name_en:
+          type: string
+        address_en:
           type: string
         phone:
           type: string
@@ -3398,6 +3450,9 @@ components:
           example: https://storage.example.com/models/vision.png
         description:
           type: string
+        description_en:
+          type: string
+          nullable: true
         status:
           type: string
           enum: [ACTIVE, INACTIVE]
@@ -3426,6 +3481,8 @@ components:
           type: string
         description:
           type: string
+        description_en:
+          type: string
       required: [model_name, brand, vehicle_type, daily_rent_price]
 
     UpdateVehicleModelDto:
@@ -3445,6 +3502,8 @@ components:
         thumbnail_url:
           type: string
         description:
+          type: string
+        description_en:
           type: string
         status:
           type: string

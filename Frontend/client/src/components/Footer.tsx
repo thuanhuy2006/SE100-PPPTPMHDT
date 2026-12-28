@@ -109,7 +109,10 @@ export default function Footer() {
       {/* Bottom Black Copyright Bar */}
       <div className="bg-black text-white/60 text-xs">
         <div className="max-w-[1200px] mx-auto px-4 py-4 flex flex-col sm:flex-row items-center justify-between gap-2">
-          <p>{f.copyright(new Date().getFullYear())}</p>
+          <div>
+            <p>{f.copyright(new Date().getFullYear())}</p>
+            <p>{f.photoCredits}</p>
+          </div>
           <p>{f.tagline}</p>
         </div>
       </div>

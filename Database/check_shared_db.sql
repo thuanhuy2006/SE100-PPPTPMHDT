@@ -66,6 +66,14 @@ checks(thu_tu, hang_muc, ok, can_lam) AS (
          NOT EXISTS (SELECT 1 FROM pg_policies
                      WHERE schemaname = 'public' AND tablename = 'customers' AND cmd IN ('UPDATE', 'ALL')),
          'Chạy 022'),
+    (23, '023 tên trạm, địa chỉ, mô tả xe bằng tiếng Anh',
+         (SELECT count(*) = 3 FROM col WHERE name IN ('branches.branch_name_en', 'branches.address_en',
+                                                          'vehicle_models.description_en')),
+         'Chạy 023'),
+    (24, '024 kho ảnh dòng xe vehicle-images',
+         EXISTS (SELECT 1 FROM storage.buckets
+                 WHERE id = 'vehicle-images' AND public AND 'image/webp' = ANY (allowed_mime_types)),
+         'Chạy 024'),
     (90, 'Dữ liệu: có ADMIN đang hoạt động',
          EXISTS (SELECT 1 FROM public.staffs WHERE role = 'ADMIN' AND status = 'ACTIVE'), 'Database/README.md mục 5'),
     (91, 'Dữ liệu: đủ 3 chi nhánh mẫu',
