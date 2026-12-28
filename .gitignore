@@ -49,3 +49,6 @@ Thumbs.db
 *.njsproj
 *.sln
 *.sw?
+
+# AI / PLANNING DOCS
+docs/superpowers/
