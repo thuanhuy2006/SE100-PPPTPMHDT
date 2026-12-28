@@ -30,16 +30,18 @@ export class TransferOrdersController {
   @Roles('ADMIN', 'MANAGER', 'STAFF')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Danh sách các lệnh điều chuyển xe' })
+  @ApiQuery({ name: 'branchId', required: false, description: 'Lệnh đi hoặc đến trạm này' })
   @ApiQuery({ name: 'fromBranchId', required: false })
   @ApiQuery({ name: 'toBranchId', required: false })
   @ApiQuery({ name: 'status', required: false })
   async findAll(
+    @Query('branchId') branchId?: string,
     @Query('fromBranchId') fromBranchId?: string,
     @Query('toBranchId') toBranchId?: string,
     @Query('status') status?: string,
     @CurrentUser() user?: any,
   ) {
-    return this.transferOrdersService.findAll({ fromBranchId, toBranchId, status }, user);
+    return this.transferOrdersService.findAll({ branchId, fromBranchId, toBranchId, status }, user);
   }
 
   @Get(':id')

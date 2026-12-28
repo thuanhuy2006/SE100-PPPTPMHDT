@@ -276,7 +276,10 @@ export default function FleetBranchesPage() {
 
                     <div className="flex items-center justify-between text-[11px] text-subtle">
                       <span>Ngưỡng mục tiêu: {b.target_capacity_rate || 85}%</span>
-                      <span>Còn {b.capacityData?.remainingSlots ?? Math.max(0, max - current)} chỗ</span>
+                      <span>
+                        Còn {b.capacityData?.remainingSlots ?? Math.max(0, max - current)} chỗ
+                        {b.capacityData?.incomingCount ? `, ${b.capacityData.incomingCount} xe đang tới` : ''}
+                      </span>
                     </div>
                   </div>
 

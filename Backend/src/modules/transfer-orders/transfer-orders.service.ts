@@ -100,34 +100,13 @@ export class TransferOrdersService {
     }
   }
 
-  /**
-   * [BE1-21] Số xe đang trên đường tới chi nhánh: xe của các lệnh đã duyệt (APPROVED) hoặc đang
-   * chuyển (IN_TRANSIT), chưa nhận và chưa hủy. Các xe này chưa nằm ở chi nhánh đích nên phép
-   * đếm xe hiện có bỏ sót.
-   */
-  private async countIncomingVehicles(toBranchId: string, excludeTransferOrderId?: string): Promise<number> {
-    const { data, error } = await this.supabaseService
-      .getClient()
-      .from('transfer_orders')
-      .select('*, items:transfer_order_items(*)')
-      .eq('to_branch_id', toBranchId)
-      .in('status', ['APPROVED', 'IN_TRANSIT']);
-    this.throwIfReadError(error, 'lệnh điều chuyển đang tới chi nhánh');
-    let count = 0;
-    for (const order of data || []) {
-      if (excludeTransferOrderId && order.transfer_order_id === excludeTransferOrderId) continue;
-      count += (order.items || []).filter((it: any) => ['PLANNED', 'DISPATCHED'].includes(it.status)).length;
-    }
-    return count;
-  }
-
   /** [BE1-21] Sức chứa chi nhánh đích = xe đang ở trạm + xe đang tới + xe của lệnh này. */
   private async assertDestinationCapacity(
     toBranchId: string,
     vehicleCount: number,
     excludeTransferOrderId?: string,
   ): Promise<void> {
-    const incoming = await this.countIncomingVehicles(toBranchId, excludeTransferOrderId);
+    const incoming = await this.branchesService.countIncomingVehicles(toBranchId, excludeTransferOrderId);
     const cap = await this.safeCheckBranchCapacity(toBranchId, vehicleCount + incoming);
     if (!cap.canAccept) {
       const free = Math.max(0, cap.maxCapacity - cap.currentCount - incoming);
@@ -1086,6 +1065,8 @@ export class TransferOrdersService {
    */
   async findAll(
     filters?: {
+      /** [FIX-09] Lệnh đi hoặc đến trạm này. */
+      branchId?: string;
       fromBranchId?: string;
       toBranchId?: string;
       status?: string;
@@ -1131,6 +1112,12 @@ export class TransferOrdersService {
       rows = rows.filter(
         (order: any) =>
           order.from_branch_id === scopedBranchId || order.to_branch_id === scopedBranchId,
+      );
+    }
+    if (filters?.branchId) {
+      rows = rows.filter(
+        (order: any) =>
+          order.from_branch_id === filters.branchId || order.to_branch_id === filters.branchId,
       );
     }
     return rows;

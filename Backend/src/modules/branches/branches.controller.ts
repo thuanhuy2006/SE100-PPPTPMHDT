@@ -32,7 +32,7 @@ export class BranchesController {
     @Param('id') id: string,
     @Query('additionalVehicles') additionalVehicles?: number,
   ) {
-    return this.branchesService.checkBranchCapacity(
+    return this.branchesService.getBranchCapacity(
       id,
       additionalVehicles !== undefined && additionalVehicles !== null ? Number(additionalVehicles) : 0,
     );

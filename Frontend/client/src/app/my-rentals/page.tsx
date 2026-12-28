@@ -77,6 +77,7 @@ function RentalCard({ ag, onCancelled }: { ag: RentalAgreement; onCancelled: () 
   const items = currentItems(ag);
   const first = items[0];
   const days = first?.rental_days ?? 1;
+  const plates = items.map((i) => i.vehicle?.license_plate).filter(Boolean).join(', ');
   const pending = ag.status === 'PENDING_DEPOSIT';
   const canCancel = ag.status === 'PENDING_DEPOSIT' || ag.status === 'CONFIRMED';
   const expired = pending && left !== null && left <= 0;
@@ -153,7 +154,7 @@ function RentalCard({ ag, onCancelled }: { ag: RentalAgreement; onCancelled: () 
           <span>
             {tm.plate}{' '}
             <strong className="text-[#141419]">
-              {first?.vehicle?.license_plate ?? tm.plateTbd}
+              {plates || tm.plateTbd}
             </strong>
           </span>
         </div>

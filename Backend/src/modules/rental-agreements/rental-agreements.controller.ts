@@ -1,10 +1,10 @@
 import { Controller, Get, HttpCode, Post, Put, Body, Param, Query, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
-import { CancelReason } from '@shared/types';
 import { RentalAgreementsService } from './rental-agreements.service';
 import { CreateBookingDto } from './dto/create-booking.dto';
 import { AssignVehicleDto } from './dto/assign-vehicle.dto';
 import { QueryAgreementDto } from './dto/query-agreement.dto';
+import { CancelBookingDto } from './dto/cancel-booking.dto';
 import { ModifyBookingDto } from './dto/modify-booking.dto';
 import { ExtendRentalDto } from './dto/extend-rental.dto';
 import { SwapVehicleDto } from './dto/swap-vehicle.dto';
@@ -183,14 +183,13 @@ export class RentalAgreementsController {
   @ApiOperation({ summary: 'Hủy hợp đồng thuê xe và tính toán hoàn 100% cọc hoặc mất cọc theo lý do' })
   async cancel(
     @Param('id') id: string,
-    @Body('reason') reason?: string,
-    @Body('cancel_reason') cancelReason?: CancelReason,
+    @Body() dto: CancelBookingDto,
     @CurrentUser() user?: any,
   ) {
     return this.rentalAgreementsService.cancelBooking(
       id,
-      reason,
-      cancelReason || 'CUSTOMER_CANCELLED',
+      dto.reason,
+      dto.cancel_reason || 'CUSTOMER_CANCELLED',
       user,
     );
   }

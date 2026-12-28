@@ -517,7 +517,8 @@ export default function AdminDashboardPage() {
                       />
                     </div>
                     <p className="text-xs text-subtle">
-                      Còn trống {capacity.remainingSlots} chỗ đỗ (ngưỡng cảnh báo {threshold}%).
+                      Còn trống {capacity.remainingSlots} chỗ đỗ
+                      {capacity.incomingCount ? `, đã trừ ${capacity.incomingCount} xe đang tới` : ''} (ngưỡng cảnh báo {threshold}%).
                     </p>
                   </>
                 ) : (
