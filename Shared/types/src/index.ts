@@ -444,6 +444,9 @@ export interface RentalAgreement {
   checkout_staff_signature?: string | null;
   checkin_customer_signature?: string | null;
   checkin_staff_signature?: string | null;
+  /** [NV-02] Lúc giao xe, nhân viên xác nhận đã xem bản gốc giấy tờ. */
+  originals_verified_at?: string | null;
+  originals_verified_by?: string | null;
   note?: string | null;
   /** [NV-01] Tự tăng mỗi lần hợp đồng đổi, để hai trạm không ghi đè nhau. */
   lock_version?: number;
@@ -473,13 +476,21 @@ export interface CreateBookingDto {
   note?: string;
 }
 
+/**
+ * [NV-02] Một xe trong đơn sau khi sửa. Có `item_id`: giữ hạng mục đó (cùng dòng xe thì giữ cả xe đã gán,
+ * đơn giá và phụ kiện). Không có: xe thêm mới. Hạng mục cũ không được nhắc tới thì bị bỏ khỏi đơn.
+ */
+export interface ModifyBookingItemDto extends BookingItemDto {
+  item_id?: string;
+}
+
 export interface ModifyBookingDto {
   pickup_branch_id?: string;
   return_branch_id?: string;
   expected_pickup_at?: string;
   expected_return_at?: string;
   promotion_code?: string;
-  items?: BookingItemDto[];
+  items?: ModifyBookingItemDto[];
   note?: string;
 }
 
@@ -488,11 +499,14 @@ export interface ExtendRentalDto {
   note?: string;
 }
 
+/** Kết quả sửa đơn; `/modify/preview` trả cùng dạng này mà không ghi gì. */
 export interface ModifyBookingResponse {
   message: string;
   agreement_id: string;
   total_rental_amount: number;
   discount_amount: number;
+  /** Tiền thuê sau giảm giá: mới trừ cũ. Âm là đơn rẻ đi. */
+  price_difference: number;
   deposit_amount: number;
   /**
    * [BE1-15] Luôn bằng 0: không thu thêm cọc sau khi đổi đơn. Phần giá tăng nằm trong
@@ -594,6 +608,8 @@ export interface CheckoutItemDto {
 
 export interface CheckoutAgreementDto {
   agreement_id: string;
+  /** [NV-02] Bắt buộc true: đã xem bản gốc giấy tờ của người đứng tên và bằng lái của mọi người lái. */
+  originals_verified: boolean;
   items: CheckoutItemDto[];
   customer_signature?: string;
   staff_signature?: string;

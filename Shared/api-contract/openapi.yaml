@@ -1147,6 +1147,15 @@ paths:
           schema:
             type: integer
             default: 1
+        - name: excludeAgreementId
+          in: query
+          required: false
+          description: |
+            Booking being modified; its own vehicles are not counted as taken (FIX-07).
+            Public without this parameter. With it, a bearer token of the booking's owner or of staff is required.
+          schema:
+            type: string
+            format: uuid
       responses:
         '200':
           description: Real-time model availability result
@@ -1154,6 +1163,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AvailabilityCheckResponse'
+        '401':
+          description: excludeAgreementId was sent without a valid token
+        '403':
+          description: The caller does not own the excluded booking and is not staff of its branches
 
   /rental-agreements/booking:
     post:
@@ -1335,6 +1348,11 @@ paths:
         When the pickup branch or dates change, an assigned vehicle that no longer fits (other branch,
         clashing schedule) is unassigned and released. Availability is re-checked under the same
         booking lock as createBooking (fn_create_booking_locked); a slot taken meanwhile returns 409 (BE1-19).
+
+        Items sent with an `item_id` are kept: same vehicle, agreed daily price and accessories (NV-02).
+        Items without one are added at the current price. Existing items that are not listed are removed
+        and their vehicles released. Omitting `items` keeps every item. Only removing vehicles never
+        fails for lack of availability. A customer cannot modify after the scheduled pickup time (400).
       operationId: modifyBooking
       security:
         - bearerAuth: []
@@ -1345,10 +1363,40 @@ paths:
         content:
           application/json:
             schema:
-              type: object
+              $ref: '#/components/schemas/ModifyBookingDto'
       responses:
         '200':
           description: Booking modified with updated pricing and deposit calculation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModifyBookingResponse'
+        '409':
+          description: Not enough vehicles, or the booking was changed by someone else meanwhile
+
+  /rental-agreements/{id}/modify/preview:
+    post:
+      tags: [Rental Agreements]
+      summary: Quote a booking change without writing anything (NV-02)
+      description: Same checks and amounts as `PUT /rental-agreements/{id}/modify`.
+      operationId: previewModifyBooking
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModifyBookingDto'
+      responses:
+        '200':
+          description: Amounts after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModifyBookingResponse'
 
   /rental-agreements/{id}/extend:
     put:
@@ -1477,6 +1525,10 @@ paths:
         Staff records initial odometer reading, inspects vehicle condition, uploads
         4-angle photos, and confirms accessory handover (helmets, raincoats, phone holder).
         Vehicles transition to RENTED status.
+
+        Requires the rent to be fully paid and `originals_verified: true`. Rental eligibility (account
+        restriction, debts, age, driving licence) and the insurance of every vehicle through the expected
+        return date are checked again. On success the customer becomes ORIGINAL_VERIFIED.
       operationId: checkoutAgreement
       security:
         - bearerAuth: []
@@ -1492,6 +1544,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/StandardActionResponse'
+        '400':
+          description: Rent not fully paid, original documents not confirmed, customer not eligible, or insurance expires before the return date
+        '409':
+          description: The agreement or a vehicle changed in the meantime
 
   /operations/returns:
     get:
@@ -3736,6 +3792,49 @@ components:
             required: [name, quantity]
       required: [model_id]
 
+    ModifyBookingItemDto:
+      allOf:
+        - $ref: '#/components/schemas/BookingItemDto'
+        - type: object
+          properties:
+            item_id:
+              type: string
+              format: uuid
+              description: Existing item to keep. Leave out for an added vehicle.
+
+    ModifyBookingDto:
+      type: object
+      properties:
+        pickup_branch_id: { type: string, format: uuid }
+        return_branch_id: { type: string, format: uuid }
+        expected_pickup_at: { type: string, format: date-time }
+        expected_return_at: { type: string, format: date-time }
+        promotion_code: { type: string }
+        items:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/ModifyBookingItemDto'
+        note: { type: string }
+
+    ModifyBookingResponse:
+      type: object
+      required: [message, agreement_id, total_rental_amount, discount_amount, price_difference, deposit_amount, additional_deposit_required, remaining_amount]
+      properties:
+        message: { type: string }
+        agreement_id: { type: string, format: uuid }
+        total_rental_amount: { type: number }
+        discount_amount: { type: number }
+        price_difference:
+          type: number
+          description: New rent after discount minus the old one. Negative when the booking gets cheaper.
+        deposit_amount: { type: number }
+        additional_deposit_required: { type: number, description: Always 0 }
+        remaining_amount: { type: number }
+        refund_amount:
+          type: number
+          description: Overpaid part, recorded as a PENDING REFUND
+
     CreateBookingDto:
       type: object
       properties:
@@ -3856,6 +3955,15 @@ components:
           type: string
           format: date-time
           nullable: true
+        originals_verified_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When staff confirmed seeing the original documents at checkout
+        originals_verified_by:
+          type: string
+          format: uuid
+          nullable: true
         lock_version:
           type: integer
           description: Increases on every change, used to reject concurrent updates
@@ -3954,6 +4062,10 @@ components:
         agreement_id:
           type: string
           format: uuid
+        originals_verified:
+          type: boolean
+          enum: [true]
+          description: Staff has seen the original documents of the renter and the driving licence of every rider
         items:
           type: array
           minItems: 1
@@ -3963,7 +4075,7 @@ components:
           type: string
         staff_signature:
           type: string
-      required: [agreement_id, items]
+      required: [agreement_id, originals_verified, items]
 
     ReturnChargeInput:
       type: object
