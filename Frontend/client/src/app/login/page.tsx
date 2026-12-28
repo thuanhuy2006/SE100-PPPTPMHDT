@@ -10,6 +10,7 @@ import BrandLogo from '@/components/BrandLogo';
 import { useAuth } from '@/context/auth-context';
 import { useToast } from '@/components/ToastProvider';
 import { useLanguage } from '@/i18n/LanguageContext';
+import { safeRedirectPath } from '@/lib/safe-redirect';
 
 function LoginForm() {
   const { t } = useLanguage();
@@ -18,7 +19,7 @@ function LoginForm() {
   const searchParams = useSearchParams();
   // `next` (from api-client 401) or `redirect`; only same-site paths are honoured.
   const target = searchParams.get('next') || searchParams.get('redirect') || '/';
-  const redirectUrl = target.startsWith('/') && !target.startsWith('//') ? target : '/';
+  const redirectUrl = safeRedirectPath(target);
 
   const { login, isAuthenticated, user } = useAuth();
   const toast = useToast();
