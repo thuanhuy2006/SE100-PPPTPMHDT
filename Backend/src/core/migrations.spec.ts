@@ -402,9 +402,9 @@ describe('Migration trên Postgres thật (PGlite)', () => {
     expect(rows).toEqual([{ is_restricted: true }]);
   });
 
-  it('file đồng bộ chứa nguyên văn 019 đến 022', () => {
+  it('file đồng bộ chứa nguyên văn 019 đến 024', () => {
     const syncFile = readSql(join(DATABASE_DIR, 'supabase_sync_and_seed.sql'));
-    for (const sql of [readMigration('019'), readMigration('020'), readMigration('021'), readMigration('022')]) {
+    for (const sql of ['019', '020', '021', '022', '023', '024'].map(readMigration)) {
       expect(syncFile).toContain(sql.trim());
     }
   });
@@ -419,6 +419,32 @@ describe('Migration trên Postgres thật (PGlite)', () => {
     expect(migrationRows.some((row) => row.hang_muc.startsWith('020'))).toBe(true);
     expect(migrationRows.some((row) => row.hang_muc.startsWith('021'))).toBe(true);
     expect(migrationRows.some((row) => row.hang_muc.startsWith('022'))).toBe(true);
+    expect(migrationRows.some((row) => row.hang_muc.startsWith('023'))).toBe(true);
+    expect(migrationRows.some((row) => row.hang_muc.startsWith('024'))).toBe(true);
     expect(migrationRows.filter((row) => !row.ok)).toEqual([]);
+  });
+
+  it('dữ liệu mẫu cho buổi báo cáo khớp tiền, và chạy lại không nhân đôi', async () => {
+    const demoSql = readSql(join(DATABASE_DIR, 'demo_data.sql'));
+    const totals = async () =>
+      (
+        await db.query(`
+          SELECT count(*)::int AS don,
+                 (SELECT count(*)::int FROM payment_transactions WHERE transaction_id::text LIKE 'd0000000-%') AS giao_dich,
+                 count(*) FILTER (WHERE a.total_rental_amount - a.remaining_amount <> (
+                   SELECT sum(p.amount) FROM payment_transactions p
+                   WHERE p.agreement_id = a.agreement_id AND p.transaction_type <> 'SURCHARGE'))::int AS lech_tien,
+                 (SELECT count(*)::int FROM vehicles WHERE status = 'RENTED' AND license_plate = '49-B1 999.99') AS dang_thue,
+                 (SELECT count(*)::int FROM vehicle_gps WHERE gps_status = 'SIGNAL_LOST') AS mat_tin_hieu
+          FROM rental_agreements a WHERE a.agreement_id::text LIKE 'd0000000-%'`)
+      ).rows[0];
+    const expected = { don: 10, giao_dich: 20, lech_tien: 0, dang_thue: 1, mat_tin_hieu: 0 };
+
+    // Dữ liệu của test trước đã được hoàn tác, nên nạp lại xe và trạm mẫu
+    await db.exec(readSql(join(DATABASE_DIR, 'seed.sql')));
+    await db.exec(demoSql);
+    expect(await totals()).toEqual(expected);
+    await db.exec(demoSql);
+    expect(await totals()).toEqual(expected);
   });
 });
