@@ -13,15 +13,12 @@ import { checkAvailability, checkAvailabilityAnyBranch, fetchBranches, fetchVehi
 import type { AvailabilityCheckResponse } from '@shared/types';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { localized } from '@/lib/localized';
+import { earliestPickup, toLocalInput } from '@/lib/input-rules';
 
 const TYPE_KEYS = ['ALL', 'SCOOTER', 'SEMI_AUTOMATIC', 'MANUAL_CLUTCH', 'ELECTRIC'];
 
 type SortOrder = 'DEFAULT' | 'PRICE_ASC' | 'PRICE_DESC';
 
-const pad = (n: number) => String(n).padStart(2, '0');
-/** "YYYY-MM-DDTHH:mm" theo giờ địa phương (định dạng của DateTimeField). */
-const toLocalInput = (d: Date) =>
-  `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 const plusOneDay = (value: string) => {
   const d = new Date(value);
   return isNaN(d.getTime()) ? '' : toLocalInput(new Date(d.getTime() + 24 * 60 * 60 * 1000));
@@ -39,7 +36,7 @@ function VehiclesContent() {
   const [returnBranch, setReturnBranch] = useState<string>(
     searchParams.get('returnBranch') || searchParams.get('pickupBranch') || '',
   );
-  const initialPickup = searchParams.get('pickupAt') || toLocalInput(new Date());
+  const initialPickup = searchParams.get('pickupAt') || earliestPickup();
   const [pickupAt, setPickupAt] = useState<string>(initialPickup);
   const [returnAt, setReturnAt] = useState<string>(searchParams.get('returnAt') || plusOneDay(initialPickup));
 
@@ -52,7 +49,7 @@ function VehiclesContent() {
   const [sortOrder, setSortOrder] = useState<SortOrder>('DEFAULT');
   const [loading, setLoading] = useState<boolean>(true);
 
-  const minPickup = toLocalInput(new Date());
+  const minPickup = toLocalInput(new Date(Date.now() + 60 * 60 * 1000));
 
   useEffect(() => {
     fetchBranches()
@@ -73,6 +70,10 @@ function VehiclesContent() {
     setError('');
     if (!pickupAt || !returnAt || new Date(returnAt) <= new Date(pickupAt)) {
       setError(v.errInvalidTime);
+      return;
+    }
+    if (new Date(pickupAt).getTime() < Date.now() + 55 * 60 * 1000) {
+      setError(t.public.home.errLeadTime);
       return;
     }
     const branchIds = branches.map((b) => b.branch_id);

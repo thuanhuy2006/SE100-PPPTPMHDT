@@ -22,6 +22,7 @@ import {
   Send,
 } from 'lucide-react';
 import type { GpsStatus, RentalAgreement, UserRole } from '@shared/types';
+import Highlight from '@/components/Highlight';
 import {
   fetchFleetGps,
   sendGpsPing,
@@ -725,8 +726,10 @@ export default function FleetGpsPage() {
                         </a>
                       )}
                       <span className="text-subtle">
-                        HĐ #{ag.agreement_id.slice(0, 8).toUpperCase()} · trả dự kiến{' '}
-                        {new Date(ag.expected_return_at).toLocaleString('vi-VN')}
+                        <Highlight>
+                          HĐ #{ag.agreement_id.slice(0, 8).toUpperCase()} · trả dự kiến{' '}
+                          {new Date(ag.expected_return_at).toLocaleString('vi-VN')}
+                        </Highlight>
                       </span>
                       <Link href="/rentals" className="inline-flex items-center gap-1 text-link hover:underline">
                         <FileText className="w-3.5 h-3.5" />

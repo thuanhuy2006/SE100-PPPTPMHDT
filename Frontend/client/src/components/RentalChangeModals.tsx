@@ -21,6 +21,7 @@ import {
 import { formatMoney } from '@/lib/rental-format';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { localized } from '@/lib/localized';
+import { MAX_BIKES_PER_MODEL } from '@/lib/input-rules';
 
 const pad = (n: number) => String(n).padStart(2, '0');
 /** ISO -> "YYYY-MM-DDTHH:mm" (local) for DateTimeField */
@@ -268,6 +269,7 @@ export function ModifyBookingModal({ ag, onClose, onChanged }: Props) {
               <button
                 type="button"
                 aria-label={tm.oneMore}
+                disabled={line.quantity >= MAX_BIKES_PER_MODEL}
                 onClick={() => updateLine(i, { quantity: line.quantity + 1 })}
                 className={step}
               >

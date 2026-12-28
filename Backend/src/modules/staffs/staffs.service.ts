@@ -7,6 +7,7 @@ import {
   InternalServerErrorException,
 } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+import { throwIfDuplicate } from '../../core/supabase/duplicate-error';
 import { CreateStaffDto } from './dto/create-staff.dto';
 import { UpdateStaffDto } from './dto/update-staff.dto';
 import {
@@ -112,6 +113,7 @@ export class StaffsService {
       if (createdAuthUserId) {
         await client.auth.admin.deleteUser(createdAuthUserId).catch(() => undefined);
       }
+      throwIfDuplicate(error);
       throw new BadRequestException(
         `Không thể tạo hồ sơ nhân viên: ${error?.message || 'Lỗi không xác định'}`,
       );
@@ -200,6 +202,7 @@ export class StaffsService {
           .updateUserById(existing.user_id, { email: previousEmail, email_confirm: true })
           .catch(() => undefined);
       }
+      throwIfDuplicate(error);
       throw new BadRequestException(`Không thể cập nhật hồ sơ nhân viên: ${error?.message || 'Lỗi không xác định'}`);
     }
 

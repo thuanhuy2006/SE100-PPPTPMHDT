@@ -15,6 +15,16 @@ import ConfirmModal from '@/components/ConfirmModal';
 import Modal from '@/components/Modal';
 import RowActionMenu, { type RowActionItem } from '@/components/RowActionMenu';
 import { useToast } from '@/components/ToastProvider';
+import {
+  EMAIL_PATTERN,
+  EMAIL_TITLE,
+  NAME_PATTERN,
+  NAME_TITLE,
+  normalizePhone,
+  PHONE_PATTERN,
+  PHONE_TITLE,
+  phoneChars,
+} from '@/lib/input-rules';
 import type { Staff, Branch } from '@shared/types';
 
 export default function StaffsSettingsPage() {
@@ -94,6 +104,9 @@ export default function StaffsSettingsPage() {
     setModalOpen(true);
   };
 
+  // Email là tài khoản đăng nhập: đổi được nhưng không xóa trắng được
+  const emailRequired = !editing || !!editing.email;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!fullName.trim() || !phone.trim()) return;
@@ -102,7 +115,7 @@ export default function StaffsSettingsPage() {
       if (editing) {
         await updateStaff(editing.staff_id, {
           full_name: fullName.trim(),
-          phone: phone.trim(),
+          phone: normalizePhone(phone),
           email: email.trim() || undefined,
           role,
           branch_id: role === 'ADMIN' ? undefined : branchId,
@@ -111,7 +124,7 @@ export default function StaffsSettingsPage() {
       } else {
         await createStaff({
           full_name: fullName.trim(),
-          phone: phone.trim(),
+          phone: normalizePhone(phone),
           email: email.trim(),
           password,
           role,
@@ -303,6 +316,9 @@ export default function StaffsSettingsPage() {
               <label className="block font-medium text-muted mb-1">Họ và tên *</label>
               <input
                 required
+                maxLength={150}
+                pattern={NAME_PATTERN}
+                title={NAME_TITLE}
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
                 className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas"
@@ -313,16 +329,23 @@ export default function StaffsSettingsPage() {
                 <label className="block font-medium text-muted mb-1">Số điện thoại *</label>
                 <input
                   required
+                  type="tel"
+                  pattern={PHONE_PATTERN}
+                  title={PHONE_TITLE}
+                  maxLength={20}
                   value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
+                  onChange={(e) => setPhone(phoneChars(e.target.value))}
                   className="w-full h-9 px-3 border border-hairline rounded-sm text-ink bg-canvas font-mono"
                 />
               </div>
               <div>
-                <label className="block font-medium text-muted mb-1">Email {!editing && '*'}</label>
+                <label className="block font-medium text-muted mb-1">Email {emailRequired && '*'}</label>
                 <input
                   type="email"
-                  required={!editing}
+                  required={emailRequired}
+                  maxLength={150}
+                  pattern={EMAIL_PATTERN}
+                  title={EMAIL_TITLE}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="name@motorental.vn"

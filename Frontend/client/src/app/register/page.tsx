@@ -4,6 +4,7 @@ import { useEffect, useState, Suspense } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ArrowRight, CheckCircle2 } from 'lucide-react';
+import Highlight from '@/components/Highlight';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import BrandLogo from '@/components/BrandLogo';
@@ -12,6 +13,7 @@ import { useToast } from '@/components/ToastProvider';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { formatPublicSettingsLabels, usePublicSettings } from '@/lib/use-public-settings';
 import { sendRegisterOtpApi } from '@/services/api';
+import { isEmail, isIdNumber, isPersonName, isPhone, normalizePhone, phoneChars } from '@/lib/input-rules';
 
 function RegisterForm() {
   const { t } = useLanguage();
@@ -68,7 +70,10 @@ function RegisterForm() {
   };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const { name, value } = e.target;
+    const { name } = e.target;
+    let { value } = e.target;
+    if (name === 'phone') value = phoneChars(value);
+    if (name === 'idNumber') value = value.toUpperCase().replace(/[^A-Z0-9]/g, '');
     setFormData((prev) => ({ ...prev, [name]: value }));
   };
 
@@ -81,12 +86,20 @@ function RegisterForm() {
       setError(r.errName);
       return;
     }
-    if (!formData.phone.trim() || formData.phone.length < 9) {
+    if (!isPersonName(formData.fullName)) {
+      setError(r.errNameFormat);
+      return;
+    }
+    if (!isPhone(formData.phone)) {
       setError(r.errPhone);
       return;
     }
-    if (!formData.email.trim() || !formData.email.includes('@')) {
+    if (!isEmail(formData.email)) {
       setError(r.errEmail);
+      return;
+    }
+    if (formData.idNumber && !isIdNumber(formData.idNumber)) {
+      setError(r.errIdNumber);
       return;
     }
     if (!formData.password || formData.password.length < 6) {
@@ -110,7 +123,7 @@ function RegisterForm() {
       setIsSubmitting(true);
       await register({
         fullName: formData.fullName,
-        phone: formData.phone,
+        phone: normalizePhone(formData.phone),
         email: formData.email,
         password: formData.password,
         otpCode,
@@ -218,6 +231,7 @@ function RegisterForm() {
                   <input
                     type="text"
                     name="fullName"
+                    maxLength={150}
                     value={formData.fullName}
                     onChange={handleChange}
                     placeholder={r.fullNamePlaceholder}
@@ -250,6 +264,7 @@ function RegisterForm() {
                   <input
                     type="email"
                     name="email"
+                    maxLength={150}
                     value={formData.email}
                     onChange={handleChange}
                     placeholder={r.emailPlaceholder}
@@ -265,6 +280,7 @@ function RegisterForm() {
                   <input
                     type="text"
                     name="idNumber"
+                    maxLength={12}
                     value={formData.idNumber}
                     onChange={handleChange}
                     placeholder={r.idNumberPlaceholder}
@@ -320,7 +336,9 @@ function RegisterForm() {
 
               {otpSent && (
                 <div className="p-4 rounded-xl bg-[#ffc709]/10 border border-[#ffc709]/40 space-y-3">
-                  <p className="text-xs text-[#141419]">{r.otpSentDesc(formData.email.trim())}</p>
+                  <p className="text-xs text-[#141419]">
+                    <Highlight>{r.otpSentDesc(formData.email.trim())}</Highlight>
+                  </p>
                   <label htmlFor="otpCode" className="block text-xs font-bold text-[#141419]">
                     {r.otpLabel} <span className="text-rose-500">*</span>
                   </label>

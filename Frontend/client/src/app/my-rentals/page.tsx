@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { AlertTriangle, ArrowRight, CalendarDays, Clock, MapPin, Plus } from 'lucide-react';
 import type { AgreementStatus, ReceivableDebt, RentalAgreement } from '@shared/types';
+import Highlight from '@/components/Highlight';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import { useAuth } from '@/context/auth-context';
@@ -202,7 +203,9 @@ function RentalCard({ ag, onCancelled }: { ag: RentalAgreement; onCancelled: () 
         {canCancel && (
           confirmingCancel ? (
             <div className="flex flex-wrap items-center sm:justify-end gap-1.5">
-              <p className="basis-full text-xs text-rose-800">{cancelNotice(ag, t)}</p>
+              <p className="basis-full text-xs text-rose-800">
+                <Highlight className="font-bold text-rose-700">{cancelNotice(ag, t)}</Highlight>
+              </p>
               <button
                 type="button"
                 disabled={cancelling}

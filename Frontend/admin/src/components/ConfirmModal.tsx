@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
+import Highlight from '@/components/Highlight';
 import Modal from '@/components/Modal';
 
 interface ConfirmModalProps {
@@ -43,6 +44,13 @@ export default function ConfirmModal({
         ? 'bg-amber-600 hover:bg-amber-700 text-white'
         : 'bg-primary hover:bg-primary-active text-on-primary';
 
+  const highlightClass =
+    variant === 'danger'
+      ? 'font-semibold text-danger'
+      : variant === 'warning'
+        ? 'font-semibold text-warning'
+        : 'font-semibold text-ink';
+
   return (
     <Modal open={open} onClose={onCancel} closeDisabled={loading} maxWidthClass="max-w-md">
       <div className="bg-canvas border border-hairline rounded-lg w-full p-6 space-y-5 shadow-overlay">
@@ -61,7 +69,9 @@ export default function ConfirmModal({
             </div>
             <div className="space-y-1">
               <h3 className="text-base font-semibold text-ink">{title}</h3>
-              <p className="text-xs text-muted leading-relaxed">{description}</p>
+              <p className="text-xs text-muted leading-relaxed">
+                <Highlight className={highlightClass}>{description}</Highlight>
+              </p>
             </div>
           </div>
           <button

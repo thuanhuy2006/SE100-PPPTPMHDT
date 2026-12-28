@@ -11,11 +11,23 @@ import {
   CheckCircle2,
   Bike,
 } from 'lucide-react';
+import Highlight from '@/components/Highlight';
 import { createTransferOrder, fetchTransferOrders } from '@/services/transfer.service';
 import { fetchBranches, fetchBranchCapacity } from '@/services/branch.service';
 import { fetchVehicles } from '@/services/fleet.service';
 import { getLockedBranchId } from '@/services/api-client';
 import { AlertBanner } from '@/components/AlertBanner';
+import {
+  NAME_PATTERN,
+  NAME_TITLE,
+  normalizePhone,
+  PHONE_PATTERN,
+  PHONE_TITLE,
+  phoneChars,
+  PLATE_PATTERN,
+  PLATE_TITLE,
+  plateChars,
+} from '@/lib/input-rules';
 import type { Branch, BranchCapacityResponse, Vehicle } from '@shared/types';
 
 export default function CreateTransferPage() {
@@ -149,7 +161,7 @@ export default function CreateTransferPage() {
         vehicle_ids: selectedVehicleIds,
         truck_license_plate: truckPlate.trim() || undefined,
         driver_name: driverName.trim() || undefined,
-        driver_phone: driverPhone.trim() || undefined,
+        driver_phone: normalizePhone(driverPhone) || undefined,
         note,
       });
 
@@ -255,11 +267,13 @@ export default function CreateTransferPage() {
             <div className="flex items-center gap-2">
               {isOverflow ? <AlertTriangle className="w-4 h-4" /> : <CheckCircle2 className="w-4 h-4" />}
               <span>
-                {isOverflow
-                  ? `Quá tải: Trạm đích chỉ còn ${targetCapacity.remainingSlots} chỗ trống, không thể nhận thêm ${selectedVehicleIds.length} xe!`
-                  : `Trạm đích còn trống ${targetCapacity.remainingSlots} chỗ đỗ xe${
-                      targetCapacity.incomingCount ? ` (đã trừ ${targetCapacity.incomingCount} xe đang được chuyển tới)` : ''
-                    }.`}
+                <Highlight>
+                  {isOverflow
+                    ? `Quá tải: Trạm đích chỉ còn ${targetCapacity.remainingSlots} chỗ trống, không thể nhận thêm ${selectedVehicleIds.length} xe!`
+                    : `Trạm đích còn trống ${targetCapacity.remainingSlots} chỗ đỗ xe${
+                        targetCapacity.incomingCount ? ` (đã trừ ${targetCapacity.incomingCount} xe đang được chuyển tới)` : ''
+                      }.`}
+                </Highlight>
               </span>
             </div>
             <span className="font-mono tabular-nums font-medium">
@@ -327,8 +341,11 @@ export default function CreateTransferPage() {
             <label className="block text-xs font-medium text-muted">Biển số xe tải chở:</label>
             <input
               type="text"
+              maxLength={30}
+              pattern={PLATE_PATTERN}
+              title={PLATE_TITLE}
               value={truckPlate}
-              onChange={(e) => setTruckPlate(e.target.value)}
+              onChange={(e) => setTruckPlate(plateChars(e.target.value))}
               className="w-full h-9 px-3 text-xs bg-canvas border border-hairline rounded-sm text-ink font-mono"
             />
           </div>
@@ -336,6 +353,9 @@ export default function CreateTransferPage() {
             <label className="block text-xs font-medium text-muted">Họ tên tài xế:</label>
             <input
               type="text"
+              maxLength={150}
+              pattern={NAME_PATTERN}
+              title={NAME_TITLE}
               value={driverName}
               onChange={(e) => setDriverName(e.target.value)}
               className="w-full h-9 px-3 text-xs bg-canvas border border-hairline rounded-sm text-ink"
@@ -344,9 +364,12 @@ export default function CreateTransferPage() {
           <div className="space-y-1">
             <label className="block text-xs font-medium text-muted">Số điện thoại tài xế:</label>
             <input
-              type="text"
+              type="tel"
+              maxLength={20}
+              pattern={PHONE_PATTERN}
+              title={PHONE_TITLE}
               value={driverPhone}
-              onChange={(e) => setDriverPhone(e.target.value)}
+              onChange={(e) => setDriverPhone(phoneChars(e.target.value))}
               className="w-full h-9 px-3 text-xs bg-canvas border border-hairline rounded-sm text-ink font-mono"
             />
           </div>

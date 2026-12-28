@@ -5,6 +5,7 @@ import {
   ConflictException,
 } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+import { throwIfDuplicate } from '../../core/supabase/duplicate-error';
 import { CreatePromotionDto } from './dto/create-promotion.dto';
 import { UpdatePromotionDto } from './dto/update-promotion.dto';
 import { ApplyPromotionDto } from './dto/apply-promotion.dto';
@@ -84,6 +85,7 @@ export class PromotionsService {
       .single();
 
     if (error) {
+      throwIfDuplicate(error);
       throw new BadRequestException(`Không thể tạo khuyến mãi: ${error.message}`);
     }
     return data;
@@ -124,6 +126,7 @@ export class PromotionsService {
       .single();
 
     if (error || !data) {
+      throwIfDuplicate(error);
       throw new BadRequestException(`Không thể cập nhật khuyến mãi: ${error?.message || 'Lỗi không xác định'}`);
     }
     return data;

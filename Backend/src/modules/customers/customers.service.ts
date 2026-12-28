@@ -8,6 +8,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service';
+import { throwIfDuplicate } from '../../core/supabase/duplicate-error';
 import { StorageService, SignedUploadUrlResult } from '../../core/supabase/storage.service';
 import { pgrstQuote } from '../../core/supabase/postgrest-filter';
 import { CreateCustomerDto } from './dto/create-customer.dto';
@@ -155,6 +156,7 @@ export class CustomersService {
       .single();
 
     if (error || !data) {
+      throwIfDuplicate(error);
       throw new BadRequestException(`Không thể tạo hồ sơ khách hàng: ${error?.message || 'Lỗi không xác định'}`);
     }
 
@@ -313,6 +315,7 @@ export class CustomersService {
       .single();
 
     if (error || !data) {
+      throwIfDuplicate(error);
       throw new BadRequestException(`Không thể cập nhật hồ sơ khách hàng: ${error?.message || 'Lỗi không xác định'}`);
     }
 

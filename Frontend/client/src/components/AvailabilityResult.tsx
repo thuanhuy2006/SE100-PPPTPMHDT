@@ -1,6 +1,7 @@
 'use client';
 
 import type { AvailabilityCheckResponse } from '@shared/types';
+import Highlight from '@/components/Highlight';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { Modal } from '@/components/RentalChangeModals';
 import { localized } from '@/lib/localized';
@@ -25,7 +26,9 @@ export default function AvailabilityResult({
   if (result.available) {
     return (
       <p className="text-sm font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2">
-        {allBranches ? ta.remainingAtLeast(result.remainingSlots) : ta.remaining(result.remainingSlots)}
+        <Highlight>
+          {allBranches ? ta.remainingAtLeast(result.remainingSlots) : ta.remaining(result.remainingSlots)}
+        </Highlight>
       </p>
     );
   }
