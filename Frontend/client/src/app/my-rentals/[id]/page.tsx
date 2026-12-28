@@ -13,6 +13,7 @@ import { useLanguage } from '@/i18n/LanguageContext';
 import { cancelBooking, getAgreementDetails, getInspection, startVnPayPayment } from '@/services/api';
 import { ExtendRentalModal, ModifyBookingModal } from '@/components/RentalChangeModals';
 import {
+  currentItems,
   statusBadge,
   formatCancelReason,
   formatFullDateTime,
@@ -392,7 +393,7 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
   }
 
   const badge = statusBadge(ag.status, t);
-  const items = ag.items ?? [];
+  const items = currentItems(ag);
   const penalties = items.reduce((s, i) => s + (i.penalty_amount || 0), 0);
   const depositPaid = ag.payment_status === 'DEPOSITED' || ag.payment_status === 'FULLY_PAID';
   const phone = ag.pickup_branch?.phone;

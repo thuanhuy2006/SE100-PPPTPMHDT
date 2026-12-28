@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { AgreementStatus, CancelReason, DebtType, PaymentStatus } from '@shared/types';
+import type { AgreementStatus, CancelReason, DebtType, PaymentStatus, RentalAgreement, RentalAgreementItem } from '@shared/types';
 
 import type { Dictionary } from '@/i18n/vi';
 
@@ -70,3 +70,8 @@ export function useCountdown(expiresAt?: string | null): number | null {
 
 export const formatMmSs = (sec: number): string =>
   `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
+
+/** Các xe còn trong đơn. Xe đã bỏ khỏi đơn thì không tính; đơn bị hủy thì vẫn trả các xe đã đặt. */
+export function currentItems(ag: RentalAgreement): RentalAgreementItem[] {
+  return (ag.items ?? []).filter((i) => ag.status === 'CANCELLED' || i.status !== 'CANCELLED');
+}

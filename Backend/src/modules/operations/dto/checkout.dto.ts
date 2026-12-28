@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   ArrayMinSize,
+  Equals,
   IsArray,
   IsInt,
   IsNotEmpty,
@@ -69,6 +70,14 @@ export class CheckoutAgreementDto {
   @IsNotEmpty()
   @IsUUID()
   agreement_id: string;
+
+  @ApiProperty({
+    description:
+      '[NV-02] Nhân viên xác nhận đã xem bản gốc giấy tờ của người đứng tên và bằng lái của mọi người lái',
+    example: true,
+  })
+  @Equals(true, { message: 'Nhân viên phải xác nhận đã xem bản gốc giấy tờ trước khi giao xe' })
+  originals_verified: boolean;
 
   @ApiProperty({ description: 'Danh sách bàn giao từng xe', type: [CheckoutItemDto] })
   @IsArray()

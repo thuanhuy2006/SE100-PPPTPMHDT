@@ -5,6 +5,8 @@ import type {
   AssignVehicleDto,
   CancelBookingDto,
   CancelReason,
+  ModifyBookingDto,
+  ModifyBookingResponse,
   QueryAgreementDto,
   StandardActionResponse,
   CreateBookingDto,
@@ -78,6 +80,18 @@ export async function assignVehicleToAgreement(dto: AssignVehicleDto): Promise<S
     method: 'POST',
     body: JSON.stringify(dto),
   });
+}
+
+/** [NV-02] Sửa đơn trước khi giao xe. `preview`: chỉ tính số tiền sau khi sửa, không ghi gì. */
+export async function modifyBooking(
+  agreementId: string,
+  dto: ModifyBookingDto,
+  { preview = false } = {},
+): Promise<ModifyBookingResponse> {
+  return adminApiClient<ModifyBookingResponse>(
+    `/rental-agreements/${agreementId}/modify${preview ? '/preview' : ''}`,
+    { method: preview ? 'POST' : 'PUT', body: JSON.stringify(dto) },
+  );
 }
 
 /** PUT /rental-agreements/:id/cancel. @shared/types chưa có kiểu này; chế độ demo không tính tiền. */
