@@ -18,12 +18,13 @@ export class CreatePaymentDto {
   branch_id?: string;
 
   @ApiProperty({
-    enum: ['DEPOSIT', 'RENTAL_PAYMENT', 'SURCHARGE', 'DEBT_PAYMENT', 'REFUND'],
+    description: 'Khoản hoàn (REFUND) do hệ thống tạo, không nhập tay',
+    enum: ['DEPOSIT', 'RENTAL_PAYMENT', 'SURCHARGE', 'DEBT_PAYMENT'],
     example: 'DEPOSIT',
   })
   @IsNotEmpty()
-  @IsIn(['DEPOSIT', 'RENTAL_PAYMENT', 'SURCHARGE', 'DEBT_PAYMENT', 'REFUND'])
-  transaction_type: 'DEPOSIT' | 'RENTAL_PAYMENT' | 'SURCHARGE' | 'DEBT_PAYMENT' | 'REFUND';
+  @IsIn(['DEPOSIT', 'RENTAL_PAYMENT', 'SURCHARGE', 'DEBT_PAYMENT'])
+  transaction_type: 'DEPOSIT' | 'RENTAL_PAYMENT' | 'SURCHARGE' | 'DEBT_PAYMENT';
 
   @ApiProperty({
     enum: ['CASH', 'BANK_TRANSFER', 'VNPAY'],

@@ -30,6 +30,7 @@ import { checkAvailability, fetchBranches, fetchVehicleModelById, fetchVehicleMo
 import type { AvailabilityCheckResponse, Branch, VehicleModel } from '@shared/types';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { localized } from '@/lib/localized';
+import { formatPublicSettingsLabels, usePublicSettings } from '@/lib/use-public-settings';
 
 const fmt = (n: number) => n.toLocaleString('vi-VN') + 'đ';
 
@@ -48,6 +49,8 @@ function Check() {
 function VehicleDetailContent({ modelId }: { modelId: string }) {
   const { t, lang } = useLanguage();
   const d = t.public.vehicleDetail;
+  const publicSettings = usePublicSettings();
+  const pubLabels = formatPublicSettingsLabels(publicSettings);
   const TYPE_LABEL = t.public.typeLabels;
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -181,7 +184,7 @@ function VehicleDetailContent({ modelId }: { modelId: string }) {
   ];
 
   const total = model.daily_rent_price * days;
-  const deposit = Math.round(total * 0.3);
+  const deposit = publicSettings ? Math.round((total * publicSettings.deposit_rate_percent) / 100) : null;
 
   const bookingQuery = new URLSearchParams({
     modelId: model.model_id,
@@ -244,7 +247,7 @@ function VehicleDetailContent({ modelId }: { modelId: string }) {
               <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-3.5">
                 <h2 className="text-base font-bold">{d.policyTitle}</h2>
                 <ul className="list-disc pl-[18px] space-y-2.5 text-sm leading-normal text-slate-700">
-                  {d.policy.map((item) => (
+                  {d.policy(pubLabels.rate, pubLabels.mins).map((item) => (
                     <li key={item}>{item}</li>
                   ))}
                 </ul>
@@ -287,12 +290,12 @@ function VehicleDetailContent({ modelId }: { modelId: string }) {
                 <dd className="font-semibold">{fmt(total)}</dd>
               </div>
               <div className="flex justify-between">
-                <dt className="text-slate-500">{d.deposit}</dt>
-                <dd className="font-bold text-amber-700">{fmt(deposit)}</dd>
+                <dt className="text-slate-500">{d.deposit(pubLabels.rate)}</dt>
+                <dd className="font-bold text-amber-700">{deposit === null ? '…' : fmt(deposit)}</dd>
               </div>
               <div className="flex justify-between pt-2.5 border-t border-dashed border-slate-200">
                 <dt className="text-slate-500">{d.payAtPickup}</dt>
-                <dd className="font-semibold">{fmt(total - deposit)}</dd>
+                <dd className="font-semibold">{deposit === null ? '…' : fmt(total - deposit)}</dd>
               </div>
             </dl>
 
@@ -322,7 +325,7 @@ function VehicleDetailContent({ modelId }: { modelId: string }) {
                 <circle cx="12" cy="12" r="9" />
                 <path d="M12 7v5l3 2" />
               </svg>
-              {d.holdNote}
+              {d.holdNote(pubLabels.mins)}
             </p>
           </aside>
         </div>

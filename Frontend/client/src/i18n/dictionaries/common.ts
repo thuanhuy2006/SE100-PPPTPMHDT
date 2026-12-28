@@ -10,7 +10,7 @@ export const commonVi = {
   },
   cancelReason: {
     PAYMENT_FAILED: 'Thanh toán đặt cọc thất bại',
-    DEPOSIT_EXPIRED: 'Hết hạn giữ chỗ (quá 15 phút chưa đặt cọc)',
+    DEPOSIT_EXPIRED: 'Hết hạn giữ chỗ (quá hạn chưa đặt cọc)',
     CUSTOMER_CANCELLED: 'Khách hàng chủ động hủy đơn',
     NO_SHOW: 'Khách không đến nhận xe theo lịch hẹn',
     CUSTOMER_FAULT: 'Hủy do chưa đủ điều kiện nhận xe',
@@ -26,7 +26,7 @@ export const commonVi = {
   },
   paymentStatus: {
     UNPAID: 'Chưa thanh toán',
-    DEPOSITED: 'Đã đặt cọc 30%',
+    DEPOSITED: 'Đã đặt cọc',
     FULLY_PAID: 'Đã thanh toán đủ',
   },
   /** Lỗi do chính frontend phát sinh (services/api.ts); lỗi từ backend hiển thị nguyên văn. */
@@ -64,7 +64,7 @@ export const commonEn: typeof commonVi = {
   },
   cancelReason: {
     PAYMENT_FAILED: 'Deposit payment failed',
-    DEPOSIT_EXPIRED: 'Reservation expired (deposit not paid within 15 minutes)',
+    DEPOSIT_EXPIRED: 'Reservation expired (deposit not paid in time)',
     CUSTOMER_CANCELLED: 'Cancelled by customer',
     NO_SHOW: 'Customer did not show up for pickup',
     CUSTOMER_FAULT: 'Cancelled: rental requirements not met',
@@ -80,7 +80,7 @@ export const commonEn: typeof commonVi = {
   },
   paymentStatus: {
     UNPAID: 'Unpaid',
-    DEPOSITED: '30% deposit paid',
+    DEPOSITED: 'Deposit paid',
     FULLY_PAID: 'Fully paid',
   },
   apiErrors: {

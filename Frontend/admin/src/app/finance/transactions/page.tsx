@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { RefreshCw, DollarSign, CreditCard, Wallet, Undo2, X } from 'lucide-react';
+import { RefreshCw, DollarSign, CreditCard, Wallet, Undo2, HandCoins, X } from 'lucide-react';
 import {
   fetchPaymentTransactions,
   reversePaymentTransaction,
@@ -10,6 +10,7 @@ import {
 } from '@/services/finance.service';
 import { getAdminUser } from '@/services/api-client';
 import Modal from '@/components/Modal';
+import RefundModal from './RefundModal';
 import { useToast } from '@/components/ToastProvider';
 import {
   TRANSACTION_TYPE_META,
@@ -24,16 +25,22 @@ const sumSigned = (list: PaymentTransaction[]) =>
 
 const shortId = (id?: string | null) => (id ? id.slice(0, 8).toUpperCase() : '');
 
+const isPendingRefund = (tx: PaymentTransaction) =>
+  tx.transaction_type === 'REFUND' && tx.status === 'PENDING';
+
 export default function FinanceTransactionsPage() {
   const toast = useToast();
   const [transactions, setTransactions] = useState<PaymentTransaction[]>([]);
   const [methodFilter, setMethodFilter] = useState<'ALL' | PaymentMethod>('ALL');
   const [typeFilter, setTypeFilter] = useState<'ALL' | TransactionType>('ALL');
+  const [pendingRefundsOnly, setPendingRefundsOnly] = useState(false);
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [canReverse, setCanReverse] = useState(false);
+  // Đảo giao dịch và hoàn tiền: chỉ ADMIN, MANAGER
+  const [canManage, setCanManage] = useState(false);
+  const [refundTarget, setRefundTarget] = useState<PaymentTransaction | null>(null);
 
   const [reverseTarget, setReverseTarget] = useState<PaymentTransaction | null>(null);
   const [reverseReason, setReverseReason] = useState('');
@@ -41,7 +48,7 @@ export default function FinanceTransactionsPage() {
 
   useEffect(() => {
     const role = getAdminUser()?.role;
-    setCanReverse(role === 'ADMIN' || role === 'MANAGER');
+    setCanManage(role === 'ADMIN' || role === 'MANAGER');
   }, []);
 
   const loadData = useCallback(async () => {
@@ -50,7 +57,8 @@ export default function FinanceTransactionsPage() {
     try {
       const list = await fetchPaymentTransactions({
         paymentMethod: methodFilter === 'ALL' ? undefined : methodFilter,
-        transactionType: typeFilter === 'ALL' ? undefined : typeFilter,
+        transactionType: pendingRefundsOnly ? 'REFUND' : typeFilter === 'ALL' ? undefined : typeFilter,
+        status: pendingRefundsOnly ? 'PENDING' : undefined,
         startDate: startDate || undefined,
         endDate: endDate || undefined,
       });
@@ -60,7 +68,7 @@ export default function FinanceTransactionsPage() {
     } finally {
       setLoading(false);
     }
-  }, [methodFilter, typeFilter, startDate, endDate]);
+  }, [methodFilter, typeFilter, pendingRefundsOnly, startDate, endDate]);
 
   useEffect(() => {
     loadData();
@@ -80,7 +88,7 @@ export default function FinanceTransactionsPage() {
   const onlineTotal = sumSigned(successList.filter((t) => t.payment_method !== 'CASH'));
 
   const isReversible = (tx: PaymentTransaction) =>
-    canReverse &&
+    canManage &&
     tx.status === 'SUCCESS' &&
     tx.transaction_type !== 'REVERSAL' &&
     !reversedIds.has(tx.transaction_id);
@@ -118,7 +126,7 @@ export default function FinanceTransactionsPage() {
             Nhật ký giao dịch tài chính
           </h1>
           <p className="text-sm text-muted mt-0.5">
-            Theo dõi dòng tiền đặt cọc 30%, thanh toán thuê xe, phụ thu, thu hồi công nợ và giao dịch đảo
+            Theo dõi dòng tiền đặt cọc, thanh toán thuê xe, phụ thu, thu hồi công nợ và giao dịch đảo
           </p>
         </div>
         <button
@@ -191,10 +199,25 @@ export default function FinanceTransactionsPage() {
           ))}
         </div>
         <div className="flex flex-wrap items-center gap-2 lg:ml-auto text-xs">
+          <button
+            type="button"
+            aria-pressed={pendingRefundsOnly}
+            onClick={() => setPendingRefundsOnly((on) => !on)}
+            className={`h-8 px-3 rounded-sm border font-medium inline-flex items-center gap-1.5 ${
+              pendingRefundsOnly
+                ? 'bg-ink border-ink text-white'
+                : 'border-hairline text-ink bg-canvas hover:bg-surface-soft'
+            }`}
+          >
+            <HandCoins className="w-3.5 h-3.5" />
+            Chờ hoàn
+          </button>
           <select
-            value={typeFilter}
+            value={pendingRefundsOnly ? 'REFUND' : typeFilter}
+            disabled={pendingRefundsOnly}
             onChange={(e) => setTypeFilter(e.target.value as 'ALL' | TransactionType)}
-            className="h-8 px-2 border border-hairline rounded-sm text-ink bg-canvas"
+            aria-label="Loại giao dịch"
+            className="h-8 px-2 border border-hairline rounded-sm text-ink bg-canvas disabled:opacity-60"
           >
             <option value="ALL">Tất cả loại giao dịch</option>
             {(Object.keys(TRANSACTION_TYPE_META) as TransactionType[]).map((type) => (
@@ -240,14 +263,16 @@ export default function FinanceTransactionsPage() {
                 <th className="px-3 py-3 text-right whitespace-nowrap">Số tiền</th>
                 <th className="px-3 py-3 text-center whitespace-nowrap">Trạng thái</th>
                 <th className="px-3 py-3 text-left whitespace-nowrap">Thời gian</th>
-                {canReverse && <th className="px-3 py-3 text-right whitespace-nowrap">Thao tác</th>}
+                {canManage && <th className="px-3 py-3 text-right whitespace-nowrap">Thao tác</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-hairline">
               {!loading && transactions.length === 0 && (
                 <tr>
-                  <td colSpan={canReverse ? 8 : 7} className="px-3 py-10 text-center text-xs text-subtle">
-                    Không có giao dịch nào khớp bộ lọc
+                  <td colSpan={canManage ? 8 : 7} className="px-3 py-10 text-center text-xs text-subtle">
+                    {pendingRefundsOnly
+                      ? 'Không còn khoản nào chờ hoàn trong bộ lọc này'
+                      : 'Không có giao dịch nào khớp bộ lọc'}
                   </td>
                 </tr>
               )}
@@ -284,6 +309,11 @@ export default function FinanceTransactionsPage() {
                         {tx.reason ? `: ${tx.reason}` : ''}
                       </div>
                     )}
+                    {isPendingRefund(tx) && (tx.refund_requested_at || tx.provider_message) && (
+                      <div className="font-sans text-[11px] text-warning mt-0.5 max-w-[240px]">
+                        {tx.provider_message || 'Đã gửi lệnh hoàn sang VNPAY, đang chờ trả lời'}
+                      </div>
+                    )}
                   </td>
                   <td
                     className={`px-3 py-3 text-xs text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
@@ -295,7 +325,11 @@ export default function FinanceTransactionsPage() {
                   </td>
                   <td className="px-3 py-3 text-xs text-center whitespace-nowrap">
                     <StatusBadge
-                      meta={TRANSACTION_STATUS_META[tx.status]}
+                      meta={
+                        isPendingRefund(tx)
+                          ? { ...TRANSACTION_STATUS_META.PENDING, label: 'Chờ hoàn' }
+                          : TRANSACTION_STATUS_META[tx.status]
+                      }
                       fallback={tx.status}
                     />
                   </td>
@@ -308,8 +342,17 @@ export default function FinanceTransactionsPage() {
                       minute: '2-digit',
                     })}
                   </td>
-                  {canReverse && (
+                  {canManage && (
                     <td className="px-3 py-3 text-right whitespace-nowrap">
+                      {isPendingRefund(tx) && (
+                        <button
+                          onClick={() => setRefundTarget(tx)}
+                          className="h-7 px-2.5 rounded-sm bg-ink text-white hover:opacity-90 text-[11px] font-medium inline-flex items-center gap-1"
+                        >
+                          <HandCoins className="w-3.5 h-3.5" />
+                          Hoàn tiền
+                        </button>
+                      )}
                       {isReversible(tx) && (
                         <button
                           onClick={() => openReverse(tx)}
@@ -327,6 +370,10 @@ export default function FinanceTransactionsPage() {
           </table>
         </div>
       </div>
+
+      {refundTarget && (
+        <RefundModal refund={refundTarget} onClose={() => setRefundTarget(null)} onDone={loadData} />
+      )}
 
       <Modal
         open={!!reverseTarget}

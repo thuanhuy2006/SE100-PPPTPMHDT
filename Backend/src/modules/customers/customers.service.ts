@@ -26,6 +26,7 @@ const KYC_IMAGE_FIELDS = [
 const KYC_DOC_FIELDS = [
   'id_type',
   'id_number',
+  'id_expiry_date',
   'id_front_image_url',
   'id_back_image_url',
   'date_of_birth',
@@ -132,6 +133,7 @@ export class CustomersService {
       address: dto.address ?? null,
       id_type: dto.id_type || 'CCCD',
       id_number: dto.id_number ?? null,
+      id_expiry_date: dto.id_expiry_date ?? null,
       id_front_image_url: dto.id_front_image_url ?? null,
       id_back_image_url: dto.id_back_image_url ?? null,
       license_number: dto.license_number ?? null,

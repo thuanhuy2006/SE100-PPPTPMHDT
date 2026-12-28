@@ -15,6 +15,7 @@ import { SupabaseModule } from './core/supabase/supabase.module';
 import { PromotionsService } from './modules/promotions/promotions.service';
 import { ReportsService } from './modules/reports/reports.service';
 import { CustomersService } from './modules/customers/customers.service';
+import { CreateCustomerDto } from './modules/customers/dto/create-customer.dto';
 import { UpdateCustomerDto } from './modules/customers/dto/update-customer.dto';
 import { VehiclesService } from './modules/vehicles/vehicles.service';
 import { UpdateVehicleDto } from './modules/vehicles/dto/update-vehicle.dto';
@@ -120,10 +121,13 @@ describe('BE3-21: KYC status and maintenance fields are persisted', () => {
 });
 
 describe('BE3-24: manual vehicle status changes', () => {
-  const setup = (status: string, records: Row[] = []) => {
+  const setup = (status: string, records: Row[] = [], incidents: Row[] = []) => {
     const db = {
       vehicles: [{ vehicle_id: 'v-1', current_branch_id: 'b-1', odometer: 5000, status }] as Row[],
       maintenance_records: records,
+      incident_reports: incidents,
+      rental_agreement_items: [] as Row[],
+      transfer_order_items: [] as Row[],
     };
     return { db, service: new VehiclesService(fakeSupabase(db)) };
   };
@@ -157,6 +161,45 @@ describe('BE3-24: manual vehicle status changes', () => {
     expect(db.vehicles[0].status).toBe('DECOMMISSIONED');
   });
 
+  describe('[NV-04] xe thất lạc', () => {
+    const lost = (over: Row = {}): Row => ({
+      incident_id: 'inc-1',
+      vehicle_id: 'v-1',
+      status: 'RESOLVED',
+      resolution_type: 'VEHICLE_LOST',
+      vehicle_found_at: null,
+      ...over,
+    });
+
+    it.each(['AVAILABLE', 'CLEANING', 'MAINTENANCE'])(
+      'LOST không chuyển sang %s bằng form được, kể cả ADMIN',
+      async (status) => {
+        const { db, service } = setup('LOST', [], [lost()]);
+        await expect(service.update('v-1', { status: status as any }, { role: 'ADMIN' })).rejects.toThrow(
+          'Đã tìm thấy xe',
+        );
+        expect(db.vehicles[0].status).toBe('LOST');
+      },
+    );
+
+    it('chỉ ADMIN thanh lý được xe LOST, bằng form hoặc bằng nút xóa', async () => {
+      const { db, service } = setup('LOST', [], [lost()]);
+      await expect(service.update('v-1', { status: 'DECOMMISSIONED' }, manager)).rejects.toThrow(ForbiddenException);
+      await expect(service.remove('v-1', manager)).rejects.toThrow(ForbiddenException);
+      expect(db.vehicles[0].status).toBe('LOST');
+      await service.update('v-1', { status: 'DECOMMISSIONED' }, { role: 'ADMIN' });
+      expect(db.vehicles[0].status).toBe('DECOMMISSIONED');
+    });
+
+    it('xe mất đã thanh lý không khôi phục bằng form khi hồ sơ chưa ghi nhận tìm thấy', async () => {
+      const { db, service } = setup('DECOMMISSIONED', [], [lost()]);
+      await expect(service.update('v-1', { status: 'CLEANING' }, { role: 'ADMIN' })).rejects.toThrow('Đã tìm thấy xe');
+      db.incident_reports[0].vehicle_found_at = '2026-12-01T00:00:00Z';
+      await service.update('v-1', { status: 'CLEANING' }, { role: 'ADMIN' });
+      expect(db.vehicles[0].status).toBe('CLEANING');
+    });
+  });
+
   it('a vehicle with an open maintenance record must be closed through the record', async () => {
     const { service } = setup('MAINTENANCE', [{ record_id: 'm-1', vehicle_id: 'v-1', status: 'IN_PROGRESS' }]);
     await expect(service.update('v-1', { status: 'AVAILABLE' }, staff)).rejects.toThrow('phiếu bảo dưỡng');
@@ -188,6 +231,10 @@ describe('BE3-25: eligibility endpoint and booking share one rule', () => {
     ['KYC pending', { license_class: 'A', kyc_status: 'PENDING' }, 'KYC'],
     ['A1 on a 155cc bike', { license_class: 'A1' }, '125cc'],
     ['license expires mid-trip', { license_class: 'A', license_expiry_date: '2027-01-11' }, 'hết hạn trước'],
+    ['passport valid past the return date', { license_class: 'A', id_type: 'PASSPORT', id_expiry_date: '2027-01-13' }, null],
+    ['passport without expiry', { license_class: 'A', id_type: 'PASSPORT', id_expiry_date: null }, 'ngày hết hạn hộ chiếu'],
+    ['passport expires mid-trip', { license_class: 'A', id_type: 'PASSPORT', id_expiry_date: '2027-01-11' }, 'Hộ chiếu phải còn hạn sau ngày trả xe'],
+    ['CCCD ignores the passport expiry column', { license_class: 'A', id_type: 'CCCD', id_expiry_date: '2020-01-01' }, null],
   ])('%s', async (_name, override, reason) => {
     const customer = { ...fullProfile, ...override, receivable_debts: [] };
     const service = new CustomersService(fakeSupabase({ customers: [customer], vehicle_models: models }));
@@ -197,6 +244,54 @@ describe('BE3-25: eligibility endpoint and booking share one rule', () => {
     expect(fromApi).toEqual(fromBooking);
     expect(fromApi.eligible).toBe(reason === null);
     if (reason) expect(fromApi.reason).toContain(reason);
+  });
+});
+
+describe('NV-06: passport expiry is stored and re-checked', () => {
+  const passport = {
+    ...fullProfile,
+    id_type: 'PASSPORT',
+    id_number: 'B1234567',
+    id_expiry_date: '2030-01-01',
+    id_front_image_url: 'u-1/front.jpg',
+    license_number: '790123',
+    license_image_url: 'u-1/license.jpg',
+  };
+
+  it('create saves the expiry date sent by the form', async () => {
+    const db = { customers: [] as Row[] };
+    const dto = await viaDto(
+      { full_name: 'Khách', phone: '0900000001', id_type: 'PASSPORT', id_number: 'B1234567', id_expiry_date: '2030-01-01' },
+      CreateCustomerDto,
+    );
+    await new CustomersService(fakeSupabase(db)).create(dto);
+    expect(db.customers[0].id_expiry_date).toBe('2030-01-01');
+  });
+
+  it('update can clear it when the customer switches to CCCD', async () => {
+    const db = { customers: [{ ...passport }] };
+    const dto = await viaDto({ id_type: 'CCCD', id_expiry_date: null }, UpdateCustomerDto);
+    await new CustomersService(fakeSupabase(db)).update('c-1', dto, staff);
+    expect(db.customers[0]).toMatchObject({ id_type: 'CCCD', id_expiry_date: null });
+  });
+
+  it('a value that is not a date is refused', async () => {
+    await expect(viaDto({ id_expiry_date: 'năm sau' }, UpdateCustomerDto)).rejects.toThrow(BadRequestException);
+  });
+
+  it('a customer changing the date after staff checked the original loses ORIGINAL_VERIFIED', async () => {
+    const db = { customers: [{ ...passport }] };
+    const service = new CustomersService(fakeSupabase(db));
+    await service.update('c-1', { id_expiry_date: '2030-01-01' }, customerCaller);
+    expect(db.customers[0].kyc_status).toBe('ORIGINAL_VERIFIED');
+    await service.update('c-1', { id_expiry_date: '2035-01-01' }, customerCaller);
+    expect(db.customers[0].kyc_status).toBe('PRE_VERIFIED');
+  });
+
+  it('a passport profile without an expiry date is not complete', async () => {
+    const db = { customers: [{ ...passport, id_expiry_date: null, kyc_status: 'PENDING' }] };
+    await new CustomersService(fakeSupabase(db)).update('c-1', { full_name: 'Khách' }, customerCaller);
+    expect(db.customers[0].kyc_status).toBe('PENDING');
   });
 });
 

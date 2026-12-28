@@ -9,11 +9,13 @@ import type {
   CreateIncidentDto,
   UpdateIncidentDto,
   ResolveIncidentDto,
+  RecoverVehicleDto,
   QueryIncidentDto,
   SignedUploadUrlResponse,
   Vehicle,
 } from '@shared/types';
 import { putPhoto } from '@/lib/image-upload';
+import { uploadInspectionPhotos } from './operation.service';
 
 /**
  * [BE1-13] Backend không nhận ảnh base64 trong JSON. Ảnh mới chọn (data URL) được tải thẳng lên
@@ -153,6 +155,20 @@ export async function resolveIncident(incidentId: string, dto: ResolveIncidentDt
   return adminApiClient<IncidentReport>(`/incidents/${incidentId}/resolve`, {
     method: 'PUT',
     body: JSON.stringify(dto),
+  });
+}
+
+/** [NV-04] Ghi nhận đã tìm thấy xe sau khi chốt mất; ảnh tải lên kho inspection-photos (phase checkin). */
+export async function recoverIncidentVehicle(
+  incidentId: string,
+  agreementId: string,
+  itemId: string,
+  dto: RecoverVehicleDto,
+): Promise<IncidentReport> {
+  const photos = await uploadInspectionPhotos(agreementId, 'checkin', itemId, dto.photos);
+  return adminApiClient<IncidentReport>(`/incidents/${encodeURIComponent(incidentId)}/vehicle-found`, {
+    method: 'POST',
+    body: JSON.stringify({ ...dto, photos }),
   });
 }
 

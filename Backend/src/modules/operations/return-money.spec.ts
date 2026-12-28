@@ -1,6 +1,12 @@
 import { BadRequestException } from '@nestjs/common';
 import { ReturnChargeInput, SurchargePolicy } from '@shared/types';
-import { computeLateFee, computeUnusedRent, priceReturnCharges } from './return-money';
+import {
+  computeLateFee,
+  computeUnusedRent,
+  debtDueDate,
+  priceReturnCharges,
+  unpaidRentalDebtOp,
+} from './return-money';
 
 const policy = (
   policy_code: string,
@@ -45,6 +51,15 @@ describe('return-money', () => {
     [24.5, 300000],
   ])('trễ %s giờ, đơn giá 150000 -> %s', (h, fee) => expect(computeLateFee(150000, h)).toBe(fee));
 
+  it('[NV-06] hạn công nợ theo số ngày truyền vào; không truyền thì 7 ngày', () => {
+    const now = new Date('2026-12-28T18:00:00Z'); // 01:00 ngày 29 giờ Việt Nam
+    const agreement = { agreement_id: 'a', customer_id: 'c', remaining_amount: '300000.00' };
+    expect(debtDueDate(now)).toBe('2027-01-05');
+    expect(debtDueDate(now, 10)).toBe('2027-01-08');
+    expect(unpaidRentalDebtOp(agreement, 'b', now).values.due_date).toBe('2027-01-05');
+    expect(unpaidRentalDebtOp(agreement, 'b', now, 10).values.due_date).toBe('2027-01-08');
+  });
+
   it('tính theo biểu phí, gồm cả mục tính theo phần trăm đơn giá ngày', () => {
     const lines = price([
       { policy_code: 'HELMET_LOST', quantity: 2 },
@@ -74,6 +89,18 @@ describe('return-money', () => {
       BadRequestException,
     );
     expect(() => price([{ policy_code: 'HELMET_LOST', quantity: 1 }], null)).toThrow(
+      BadRequestException,
+    );
+  });
+
+  it('phụ kiện thiếu tên không gây lỗi 500 (TypeError)', () => {
+    const malformed = [
+      { quantity: 2 } as any,
+      { name: null as any, quantity: 1 },
+      { name: 'Mũ bảo hiểm', quantity: 1 },
+    ];
+    expect(price([{ policy_code: 'HELMET_LOST', quantity: 1 }], malformed)[0].amount).toBe(150000);
+    expect(() => price([{ policy_code: 'HELMET_LOST', quantity: 2 }], malformed)).toThrow(
       BadRequestException,
     );
   });

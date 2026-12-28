@@ -13,7 +13,9 @@ import { DebtsService } from '../debts/debts.service';
 import { SignedUploadUrlResponse } from '@shared/types';
 import { assertBranchAccess, BranchScopedUser } from '../../core/auth/branch-scope.helper';
 import { applyWritePlan, WritePlanOp } from '../../core/supabase/write-plan';
-import { canReceiveAtAnyBranch } from '../rental-agreements/agreement-progress';
+import { auditLogOp } from '../audit-logs/audit-log.op';
+import { agreementLock, canReceiveAtAnyBranch } from '../rental-agreements/agreement-progress';
+import { validateCustomerLegalAndLicenseEligibility } from '../rental-agreements/rental-domain.engine';
 import {
   INSPECTION_PHOTOS_BUCKET,
   buildStorageObjectPath,
@@ -116,6 +118,7 @@ export class OperationsService {
    * - Kiểm tra xe đúng dòng (model_id), đúng chi nhánh nhận (pickup_branch_id), sẵn sàng và ODO hợp lệ.
    * - Từ chối ảnh base64 trong JSON; hỗ trợ lưu chữ ký hai bên.
    * - Ghi toàn bộ thay đổi nguyên tử qua applyWritePlan.
+   * - [NV-02] Bắt buộc đã xem bản gốc giấy tờ; kiểm tra lại điều kiện thuê và bảo hiểm từng xe.
    *
    * Input: `dto: CheckoutAgreementDto`, `staffId: string`
    */
@@ -156,6 +159,10 @@ export class OperationsService {
       );
     }
 
+    if (dto.originals_verified !== true) {
+      throw new BadRequestException('Nhân viên phải xác nhận đã xem bản gốc giấy tờ trước khi giao xe');
+    }
+
     const requestItems = dto.items || [];
     if (requestItems.length === 0) {
       throw new BadRequestException('Cần ít nhất một xe để thực hiện bàn giao (Check-out)');
@@ -192,6 +199,8 @@ export class OperationsService {
           .join(', ')})`,
       );
     }
+
+    await this.assertCustomerCanReceive(client, agreement, activeDbItems);
 
     // Resolve actual staff_id for database foreign key relation
     const actualStaffId = await resolveStaffId(client, staffId);
@@ -244,7 +253,7 @@ export class OperationsService {
       // Verify current vehicle model, branch, odometer and availability (BE2-12, BE2-23)
       const { data: vehicle, error: vError } = await client
         .from('vehicles')
-        .select('vehicle_id, model_id, current_branch_id, odometer, status')
+        .select('vehicle_id, license_plate, model_id, current_branch_id, odometer, status, insurance_expiry_date')
         .eq('vehicle_id', vehicleId)
         .single();
 
@@ -294,6 +303,17 @@ export class OperationsService {
         );
       }
 
+      // [NV-02] Bảo hiểm bắt buộc phải còn hiệu lực qua ngày trả dự kiến, cùng quy tắc với lúc gán xe
+      if (
+        vehicle.insurance_expiry_date &&
+        new Date(`${String(vehicle.insurance_expiry_date).slice(0, 10)}T23:59:59Z`) <=
+          new Date(agreement.expected_return_at)
+      ) {
+        throw new BadRequestException(
+          `Bảo hiểm trách nhiệm dân sự bắt buộc của xe ${vehicle.license_plate} hết hạn trước ngày trả xe dự kiến`,
+        );
+      }
+
       if (item.checkout_odometer < vehicle.odometer) {
         throw new BadRequestException(
           `Số ODO lúc giao xe (${item.checkout_odometer}) không được nhỏ hơn ODO hiện tại của xe (${vehicle.odometer})`,
@@ -338,6 +358,8 @@ export class OperationsService {
 
     const agreementValues: Record<string, any> = {
       status: 'CHECKED_OUT',
+      originals_verified_at: now,
+      originals_verified_by: actualStaffId,
       updated_at: now,
     };
     if (customerSig !== undefined) agreementValues.checkout_customer_signature = customerSig;
@@ -347,13 +369,42 @@ export class OperationsService {
       op: 'update',
       table: 'rental_agreements',
       label: 'checkout agreement',
-      match: { agreement_id: dto.agreement_id, status: 'CONFIRMED' },
+      match: { agreement_id: dto.agreement_id, status: 'CONFIRMED', ...agreementLock(agreement) },
       min_rows: 1,
       values: agreementValues,
     };
+    const customerOp: WritePlanOp = {
+      op: 'update',
+      table: 'customers',
+      label: 'original documents verified',
+      match: { customer_id: agreement.customer_id },
+      min_rows: 1,
+      values: { kyc_status: 'ORIGINAL_VERIFIED', updated_at: now },
+    };
 
     // 3. Execute all checkout mutations atomically in a single DB transaction
-    await applyWritePlan(client, [agreementOp, ...itemOps, ...vehicleOps]);
+    await applyWritePlan(client, [
+      agreementOp,
+      ...itemOps,
+      ...vehicleOps,
+      customerOp,
+      auditLogOp({
+        user: callerUser,
+        action: 'HANDOVER_VEHICLE',
+        entityType: 'RENTAL_AGREEMENT',
+        entityId: dto.agreement_id,
+        branchId: agreement.pickup_branch_id,
+        before: { status: agreement.status },
+        after: {
+          status: agreementValues.status,
+          items: requestItems.map((item) => ({
+            item_id: item.item_id,
+            vehicle_id: item.vehicle_id ?? dbItems.find((i: any) => i.item_id === item.item_id).vehicle_id,
+            checkout_odometer: item.checkout_odometer,
+          })),
+        },
+      }),
+    ]);
 
     return {
       success: true,
@@ -364,6 +415,43 @@ export class OperationsService {
         ...agreementValues,
       },
     };
+  }
+
+  /**
+   * [NV-02] Kiểm tra lại điều kiện thuê lúc giao: từ khi đặt tới khi nhận, khách có thể phát sinh nợ, bị
+   * khóa quyền thuê hoặc hết hạn bằng lái. Nhân viên vừa xem bản gốc nên hồ sơ được coi là đã đối chiếu.
+   */
+  private async assertCustomerCanReceive(client: any, agreement: any, items: any[]): Promise<void> {
+    const [customerRes, debtsRes, modelsRes] = await Promise.all([
+      client.from('customers').select('*').eq('customer_id', agreement.customer_id).single(),
+      client
+        .from('receivable_debts')
+        .select('debt_id')
+        .eq('customer_id', agreement.customer_id)
+        .eq('status', 'UNPAID'),
+      client
+        .from('vehicle_models')
+        .select('model_id, model_name, displacement, vehicle_type')
+        .in('model_id', [...new Set(items.map((i) => i.model_id))]),
+    ]);
+    const readError = customerRes.error || debtsRes.error || modelsRes.error;
+    if (readError) {
+      throw new BadRequestException(`Không thể kiểm tra điều kiện thuê của khách: ${readError.message}`);
+    }
+
+    if (!customerRes.data?.id_number) {
+      throw new BadRequestException('Hồ sơ khách hàng thiếu số CCCD/Hộ chiếu, chưa thể xác nhận bản gốc');
+    }
+    const check = validateCustomerLegalAndLicenseEligibility({
+      customer: { ...customerRes.data, kyc_status: 'ORIGINAL_VERIFIED' },
+      unpaidDebts: debtsRes.data || [],
+      models: modelsRes.data || [],
+      pickupAt: agreement.expected_pickup_at,
+      returnAt: agreement.expected_return_at,
+    });
+    if (!check.eligible) {
+      throw new BadRequestException(`Khách không đủ điều kiện nhận xe: ${check.reason}`);
+    }
   }
 
   /**

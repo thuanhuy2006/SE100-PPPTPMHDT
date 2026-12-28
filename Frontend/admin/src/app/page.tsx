@@ -437,7 +437,7 @@ export default function AdminDashboardPage() {
                     <th className="px-4 py-3 text-left whitespace-nowrap">Mã đơn</th>
                     <th className="px-4 py-3 text-left whitespace-nowrap">Thời gian nhận</th>
                     <th className="px-4 py-3 text-left whitespace-nowrap">Khách hàng</th>
-                    <th className="px-4 py-3 text-right whitespace-nowrap">Tiền cọc (30%)</th>
+                    <th className="px-4 py-3 text-right whitespace-nowrap">Tiền cọc</th>
                     <th className="px-4 py-3 text-center whitespace-nowrap">Trạng thái</th>
                     <th className="px-4 py-3 text-right whitespace-nowrap">Thao tác</th>
                   </tr>
@@ -517,7 +517,8 @@ export default function AdminDashboardPage() {
                       />
                     </div>
                     <p className="text-xs text-subtle">
-                      Còn trống {capacity.remainingSlots} chỗ đỗ (ngưỡng cảnh báo {threshold}%).
+                      Còn trống {capacity.remainingSlots} chỗ đỗ
+                      {capacity.incomingCount ? `, đã trừ ${capacity.incomingCount} xe đang tới` : ''} (ngưỡng cảnh báo {threshold}%).
                     </p>
                   </>
                 ) : (

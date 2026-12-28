@@ -104,6 +104,45 @@ describe('BranchesService (Fleet Capacity & Depot Management)', () => {
     });
   });
 
+  describe('GET /branches/:id/capacity [FIX-09]: trừ cả xe đang trên đường tới', () => {
+    const items = (...statuses: string[]) => statuses.map((status) => ({ status }));
+    /** Trạm 30 chỗ, đang có 20 xe, 6 xe đang tới. */
+    const mockDb = (transfers: { data: any; error: any }) => {
+      const inTransfers = jest.fn().mockResolvedValue(transfers);
+      const chain: Record<string, any> = {
+        branches: { single: async () => ({ data: { branch_id: 'b-1', max_capacity: 30 }, error: null }) },
+        vehicles: { in: async () => ({ count: 20, error: null }) },
+        transfer_orders: { in: inTransfers },
+      };
+      mockSupabaseService.getClient.mockReturnValue({
+        from: (table: string) => ({ select: () => ({ eq: () => chain[table] }) }),
+      });
+      return inTransfers;
+    };
+
+    it('số chỗ còn lại khớp với lúc tạo lệnh điều chuyển', async () => {
+      const inTransfers = mockDb({
+        data: [
+          { transfer_order_id: 't-1', items: items('PLANNED', 'PLANNED', 'CANCELLED') },
+          { transfer_order_id: 't-2', items: items('DISPATCHED', 'DISPATCHED', 'DISPATCHED', 'DISPATCHED', 'RECEIVED') },
+        ],
+        error: null,
+      });
+
+      expect(await service.getBranchCapacity('b-1', 4)).toEqual({
+        canAccept: true, currentCount: 20, incomingCount: 6, maxCapacity: 30, remainingSlots: 4,
+      });
+      expect((await service.getBranchCapacity('b-1', 5)).canAccept).toBe(false);
+      expect(inTransfers).toHaveBeenCalledWith('status', ['APPROVED', 'IN_TRANSIT']);
+      expect(await service.countIncomingVehicles('b-1', 't-2')).toBe(2);
+    });
+
+    it('không đọc được lệnh điều chuyển thì báo lỗi, không coi như không có xe đang tới', async () => {
+      mockDb({ data: null, error: { message: 'mất kết nối' } });
+      await expect(service.getBranchCapacity('b-1')).rejects.toThrow('mất kết nối');
+    });
+  });
+
   describe('Branches CRUD', () => {
     it('Phải lấy được danh sách trạm từ findAll', async () => {
       mockSupabaseService.getClient.mockReturnValue({

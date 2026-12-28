@@ -426,6 +426,8 @@ export default function ReportsAdminPage() {
                   <th className="px-4 py-2.5 text-left whitespace-nowrap">Chi nhánh / Điểm trạm</th>
                   <th className="px-4 py-2.5 text-right whitespace-nowrap">Doanh thu ghi nhận</th>
                   <th className="px-4 py-2.5 text-right whitespace-nowrap">Tỷ trọng</th>
+                  <th className="px-4 py-2.5 text-right whitespace-nowrap">Tiền hoàn</th>
+                  <th className="px-4 py-2.5 text-right whitespace-nowrap">Thực thu</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-hairline">
@@ -445,6 +447,12 @@ export default function ReportsAdminPage() {
                       </td>
                       <td className="px-4 py-3 text-right font-mono tabular-nums text-muted whitespace-nowrap">
                         {share}%
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono tabular-nums text-muted whitespace-nowrap">
+                        {r.refund_amount.toLocaleString('vi-VN')}&nbsp;đ
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono tabular-nums font-semibold text-ink whitespace-nowrap">
+                        {r.collected_amount.toLocaleString('vi-VN')}&nbsp;đ
                       </td>
                     </tr>
                   );

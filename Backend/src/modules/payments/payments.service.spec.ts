@@ -7,8 +7,11 @@ import {
   ForbiddenException,
   NotFoundException,
   ServiceUnavailableException,
+  ValidationPipe,
 } from '@nestjs/common';
-import { PaymentsService, formatVnPayDateGmt7 } from './payments.service';
+import { PaymentsService } from './payments.service';
+import { formatVnPayDateGmt7 } from './vnpay-protocol';
+import { CreatePaymentDto } from './dto/create-payment.dto';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { RentalAgreementsService } from '../rental-agreements/rental-agreements.service';
 import { DebtsService } from '../debts/debts.service';
@@ -225,6 +228,36 @@ describe('PaymentsService (Cash, Transfer, VNPAY & Hardening – BE2-13, 14, 19,
           table: 'payment_transactions',
           values: expect.objectContaining({ status: 'SUCCESS', amount: 150000 }),
         }),
+        expect.objectContaining({ op: 'insert', table: 'audit_logs' }),
+      ]);
+    });
+
+    it('[NV-06] thu tiền tại quầy ghi nhật ký trong cùng lần ghi, trỏ đúng giao dịch vừa tạo', async () => {
+      await service.createPayment(
+        { agreement_id: 'agr-1', amount: 150000, payment_method: 'CASH', transaction_type: 'DEPOSIT' },
+        { role: 'STAFF', branch_id: 'b-1', profile: { id: 'staff-1', fullName: 'Nhân viên A' } },
+      );
+      const { ops } = rpcCalls[0];
+      const payment = ops.find((o: any) => o.table === 'payment_transactions').values;
+      expect(payment.transaction_id).toEqual(expect.any(String));
+      expect(ops.filter((o: any) => o.table === 'audit_logs').map((o: any) => o.values)).toEqual([
+        {
+          actor_id: 'staff-1',
+          actor_name: 'Nhân viên A',
+          actor_role: 'STAFF',
+          action: 'COLLECT_PAYMENT',
+          entity_type: 'PAYMENT_TRANSACTION',
+          entity_id: payment.transaction_id,
+          branch_id: 'b-1',
+          before_data: null,
+          after_data: {
+            transaction_type: 'DEPOSIT',
+            payment_method: 'CASH',
+            amount: 150000,
+            agreement_id: 'agr-1',
+            debt_id: null,
+          },
+        },
       ]);
     });
 
@@ -311,6 +344,7 @@ describe('PaymentsService (Cash, Transfer, VNPAY & Hardening – BE2-13, 14, 19,
           match: { customer_id: 'c-1' },
           values: expect.objectContaining({ is_restricted: false }),
         }),
+        expect.objectContaining({ op: 'insert', table: 'audit_logs' }),
       ]);
     });
 
@@ -329,31 +363,22 @@ describe('PaymentsService (Cash, Transfer, VNPAY & Hardening – BE2-13, 14, 19,
       expect(rpcCalls).toHaveLength(0);
     });
 
-    it('[BE2-25] Chặn hoàn tiền nhập tay vượt tổng tiền đã thu của hợp đồng và chặn phụ thu vượt hạn mức', async () => {
-      agreementTxHistory = [
-        { transaction_id: 't1', transaction_type: 'DEPOSIT', amount: 150000, status: 'SUCCESS' },
-        { transaction_id: 't2', transaction_type: 'REFUND', amount: 50000, status: 'PENDING' },
-      ];
-
-      // Tổng đã thu = 150k, đang chờ hoàn = 50k -> chỉ còn hoàn được tối đa 100k
-      await expect(
-        service.createPayment({
-          agreement_id: 'agr-1',
-          amount: 120000,
-          payment_method: 'BANK_TRANSFER',
-          transaction_type: 'REFUND',
-        }),
-      ).rejects.toThrow(BadRequestException);
-
-      // Hoàn 100k hợp lệ -> thành công
-      const okRefund = await service.createPayment({
-        agreement_id: 'agr-1',
+    it('[NV-03] POST /payments không nhận khoản REFUND nhập tay', async () => {
+      const body = {
+        agreement_id: '3f0c1f0e-8f53-4c0e-9a55-0d4f6f1f0a11',
         amount: 100000,
-        payment_method: 'BANK_TRANSFER',
-        transaction_type: 'REFUND',
-      });
-      expect(okRefund.status).toBe('SUCCESS');
+        payment_method: 'CASH',
+      };
+      const parse = (transaction_type: string) =>
+        new ValidationPipe({ whitelist: true, transform: true }).transform(
+          { ...body, transaction_type },
+          { type: 'body', metatype: CreatePaymentDto },
+        );
+      await expect(parse('REFUND')).rejects.toThrow(BadRequestException);
+      await expect(parse('RENTAL_PAYMENT')).resolves.toMatchObject({ amount: 100000 });
+    });
 
+    it('[BE2-25] Chặn phụ thu vượt hạn mức', async () => {
       // Phụ thu vượt trần 50.000.000 đ -> bị chặn
       await expect(
         service.createPayment({
@@ -421,10 +446,11 @@ describe('PaymentsService (Cash, Transfer, VNPAY & Hardening – BE2-13, 14, 19,
       debtRow.branch_id = 'b-7';
 
       await pay('b-7');
-      expect(insertedRows[0]).toMatchObject({ transaction_type: 'DEBT_PAYMENT', branch_id: 'b-7' });
+      const paid = () => insertedRows.filter((r) => r.table === 'payment_transactions');
+      expect(paid()[0]).toMatchObject({ transaction_type: 'DEBT_PAYMENT', branch_id: 'b-7' });
       // Trạm nhận / trạm trả của hợp đồng vẫn thu được, tiền ghi cho trạm đã thu
       await pay('b-1');
-      expect(insertedRows[1]).toMatchObject({ transaction_type: 'DEBT_PAYMENT', branch_id: 'b-1' });
+      expect(paid()[1]).toMatchObject({ transaction_type: 'DEBT_PAYMENT', branch_id: 'b-1' });
       await expect(pay('b-9')).rejects.toThrow(ForbiddenException);
     });
 
@@ -465,7 +491,7 @@ describe('PaymentsService (Cash, Transfer, VNPAY & Hardening – BE2-13, 14, 19,
       expect(insertedRows).toHaveLength(0);
     });
 
-    it.each(['RENTAL_PAYMENT', 'SURCHARGE', 'REFUND'] as const)(
+    it.each(['RENTAL_PAYMENT', 'SURCHARGE'] as const)(
       '%s cho hợp đồng trạm khác bị chặn dù gửi kèm khoản nợ của trạm mình',
       async (transaction_type) => {
         debtRow.branch_id = 'b-9';
@@ -527,6 +553,8 @@ describe('PaymentsService (Cash, Transfer, VNPAY & Hardening – BE2-13, 14, 19,
       expect(res.paymentUrl).toContain('vnp_Amount=15000000');
       expect(res.paymentUrl).toContain('vnp_IpAddr=203.113.152.10');
       expect(res.paymentUrl).toContain(`vnp_ExpireDate=${formatVnPayDateGmt7(new Date(expireIso))}`);
+      // [NV-03] Lưu đúng ngày tạo link, VNPAY đòi lại giá trị này khi hoàn tiền
+      expect(insertedRows[0].provider_request_date).toBe(new URL(res.paymentUrl).searchParams.get('vnp_CreateDate'));
       expect(insertedRows[0].expires_at).toBe(expireIso);
     });
 
@@ -599,10 +627,36 @@ describe('PaymentsService (Cash, Transfer, VNPAY & Hardening – BE2-13, 14, 19,
           values: expect.objectContaining({
             agreement_id: 'agr-1',
             transaction_type: 'REFUND',
+            payment_method: 'VNPAY',
             amount: 200000,
             status: 'PENDING',
-            related_transaction_id: 'txn-overpay',
+            refund_source_transaction_id: 'txn-overpay',
           }),
+        }),
+        expect.objectContaining({ op: 'insert', table: 'audit_logs' }),
+      ]);
+    });
+
+    it.each([
+      ['cọc', { transaction_type: 'DEPOSIT' }, 'PENDING_DEPOSIT'],
+      ['tiền thuê', { transaction_type: 'RENTAL_PAYMENT' }, 'CONFIRMED'],
+      ['công nợ', { transaction_type: 'DEBT_PAYMENT', debt_id: 'debt-1' }, 'COMPLETED'],
+      ['phụ thu', { transaction_type: 'SURCHARGE' }, 'CHECKED_OUT'],
+      ['cọc đến sau khi đơn đã hủy', { transaction_type: 'DEPOSIT' }, 'CANCELLED'],
+    ])('[NV-06] tiền %s thu qua VNPAY có một dòng nhật ký do hệ thống ghi', async (_name, over, status) => {
+      Object.assign(txnRow, over);
+      agreementRow.status = status;
+      const ipn = await service.handleVnPayIpn(
+        signedCallback({ vnp_Amount: '15000000', vnp_ResponseCode: '00', vnp_TxnRef: 'txn-123' }),
+      );
+      expect(ipn.RspCode).toBe('00');
+      expect(rpcCalls).toHaveLength(1);
+      expect(insertedRows.filter((r) => r.table === 'audit_logs')).toEqual([
+        expect.objectContaining({
+          actor_name: 'Hệ thống',
+          action: 'COLLECT_PAYMENT',
+          entity_id: 'txn-123',
+          after_data: expect.objectContaining({ transaction_type: over.transaction_type, payment_method: 'VNPAY', amount: 150000 }),
         }),
       ]);
     });
@@ -650,9 +704,10 @@ describe('PaymentsService (Cash, Transfer, VNPAY & Hardening – BE2-13, 14, 19,
         table: 'payment_transactions',
         values: expect.objectContaining({
           transaction_type: 'REFUND',
+          payment_method: 'VNPAY',
           amount: 350000,
           status: 'PENDING',
-          related_transaction_id: 'txn-race',
+          refund_source_transaction_id: 'txn-race',
         }),
       });
     });
@@ -747,12 +802,41 @@ describe('PaymentsService (Cash, Transfer, VNPAY & Hardening – BE2-13, 14, 19,
         values: expect.objectContaining({
           agreement_id: 'agr-1',
           transaction_type: 'REFUND',
-          payment_method: 'BANK_TRANSFER',
+          payment_method: 'VNPAY',
           amount: 150000,
           status: 'PENDING',
-          related_transaction_id: 'txn-123',
+          refund_source_transaction_id: 'txn-123',
         }),
       });
+      // Không dùng cột có chỉ mục một-khoản-gốc-một-dòng-hoàn (uq_payment_refund_once)
+      expect(ops[1].values).not.toHaveProperty('related_transaction_id');
+    });
+
+    it('[NV-03] IPN báo lại lần hai không tạo thêm khoản hoàn', async () => {
+      agreementRow.status = 'CANCELLED';
+      const query = signedCallback({ vnp_Amount: '15000000', vnp_ResponseCode: '00', vnp_TxnRef: 'txn-123' });
+      expect((await service.handleVnPayIpn(query)).RspCode).toBe('00');
+      txnRow.status = 'SUCCESS';
+      expect((await service.handleVnPayIpn(query)).RspCode).toBe('02');
+      expect(insertedRows.filter((r) => r.transaction_type === 'REFUND')).toHaveLength(1);
+    });
+
+    it('[NV-03] hai lượt báo cùng lúc: lượt thua không tạo khoản hoàn', async () => {
+      agreementRow.status = 'CANCELLED';
+      pendingUpdateAffects = 0;
+      const query = signedCallback({ vnp_Amount: '15000000', vnp_ResponseCode: '00', vnp_TxnRef: 'txn-123' });
+      expect((await service.handleVnPayIpn(query)).RspCode).toBe('02');
+      expect(insertedRows).toHaveLength(0);
+    });
+
+    it('[NV-03] VNPAY báo trước, khách quay lại web sau: vẫn được báo là sẽ hoàn tiền', async () => {
+      txnRow.status = 'SUCCESS';
+      const query = signedCallback({ vnp_Amount: '15000000', vnp_ResponseCode: '00', vnp_TxnRef: 'txn-123' });
+      expect(await service.handleVnPayCallback(query)).toMatchObject({ success: true });
+      expect((await service.handleVnPayCallback(query)).refund_required).toBeFalsy();
+
+      agreementTxHistory = [{ transaction_id: 'r-1', transaction_type: 'REFUND', status: 'PENDING', refund_source_transaction_id: 'txn-123' }];
+      expect(await service.handleVnPayCallback(query)).toMatchObject({ success: true, refund_required: true });
     });
 
     it('Phải xử lý callback VNPAY thành công khi responseCode = 00', async () => {
@@ -856,14 +940,6 @@ describe('PaymentsService (Cash, Transfer, VNPAY & Hardening – BE2-13, 14, 19,
       ).rejects.toThrow(BadRequestException);
     });
 
-    it('CUSTOMER không được tự tạo giao dịch REFUND', async () => {
-      await expect(
-        service.createPayment(
-          { agreement_id: 'agr-1', amount: 150000, payment_method: 'VNPAY', transaction_type: 'REFUND' },
-          { role: 'CUSTOMER', profile: { id: 'c-1' } },
-        ),
-      ).rejects.toThrow(ForbiddenException);
-    });
   });
 });
 
@@ -1067,6 +1143,18 @@ describe('PaymentsService – BE2-07, BE2-19, BE2-20 & BE2-25 (list, confirm-ref
         min_rows: 1,
         values: expect.objectContaining({ remaining_amount: 500000, payment_status: 'DEPOSITED' }),
       }),
+      expect.objectContaining({
+        op: 'insert',
+        table: 'audit_logs',
+        values: expect.objectContaining({
+          action: 'REVERSE_PAYMENT',
+          entity_type: 'PAYMENT_TRANSACTION',
+          entity_id: 'txn-1',
+          branch_id: 'b-1',
+          before_data: expect.objectContaining({ transaction_type: 'RENTAL_PAYMENT', amount: 400000 }),
+          after_data: { reason: 'Nhập sai số tiền' },
+        }),
+      }),
     ]);
   });
 
@@ -1096,6 +1184,7 @@ describe('PaymentsService – BE2-07, BE2-19, BE2-20 & BE2-25 (list, confirm-ref
         min_rows: 1,
         values: expect.objectContaining({ is_restricted: true }),
       }),
+      expect.objectContaining({ op: 'insert', table: 'audit_logs' }),
     ]);
 
     // Nếu bước rollback trong transaction lỗi -> ném lỗi, không ghi dở dang

@@ -22,12 +22,12 @@ export interface BadgeMeta {
 
 export const AGREEMENT_STATUS_META: Record<AgreementStatus, BadgeMeta> = {
   PENDING_DEPOSIT: {
-    label: 'Chờ cọc (15p)',
+    label: 'Chờ cọc',
     className: 'bg-warning-bg text-warning border-warning-border',
     dotClass: 'bg-warning-border',
   },
   CONFIRMED: {
-    label: 'Đã cọc 30%',
+    label: 'Đã cọc',
     className: 'bg-success-bg text-success border-success-border',
     dotClass: 'bg-success-border',
   },
@@ -57,7 +57,7 @@ export const CANCEL_REASON_LABELS: Record<CancelReason, string> = {
   CUSTOMER_CANCELLED: 'Khách tự hủy',
   NO_SHOW: 'Khách không đến nhận, hoặc hủy sau giờ hẹn nhận xe',
   PAYMENT_FAILED: 'Khách không thanh toán được tiền cọc',
-  DEPOSIT_EXPIRED: 'Quá hạn 15 phút chưa cọc',
+  DEPOSIT_EXPIRED: 'Quá hạn giữ chỗ chưa cọc',
   CUSTOMER_FAULT: 'Lỗi do khách (không có giấy tờ hợp lệ...)',
   COMPANY_FAULT: 'Lỗi do công ty (hết xe, xe hỏng...)',
 };

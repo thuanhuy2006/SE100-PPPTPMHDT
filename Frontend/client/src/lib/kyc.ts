@@ -5,11 +5,12 @@ export function requiresLicenseExpiry(licenseClass?: string | null): boolean {
   return licenseClass?.toUpperCase() === 'INTERNATIONAL';
 }
 
-export type MissingKycField = 'dateOfBirth' | 'licenseClass' | 'licenseExpiry';
+export type MissingKycField = 'idExpiry' | 'dateOfBirth' | 'licenseClass' | 'licenseExpiry';
 
 /** Các ô mà thiếu thì backend từ chối đặt xe, kể cả khi nhân viên đã đối chiếu bản gốc (BE3-25). */
 export function missingKycFields(c: Customer): MissingKycField[] {
   const missing: MissingKycField[] = [];
+  if (c.id_type === 'PASSPORT' && !c.id_expiry_date) missing.push('idExpiry');
   if (!c.date_of_birth) missing.push('dateOfBirth');
   if (!c.license_class) missing.push('licenseClass');
   if (!c.license_expiry_date && requiresLicenseExpiry(c.license_class)) missing.push('licenseExpiry');

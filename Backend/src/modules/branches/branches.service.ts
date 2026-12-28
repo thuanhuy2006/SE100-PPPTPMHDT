@@ -5,6 +5,7 @@ import {
   ConflictException,
   InternalServerErrorException,
 } from '@nestjs/common';
+import { BranchCapacityResponse } from '@shared/types';
 import { SupabaseService } from '../../core/supabase/supabase.service';
 import { pgrstQuote } from '../../core/supabase/postgrest-filter';
 import { CreateBranchDto } from './dto/create-branch.dto';
@@ -185,6 +186,44 @@ export class BranchesService {
       currentCount,
       maxCapacity,
       remainingSlots,
+    };
+  }
+
+  /**
+   * [BE1-21] Số xe đang trên đường tới chi nhánh: xe của các lệnh đã duyệt (APPROVED) hoặc đang
+   * chuyển (IN_TRANSIT), chưa nhận và chưa hủy. Các xe này chưa nằm ở chi nhánh đích nên phép
+   * đếm xe hiện có bỏ sót.
+   */
+  async countIncomingVehicles(branchId: string, excludeTransferOrderId?: string): Promise<number> {
+    const { data, error } = await this.supabaseService
+      .getClient()
+      .from('transfer_orders')
+      .select('*, items:transfer_order_items(*)')
+      .eq('to_branch_id', branchId)
+      .in('status', ['APPROVED', 'IN_TRANSIT']);
+    if (error) {
+      throw new BadRequestException(`Không đọc được lệnh điều chuyển đang tới chi nhánh: ${error.message || error}`);
+    }
+    let count = 0;
+    for (const order of data || []) {
+      if (excludeTransferOrderId && order.transfer_order_id === excludeTransferOrderId) continue;
+      count += (order.items || []).filter((it: any) => ['PLANNED', 'DISPATCHED'].includes(it.status)).length;
+    }
+    return count;
+  }
+
+  /** [FIX-09] Sức chứa để hiện trên màn hình: trừ cả xe đang tới, khớp với lúc tạo lệnh điều chuyển. */
+  async getBranchCapacity(branchId: string, additionalVehicles = 0): Promise<BranchCapacityResponse> {
+    const [cap, incomingCount] = await Promise.all([
+      this.checkBranchCapacity(branchId, additionalVehicles),
+      this.countIncomingVehicles(branchId),
+    ]);
+    const taken = cap.currentCount + incomingCount;
+    return {
+      ...cap,
+      canAccept: taken + additionalVehicles <= cap.maxCapacity,
+      incomingCount,
+      remainingSlots: Math.max(0, cap.maxCapacity - taken),
     };
   }
 }

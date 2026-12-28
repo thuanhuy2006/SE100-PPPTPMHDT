@@ -17,7 +17,7 @@ import type {
  * [BE2-11] Backend không nhận ảnh base64 trong JSON. Với từng ảnh: xin link tải lên, đưa file vào
  * kho riêng tư `inspection-photos`, rồi trả về đường dẫn để gửi kèm biên bản.
  */
-async function uploadInspectionPhotos(
+export async function uploadInspectionPhotos(
   agreementId: string,
   phase: 'checkout' | 'checkin',
   itemId: string,
@@ -25,6 +25,7 @@ async function uploadInspectionPhotos(
 ): Promise<string[]> {
   return Promise.all(
     photos.map(async (photo, idx) => {
+      if (!photo.startsWith('data:')) return photo;
       const { path, signedUrl } = await adminApiClient<SignedUploadUrlResponse>(
         `/operations/inspections/${encodeURIComponent(agreementId)}/photos/upload-url`,
         {

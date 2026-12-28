@@ -1,5 +1,5 @@
 -- ============================================================================
--- MIGRATION 021: KHÁCH KHÔNG ĐƯỢC SỬA THẲNG BẢNG customers
+-- MIGRATION 022: KHÁCH KHÔNG ĐƯỢC SỬA THẲNG BẢNG customers
 -- Assigned to: SANG
 -- Policy của 001 cho khách sửa mọi cột trong hồ sơ của mình. Gọi thẳng Supabase bằng token
 -- đăng nhập là tự đặt được is_restricted = false và kyc_status = 'ORIGINAL_VERIFIED'.

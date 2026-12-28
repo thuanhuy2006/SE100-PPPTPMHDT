@@ -47,6 +47,10 @@ tags:
     description: Incident reports during rental trips and settlement workflows (continue, swap, terminate, lost).
   - name: Maintenance Records
     description: External garage maintenance and repair records with vehicle availability lock and ODO tracking.
+  - name: System Settings
+    description: Business parameters editable by ADMIN (deposit rate, hold time, grace hours, debt due days...).
+  - name: Audit Logs
+    description: Append-only record of who changed what, visible to ADMIN.
   - name: Reports & Analytics
     description: Business intelligence, executive KPI summaries, and branch revenue breakdowns.
 
@@ -338,7 +342,7 @@ paths:
     get:
       tags: [Branches]
       summary: Check real-time branch parking capacity
-      description: Returns current vehicle count, maximum parking capacity, and available slots.
+      description: Returns current vehicle count, vehicles on APPROVED / IN_TRANSIT transfer orders heading to the branch, maximum parking capacity, and available slots (incoming vehicles already deducted).
       operationId: checkBranchCapacity
       parameters:
         - $ref: '#/components/parameters/PathUUID'
@@ -447,6 +451,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/VehicleModel'
+        '409':
+          description: Model was changed by another request at the same time; nothing was written
     delete:
       tags: [Vehicle Models]
       summary: Delete vehicle model (Admin only — blocked if physical vehicles exist for this model)
@@ -1147,6 +1153,15 @@ paths:
           schema:
             type: integer
             default: 1
+        - name: excludeAgreementId
+          in: query
+          required: false
+          description: |
+            Booking being modified; its own vehicles are not counted as taken (FIX-07).
+            Public without this parameter. With it, a bearer token of the booking's owner or of staff is required.
+          schema:
+            type: string
+            format: uuid
       responses:
         '200':
           description: Real-time model availability result
@@ -1154,6 +1169,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AvailabilityCheckResponse'
+        '401':
+          description: excludeAgreementId was sent without a valid token
+        '403':
+          description: The caller does not own the excluded booking and is not staff of its branches
 
   /rental-agreements/booking:
     post:
@@ -1296,7 +1315,7 @@ paths:
     put:
       tags: [Rental Agreements]
       summary: Cancel rental agreement
-      description: Releases any reserved physical vehicles back to AVAILABLE status and computes deposit refund/forfeiture. A refund is recorded as a PENDING REFUND transaction (already-pending refunds are deducted); it becomes SUCCESS only via POST /payments/{id}/confirm-refund. A customer cancelling a CONFIRMED booking at or after expected_pickup_at is treated as NO_SHOW (deposit kept, BE1-18). CONFIRMED bookings not picked up by 20:00 Vietnam time on the pickup day (at least 2 hours after the pickup time) are auto-cancelled as NO_SHOW by the scheduler.
+      description: Releases any reserved physical vehicles back to AVAILABLE status and computes deposit refund/forfeiture. A refund is recorded as a PENDING REFUND transaction (already-pending refunds are deducted); the part collected through VNPAY is returned to VNPAY and the rest at the counter; it becomes SUCCESS only via POST /payments/{id}/refund-vnpay or POST /payments/{id}/confirm-refund. A customer cancelling a CONFIRMED booking at or after expected_pickup_at is treated as NO_SHOW (deposit kept, BE1-18). CONFIRMED bookings not picked up by 20:00 Vietnam time on the pickup day (at least 2 hours after the pickup time) are auto-cancelled as NO_SHOW by the scheduler.
       operationId: cancelBooking
       security:
         - bearerAuth: []
@@ -1319,7 +1338,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/StandardActionResponse'
+                $ref: '#/components/schemas/CancelBookingResponse'
 
   /rental-agreements/{id}/modify:
     put:
@@ -1335,6 +1354,11 @@ paths:
         When the pickup branch or dates change, an assigned vehicle that no longer fits (other branch,
         clashing schedule) is unassigned and released. Availability is re-checked under the same
         booking lock as createBooking (fn_create_booking_locked); a slot taken meanwhile returns 409 (BE1-19).
+
+        Items sent with an `item_id` are kept: same vehicle, agreed daily price and accessories (NV-02).
+        Items without one are added at the current price. Existing items that are not listed are removed
+        and their vehicles released. Omitting `items` keeps every item. Only removing vehicles never
+        fails for lack of availability. A customer cannot modify after the scheduled pickup time (400).
       operationId: modifyBooking
       security:
         - bearerAuth: []
@@ -1345,10 +1369,40 @@ paths:
         content:
           application/json:
             schema:
-              type: object
+              $ref: '#/components/schemas/ModifyBookingDto'
       responses:
         '200':
           description: Booking modified with updated pricing and deposit calculation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModifyBookingResponse'
+        '409':
+          description: Not enough vehicles, or the booking was changed by someone else meanwhile
+
+  /rental-agreements/{id}/modify/preview:
+    post:
+      tags: [Rental Agreements]
+      summary: Quote a booking change without writing anything (NV-02)
+      description: Same checks and amounts as `PUT /rental-agreements/{id}/modify`.
+      operationId: previewModifyBooking
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModifyBookingDto'
+      responses:
+        '200':
+          description: Amounts after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModifyBookingResponse'
 
   /rental-agreements/{id}/extend:
     put:
@@ -1477,6 +1531,10 @@ paths:
         Staff records initial odometer reading, inspects vehicle condition, uploads
         4-angle photos, and confirms accessory handover (helmets, raincoats, phone holder).
         Vehicles transition to RENTED status.
+
+        Requires the rent to be fully paid and `originals_verified: true`. Rental eligibility (account
+        restriction, debts, age, driving licence) and the insurance of every vehicle through the expected
+        return date are checked again. On success the customer becomes ORIGINAL_VERIFIED.
       operationId: checkoutAgreement
       security:
         - bearerAuth: []
@@ -1492,6 +1550,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/StandardActionResponse'
+        '400':
+          description: Rent not fully paid, original documents not confirmed, customer not eligible, or insurance expires before the return date
+        '409':
+          description: The agreement or a vehicle changed in the meantime
 
   /operations/returns:
     get:
@@ -1703,6 +1765,8 @@ paths:
           $ref: '#/components/responses/ForbiddenError'
         '404':
           $ref: '#/components/responses/NotFoundError'
+        '409':
+          description: Policy was changed by another request at the same time; nothing was written
     put:
       tags: [Surcharge Policies]
       summary: Update surcharge policy rate and description (Admin)
@@ -1728,6 +1792,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SurchargePolicy'
+        '409':
+          description: Policy was changed by another request at the same time; nothing was written
 
   # ============================================================================
   # PAYMENTS & VNPAY GATEWAY
@@ -1827,12 +1893,48 @@ paths:
         '409':
           description: Transaction already reversed
 
+  /payments/{id}/refund-vnpay:
+    post:
+      tags: [Payments]
+      summary: Send a PENDING refund to VNPAY (ADMIN, MANAGER)
+      description: |
+        Calls the VNPAY refund API for a REFUND whose source payment went through VNPAY (NV-03).
+        The refund is sent at most once: `refund_requested_at` is set before calling VNPAY and only cleared
+        when VNPAY rejects the request. Read the returned transaction to know the outcome:
+        SUCCESS (refunded); PENDING without `refund_requested_at` (rejected, see `provider_message`, may be sent again
+        or paid at the counter); PENDING with `refund_requested_at` (VNPAY is processing it or did not answer,
+        check the VNPAY merchant portal and then use confirm-refund).
+      operationId: refundViaVnPay
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: VNPAY was called, see the returned transaction for the outcome
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentTransaction'
+        '400':
+          description: Not a PENDING REFUND, not collected through VNPAY, or the source payment has no stored request date
+        '403':
+          description: STAFF not allowed or MANAGER attempting another branch's refund
+        '404':
+          description: Transaction not found
+        '409':
+          description: Already refunded, or already sent to VNPAY
+        '503':
+          description: VNPAY is not configured
+
   /payments/{id}/confirm-refund:
     post:
       tags: [Payments]
-      summary: Confirm a PENDING manual refund as SUCCESS with bank transfer reference (ADMIN, MANAGER)
+      summary: Confirm that a PENDING refund has been paid back (ADMIN, MANAGER)
       description: |
-        Transitions a PENDING REFUND transaction to SUCCESS after staff completes the manual bank transfer.
+        Transitions a PENDING REFUND transaction to SUCCESS after the customer was paid back at the counter
+        (cash, or bank transfer with its reference), or after checking on the VNPAY merchant portal that VNPAY
+        refunded it (omit `payment_method` and send the VNPAY reference).
         Branch-scoped for MANAGER. Confirming an already-confirmed refund returns 409 Conflict.
       operationId: confirmRefund
       security:
@@ -1852,13 +1954,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaymentTransaction'
         '400':
-          description: Missing bank transaction ID or transaction is not a PENDING REFUND
+          description: Missing reference for a non-cash refund, missing vnpay_checked, or transaction is not a PENDING REFUND
         '403':
           description: STAFF not allowed or MANAGER attempting another branch's refund
         '404':
           description: Transaction not found
         '409':
-          description: Refund already confirmed
+          description: Refund already confirmed, or VNPAY has not answered the refund request yet
 
   /payments/vnpay-callback:
     get:
@@ -1973,13 +2075,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ReceivableDebt'
+        '409':
+          description: provider_violation_id already has a debt
 
   /debts/scan-traffic-fines:
     post:
       tags: [Debts]
       summary: Scan traffic fines now and auto-create TRAFFIC_FINE debts (ADMIN, MANAGER)
       description: |
-        Looks up fines via TRAFFIC_FINE_API_URL (or the mock adapter), matches violated_at with
+        Looks up fines via TRAFFIC_FINE_API_URL, matches violated_at with
         [actual_pickup_at, actual_return_at] of rental items and creates debts without duplicates.
       operationId: scanTrafficFines
       security:
@@ -1992,6 +2096,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TrafficFineScanResult'
+
+  /debts/traffic-fine-fee:
+    get:
+      tags: [Debts]
+      summary: Processing fee added to every traffic fine debt (ADMIN, MANAGER)
+      operationId: getTrafficFineFee
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  processing_fee: { type: integer, example: 50000 }
+                required: [processing_fee]
 
   /debts/summary:
     get:
@@ -2131,6 +2252,12 @@ paths:
       security:
         - bearerAuth: []
       parameters:
+        - name: branchId
+          in: query
+          description: Orders leaving from or arriving at this branch
+          schema:
+            type: string
+            format: uuid
         - name: fromBranchId
           in: query
           schema:
@@ -2618,8 +2745,10 @@ paths:
       summary: Resolve and settle incident report (CONTINUE / SWAP_VEHICLE / TERMINATE_TRIP / VEHICLE_LOST)
       description: |
         Only the vehicle of the incident is affected. TERMINATE_TRIP past the agreed return time also creates a
-        LATE_RETURN debt unless the fault is technical. TERMINATE_TRIP is rejected with 400 when the vehicle of
-        the incident was already swapped.
+        LATE_RETURN debt unless the fault is technical. VEHICLE_LOST past the agreed return time creates the
+        LATE_RETURN debt up to the moment of settlement, separate from the compensation debt. TERMINATE_TRIP is
+        rejected with 400 when the vehicle of the incident was already swapped. A technical-fault refund first
+        reduces what the customer still owes for the rental (remaining amount, then unpaid UNPAID_RENTAL debts).
       operationId: resolveIncident
       security:
         - bearerAuth: []
@@ -2638,6 +2767,36 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/IncidentReport'
+
+  /incidents/{id}/vehicle-found:
+    post:
+      tags: [Incidents]
+      summary: Receive a vehicle that was found after being settled as lost (ADMIN, MANAGER)
+      description: |
+        The vehicle goes to CLEANING, or MAINTENANCE when damaged. An unpaid compensation debt is cancelled with
+        reason "Đã tìm lại xe"; a paid one produces pending refunds. The late-return debt is kept.
+      operationId: recoverLostVehicle
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PathUUID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecoverVehicleDto'
+      responses:
+        '201':
+          description: Vehicle received
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IncidentReport'
+        '400':
+          description: Not a lost-vehicle incident, already found, or odometer below the recorded value
+        '409':
+          description: The incident, vehicle or debt was changed by another request
 
   # ============================================================================
   # MAINTENANCE RECORDS (EXTERNAL GARAGE)
@@ -2794,6 +2953,90 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MaintenanceRecord'
+
+  # ============================================================================
+  # SYSTEM SETTINGS & AUDIT LOGS (NV-06)
+  # ============================================================================
+  /settings/public:
+    get:
+      tags: [System Settings]
+      summary: Settings both websites may read without signing in
+      operationId: getPublicSettings
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicSettings'
+
+  /settings:
+    get:
+      tags: [System Settings]
+      summary: All business parameters (ADMIN)
+      operationId: getSettings
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SystemSettings'
+    put:
+      tags: [System Settings]
+      summary: Change business parameters and record an audit log (ADMIN)
+      description: Send updated_at of the version being edited plus the parameters to change.
+      operationId: updateSettings
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateSystemSettingsDto'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SystemSettings'
+        '400':
+          description: A value is not an integer or is out of range
+        '409':
+          description: Someone else changed the settings after updated_at
+
+  /audit-logs:
+    get:
+      tags: [Audit Logs]
+      summary: List audit logs, newest first (ADMIN)
+      operationId: getAuditLogs
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: action, in: query, schema: { $ref: '#/components/schemas/AuditAction' } }
+        - { name: entity_type, in: query, schema: { $ref: '#/components/schemas/AuditEntityType' } }
+        - { name: entity_id, in: query, schema: { type: string } }
+        - { name: actor_id, in: query, schema: { type: string, format: uuid } }
+        - { name: from, in: query, description: Vietnam date (inclusive), schema: { type: string, format: date } }
+        - { name: to, in: query, description: Vietnam date (inclusive), schema: { type: string, format: date } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AuditLog'
+                  total: { type: integer }
+                  page: { type: integer }
+                  limit: { type: integer }
+                required: [items, total, page, limit]
 
 components:
   securitySchemes:
@@ -3116,12 +3359,16 @@ components:
         currentCount:
           type: integer
           example: 35
+        incomingCount:
+          type: integer
+          description: Vehicles heading to the branch, already deducted from remainingSlots. Only returned by GET /branches/{id}/capacity.
+          example: 3
         maxCapacity:
           type: integer
           example: 50
         remainingSlots:
           type: integer
-          example: 15
+          example: 12
 
     # Vehicle Models
     VehicleModel:
@@ -3262,7 +3509,7 @@ components:
           minimum: 0
         status:
           type: string
-          enum: [AVAILABLE, RESERVED, RENTED, MAINTENANCE, IN_TRANSIT, CLEANING, DECOMMISSIONED]
+          enum: [AVAILABLE, CLEANING, MAINTENANCE]
           default: AVAILABLE
       required: [model_id, current_branch_id, license_plate]
 
@@ -3318,6 +3565,7 @@ components:
         id_number:
           type: string
           example: '079201001234'
+        id_expiry_date: { type: string, format: date, nullable: true, description: Passport expiry date }
         id_front_image_url:
           type: string
         id_back_image_url:
@@ -3360,6 +3608,7 @@ components:
         id_number:
           type: string
           example: '079301005678'
+        id_expiry_date: { type: string, format: date, nullable: true, description: 'Passport expiry date, required to rent with a passport' }
         id_front_image_url:
           type: string
         id_back_image_url:
@@ -3377,6 +3626,7 @@ components:
     UpdateCustomerDto:
       type: object
       properties:
+        id_expiry_date: { type: string, format: date, nullable: true, description: 'Passport expiry date, send null to clear' }
         full_name:
           type: string
         phone:
@@ -3736,6 +3986,72 @@ components:
             required: [name, quantity]
       required: [model_id]
 
+    ModifyBookingItemDto:
+      allOf:
+        - $ref: '#/components/schemas/BookingItemDto'
+        - type: object
+          properties:
+            item_id:
+              type: string
+              format: uuid
+              description: Existing item to keep. Leave out for an added vehicle.
+
+    ModifyBookingDto:
+      type: object
+      properties:
+        pickup_branch_id: { type: string, format: uuid }
+        return_branch_id: { type: string, format: uuid }
+        expected_pickup_at: { type: string, format: date-time }
+        expected_return_at: { type: string, format: date-time }
+        promotion_code: { type: string }
+        items:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/ModifyBookingItemDto'
+        note: { type: string }
+
+    ModifyBookingResponse:
+      type: object
+      required: [message, agreement_id, total_rental_amount, discount_amount, price_difference, deposit_amount, additional_deposit_required, remaining_amount]
+      properties:
+        message: { type: string }
+        agreement_id: { type: string, format: uuid }
+        total_rental_amount: { type: number }
+        discount_amount: { type: number }
+        price_difference:
+          type: number
+          description: New rent after discount minus the old one. Negative when the booking gets cheaper.
+        deposit_amount: { type: number }
+        additional_deposit_required: { type: number, description: Always 0 }
+        remaining_amount: { type: number }
+        refund_amount:
+          type: number
+          description: Overpaid part, recorded as a PENDING REFUND
+
+    CancelBookingResponse:
+      allOf:
+        - $ref: '#/components/schemas/StandardActionResponse'
+        - type: object
+          properties:
+            agreement_id: { type: string, format: uuid }
+            cancel_reason:
+              type: string
+              enum: [CUSTOMER_CANCELLED, NO_SHOW, PAYMENT_FAILED, CUSTOMER_FAULT, COMPANY_FAULT]
+              description: May differ from the one sent. A customer cancelling after the pickup time is a NO_SHOW.
+            refund_amount: { type: number, description: Recorded as PENDING REFUND transactions }
+            forfeited_amount: { type: number, description: Deposit kept by the company }
+
+    AgreementRefund:
+      type: object
+      description: Refund of an agreement, limited to what the customer may see
+      properties:
+        transaction_id: { type: string, format: uuid }
+        amount: { type: number }
+        payment_method: { type: string, enum: [CASH, BANK_TRANSFER, VNPAY] }
+        status: { type: string, enum: [PENDING, SUCCESS] }
+      required: [transaction_id, amount, payment_method, status]
+
     CreateBookingDto:
       type: object
       properties:
@@ -3856,13 +4172,30 @@ components:
           type: string
           format: date-time
           nullable: true
+        originals_verified_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When staff confirmed seeing the original documents at checkout
+        originals_verified_by:
+          type: string
+          format: uuid
+          nullable: true
         lock_version:
           type: integer
           description: Increases on every change, used to reject concurrent updates
+        late_grace_hours:
+          type: integer
+          description: Late return grace period copied from the settings when the agreement was created
         items:
           type: array
           items:
             $ref: '#/components/schemas/RentalAgreementItem'
+        refunds:
+          type: array
+          description: Pending and completed refunds, oldest first. Only returned by GET /rental-agreements/{id} (NV-03).
+          items:
+            $ref: '#/components/schemas/AgreementRefund'
       required: [agreement_id, customer_id, pickup_branch_id, return_branch_id, status, payment_status]
 
     RentalAgreementItem:
@@ -3954,6 +4287,10 @@ components:
         agreement_id:
           type: string
           format: uuid
+        originals_verified:
+          type: boolean
+          enum: [true]
+          description: Staff has seen the original documents of the renter and the driving licence of every rider
         items:
           type: array
           minItems: 1
@@ -3963,7 +4300,7 @@ components:
           type: string
         staff_signature:
           type: string
-      required: [agreement_id, items]
+      required: [agreement_id, originals_verified, items]
 
     ReturnChargeInput:
       type: object
@@ -4068,11 +4405,12 @@ components:
 
     ReturnPreview:
       type: object
-      required: [agreement_id, return_branch_id, late_hours, items, total, is_last_return, unpaid_rent, capacity]
+      required: [agreement_id, return_branch_id, late_hours, late_grace_hours, items, total, is_last_return, unpaid_rent, capacity]
       properties:
         agreement_id: { type: string, format: uuid }
         return_branch_id: { type: string, format: uuid }
         late_hours: { type: number }
+        late_grace_hours: { type: integer }
         items:
           type: array
           items:
@@ -4158,7 +4496,8 @@ components:
           format: uuid
         transaction_type:
           type: string
-          enum: [DEPOSIT, RENTAL_PAYMENT, SURCHARGE, DEBT_PAYMENT, REFUND]
+          enum: [DEPOSIT, RENTAL_PAYMENT, SURCHARGE, DEBT_PAYMENT]
+          description: Refunds are created by the system (cancelling, modifying, incidents), not entered by hand
           example: DEPOSIT
         payment_method:
           type: string
@@ -4228,6 +4567,25 @@ components:
           type: string
           format: date-time
           nullable: true
+        provider_request_date:
+          type: string
+          nullable: true
+          example: '20261228074803'
+          description: vnp_CreateDate of the VNPAY payment link, required by the refund API
+        refund_source_transaction_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The VNPAY payment that this REFUND returns
+        refund_requested_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the refund was sent to VNPAY. While set, it cannot be sent again.
+        provider_message:
+          type: string
+          nullable: true
+          description: What VNPAY answered to the refund request
         created_at:
           type: string
           format: date-time
@@ -4258,15 +4616,22 @@ components:
     ConfirmRefundDto:
       type: object
       properties:
+        payment_method:
+          type: string
+          enum: [CASH, BANK_TRANSFER]
+          description: How the customer was paid back at the counter. Omit to keep the method of the refund.
         provider_transaction_id:
           type: string
           maxLength: 150
+          description: Bank or VNPAY refund reference. Required unless paid in cash.
           example: FT26360123456789
+        vnpay_checked:
+          type: boolean
+          description: Must be true to pay at the counter when a refund request was already sent to VNPAY with no clear result. States that the manager checked the VNPAY portal and the money was not refunded there. Written to the audit log.
         note:
           type: string
           maxLength: 500
           example: Đã chuyển khoản hoàn tiền qua Vietcombank
-      required: [provider_transaction_id]
 
     TrafficFineScanResult:
       type: object
@@ -4274,6 +4639,7 @@ components:
         scannedVehicles: { type: integer, example: 42 }
         violationsFound: { type: integer, example: 3 }
         debtsCreated: { type: integer, example: 1 }
+        missingAmount: { type: integer, example: 0, description: 'Fines without an amount from the source. No debt is created and staff enter them by hand.' }
         configured: { type: boolean, example: true }
         message: { type: string }
 
@@ -4331,6 +4697,11 @@ components:
           format: uuid
           nullable: true
           description: Branch where the debt arose
+        incident_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Incident report that produced this debt
         created_at:
           type: string
           format: date-time
@@ -4354,6 +4725,15 @@ components:
         amount:
           type: number
           example: 750000
+          description: 'For TRAFFIC_FINE this is the fine only. The API adds the configured processing fee, so the stored amount is higher.'
+        provider_violation_id:
+          type: string
+          maxLength: 150
+          description: 'TRAFFIC_FINE only. Violation code from the lookup source, so a later scan does not charge it twice. 409 if that violation already has a debt.'
+        violated_at:
+          type: string
+          format: date-time
+          description: 'TRAFFIC_FINE only. Required together with agreement_id (and item_id when the agreement has several vehicles) when there is no violation code. 409 if the same vehicle already has a fine in that minute.'
         due_date:
           type: string
           format: date
@@ -4847,6 +5227,11 @@ components:
           type: string
           format: uuid
           nullable: true
+        vehicle_found_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: Set when a vehicle settled as lost was found again
         created_at:
           type: string
           format: date-time
@@ -4933,6 +5318,30 @@ components:
         resolution_note:
           type: string
       required: [resolution_type]
+
+    RecoverVehicleDto:
+      type: object
+      properties:
+        branch_id:
+          type: string
+          format: uuid
+          description: Branch receiving the vehicle. Required for ADMIN; a MANAGER always receives at their own branch.
+        odometer:
+          type: integer
+          minimum: 0
+        photos:
+          type: array
+          minItems: 1
+          description: Storage paths in bucket `inspection-photos`, uploaded with phase `checkin`
+          items:
+            type: string
+        is_damaged:
+          type: boolean
+          description: Damaged vehicles go to MAINTENANCE instead of CLEANING
+        note:
+          type: string
+          maxLength: 500
+      required: [odometer, photos]
 
     MaintenanceRecord:
       type: object
@@ -5139,6 +5548,9 @@ components:
               type: number
             surcharge_revenue:
               type: number
+              description: >-
+                Phụ thu đã thu, gồm cả khoản trả nợ phụ thu, trừ phần đã đảo hoặc hoàn. Không tính phạt nguội và
+                tiền thuê còn thiếu. Ghi cho trạm phát sinh. Có thể âm khi kỳ này chỉ đảo hoặc hoàn khoản của kỳ trước.
             total_net_revenue:
               type: number
         unapplied_deposits:
@@ -5192,3 +5604,61 @@ components:
                     type: number
                   transaction_count:
                     type: integer
+
+    # System settings & audit logs (NV-06)
+    PublicSettings:
+      type: object
+      properties:
+        deposit_rate_percent: { type: integer, example: 30 }
+        booking_hold_minutes: { type: integer, example: 15 }
+      required: [deposit_rate_percent, booking_hold_minutes]
+
+    SystemSettings:
+      type: object
+      properties:
+        deposit_rate_percent: { type: integer, minimum: 1, maximum: 100, example: 30 }
+        booking_hold_minutes: { type: integer, minimum: 5, maximum: 1440, example: 15 }
+        buffer_days: { type: integer, minimum: 0, maximum: 30, example: 1 }
+        late_grace_hours: { type: integer, minimum: 0, maximum: 24, example: 2 }
+        overdue_incident_hours: { type: integer, minimum: 1, maximum: 720, example: 24 }
+        debt_due_days: { type: integer, minimum: 1, maximum: 365, example: 7 }
+        traffic_fine_processing_fee: { type: integer, minimum: 0, maximum: 10000000, example: 0 }
+        updated_at: { type: string, format: date-time }
+      required: [deposit_rate_percent, booking_hold_minutes, buffer_days, late_grace_hours, overdue_incident_hours, debt_due_days, traffic_fine_processing_fee, updated_at]
+
+    UpdateSystemSettingsDto:
+      type: object
+      properties:
+        deposit_rate_percent: { type: integer, minimum: 1, maximum: 100, example: 30 }
+        booking_hold_minutes: { type: integer, minimum: 5, maximum: 1440, example: 15 }
+        buffer_days: { type: integer, minimum: 0, maximum: 30, example: 1 }
+        late_grace_hours: { type: integer, minimum: 0, maximum: 24, example: 2 }
+        overdue_incident_hours: { type: integer, minimum: 1, maximum: 720, example: 24 }
+        debt_due_days: { type: integer, minimum: 1, maximum: 365, example: 7 }
+        traffic_fine_processing_fee: { type: integer, minimum: 0, maximum: 10000000, example: 0 }
+        updated_at: { type: string, format: date-time, description: updated_at of the version being edited }
+      required: [updated_at]
+
+    AuditAction:
+      type: string
+      enum: [RETURN_VEHICLE, CANCEL_DEBT, UPDATE_MODEL_PRICE, CREATE_SURCHARGE_POLICY, UPDATE_SURCHARGE_POLICY, DISABLE_SURCHARGE_POLICY, UPDATE_SETTINGS, HANDOVER_VEHICLE, COLLECT_PAYMENT, REFUND_PAYMENT, REVERSE_PAYMENT, RECOVER_VEHICLE]
+
+    AuditEntityType:
+      type: string
+      enum: [RENTAL_AGREEMENT, RECEIVABLE_DEBT, VEHICLE_MODEL, SURCHARGE_POLICY, SYSTEM_SETTINGS, PAYMENT_TRANSACTION, VEHICLE]
+
+    AuditLog:
+      type: object
+      properties:
+        log_id: { type: string, format: uuid }
+        actor_id: { type: string, format: uuid, nullable: true, description: null when the system did it }
+        actor_name: { type: string }
+        actor_role: { type: string, nullable: true }
+        action: { $ref: '#/components/schemas/AuditAction' }
+        entity_type: { $ref: '#/components/schemas/AuditEntityType' }
+        entity_id: { type: string, nullable: true }
+        branch_id: { type: string, format: uuid, nullable: true }
+        before_data: { type: object, nullable: true, additionalProperties: true }
+        after_data: { type: object, nullable: true, additionalProperties: true }
+        created_at: { type: string, format: date-time }
+      required: [log_id, actor_name, action, entity_type, created_at]

@@ -37,6 +37,14 @@ export class CreateCustomerDto {
   @IsString()
   id_number: string;
 
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'Ngày hết hạn hộ chiếu (YYYY-MM-DD). Bắt buộc có để đặt xe bằng hộ chiếu; CCCD thì để null',
+  })
+  @IsOptional()
+  @IsDateString()
+  id_expiry_date?: string | null;
+
   @ApiPropertyOptional({ description: 'URL ảnh mặt trước CCCD / Trang chính Passport' })
   @IsOptional()
   @IsString()

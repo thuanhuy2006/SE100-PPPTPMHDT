@@ -2,6 +2,7 @@ import { ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsUUID,
   IsDateString,
+  ArrayMinSize,
   IsArray,
   ValidateNested,
   IsOptional,
@@ -9,6 +10,16 @@ import {
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { BookingItemDto } from './create-booking.dto';
+
+export class ModifyBookingItemDto extends BookingItemDto {
+  @ApiPropertyOptional({
+    description:
+      '[NV-02] Hạng mục đang có trong đơn cần giữ lại. Bỏ trống là xe thêm mới; hạng mục không được gửi lên thì bị bỏ khỏi đơn',
+  })
+  @IsOptional()
+  @IsUUID()
+  item_id?: string;
+}
 
 export class ModifyBookingDto {
   @ApiPropertyOptional({ description: 'ID chi nhánh nhận xe mới' })
@@ -36,12 +47,13 @@ export class ModifyBookingDto {
   @IsString()
   promotion_code?: string;
 
-  @ApiPropertyOptional({ description: 'Danh sách các dòng xe cập nhật', type: [BookingItemDto] })
+  @ApiPropertyOptional({ description: 'Danh sách các dòng xe cập nhật', type: [ModifyBookingItemDto] })
   @IsOptional()
   @IsArray()
+  @ArrayMinSize(1, { message: 'Đơn phải còn ít nhất một xe; muốn bỏ hết xe thì hủy đơn' })
   @ValidateNested({ each: true })
-  @Type(() => BookingItemDto)
-  items?: BookingItemDto[];
+  @Type(() => ModifyBookingItemDto)
+  items?: ModifyBookingItemDto[];
 
   @ApiPropertyOptional({ description: 'Ghi chú cập nhật' })
   @IsOptional()

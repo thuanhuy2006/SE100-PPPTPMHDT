@@ -4,6 +4,7 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module';
 import { resolveCorsOrigins } from './core/http/cors-origins';
+import { isVnPayMockEnabled } from './modules/vnpay-mock/vnpay-mock.module';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
@@ -40,5 +41,10 @@ async function bootstrap() {
   await app.listen(port);
   console.log(`🚀 Backend đang chạy tại: http://localhost:${port}/api/v1`);
   console.log(`📖 Swagger API Docs: http://localhost:${port}/api/docs`);
+  console.log(
+    isVnPayMockEnabled(process.env)
+      ? `⚠️  Cổng VNPAY MÔ PHỎNG đang BẬT (VNPAY_MOCK=true), không dùng để thu tiền thật: http://localhost:${port}/api/v1/vnpay-mock`
+      : 'Cổng VNPAY mô phỏng đang tắt',
+  );
 }
 bootstrap();

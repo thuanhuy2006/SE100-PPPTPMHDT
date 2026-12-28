@@ -28,13 +28,15 @@ import { SupabaseService } from '../../core/supabase/supabase.service';
 import { applyWritePlan, WritePlanOp } from '../../core/supabase/write-plan';
 import { BranchesService } from '../branches/branches.service';
 import { normalizeIncidentPhotos } from '../incidents/incident-photos';
-import { AUTO_OVERDUE_INCIDENT_DESCRIPTION } from '../incidents/incident.constants';
+import { AUTO_OVERDUE_INCIDENT_DESCRIPTIONS } from '../incidents/incident.constants';
 import {
   agreementLock,
   agreementStatusAfterReturn,
   canReceiveAtAnyBranch,
 } from '../rental-agreements/agreement-progress';
 import { SurchargePoliciesService } from '../surcharge-policies/surcharge-policies.service';
+import { SystemSettingsService } from '../system-settings/system-settings.service';
+import { AuditActor, auditLogOp } from '../audit-logs/audit-log.op';
 import { CheckinAgreementDto } from './dto/checkin.dto';
 import { ReturnPreviewDto } from './dto/return-preview.dto';
 import { resolveStaffId } from './operations.service';
@@ -62,6 +64,9 @@ const searchKey = (value: unknown): string =>
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]/gu, '');
 
+const chargeLineText = (line: ReturnChargeLine): string =>
+  `${line.policy_name} x${line.quantity}: ${formatVnd(line.amount)}`;
+
 const sumOf = (lines: ReturnChargeLine[], category: SurchargeCategory): number =>
   lines.filter((l) => l.category === category).reduce((sum, l) => sum + l.amount, 0);
 
@@ -75,6 +80,7 @@ export class VehicleReturnService {
     private supabaseService: SupabaseService,
     private surchargePoliciesService: SurchargePoliciesService,
     private branchesService: BranchesService,
+    private systemSettingsService: SystemSettingsService,
   ) {}
 
   /** Không nhập gì: hợp đồng của trạm mình. Có nhập: tìm ở mọi trạm. */
@@ -149,11 +155,12 @@ export class VehicleReturnService {
   async checkin(
     dto: CheckinAgreementDto,
     staffId: string,
-    user?: BranchScopedUser,
+    user?: AuditActor,
   ): Promise<CheckinResult> {
     const client = this.supabaseService.getClient();
     const branchId = this.resolveReturnBranch(user, dto.return_branch_id);
     const agreement = await this.loadAgreement(dto.agreement_id);
+    const { debt_due_days: dueDays } = await this.systemSettingsService.get();
     const now = new Date();
     const nowIso = now.toISOString();
     const quote = await this.quoteReturn(agreement, dto.items, branchId, now);
@@ -222,6 +229,7 @@ export class VehicleReturnService {
         },
       });
 
+      const hasDamage = itemQuote.lines.some((l) => l.category === 'DAMAGE');
       if (dbItem.vehicle_id) {
         vehicleOps.push({
           op: 'update',
@@ -229,7 +237,7 @@ export class VehicleReturnService {
           match: { vehicle_id: dbItem.vehicle_id },
           values: {
             current_branch_id: branchId,
-            status: damageFee > 0 || item.heavy_damage ? 'MAINTENANCE' : 'CLEANING',
+            status: hasDamage || item.heavy_damage ? 'MAINTENANCE' : 'CLEANING',
             odometer: item.checkin_odometer,
             updated_at: nowIso,
           },
@@ -254,7 +262,7 @@ export class VehicleReturnService {
             source: 'RULE',
             debt_type,
             amount,
-            due_date: debtDueDate(now),
+            due_date: debtDueDate(now, dueDays),
             description,
             status: 'UNPAID',
           },
@@ -265,14 +273,15 @@ export class VehicleReturnService {
       for (const { category, debt_type, title } of CATEGORY_DEBTS) {
         const lines = itemQuote.lines.filter((l) => l.category === category && l.amount > 0);
         if (lines.length === 0) continue;
-        const detail = lines
-          .map((l) => `${l.policy_name} x${l.quantity}: ${formatVnd(l.amount)}`)
-          .join('; ');
-        pushDebt(debt_type, sumOf(lines, category), `${title}: ${detail}`);
+        pushDebt(
+          debt_type,
+          sumOf(lines, category),
+          `${title}: ${lines.map(chargeLineText).join('; ')}`,
+        );
       }
     }
 
-    const rent = this.settleUnpaidRent(agreement, dto, quote, now);
+    const rent = this.settleUnpaidRent(agreement, dto, quote, now, dueDays);
     debtOps.push(...rent.debtOps);
 
     const returnedIds = dto.items.map((i) => i.item_id);
@@ -314,7 +323,7 @@ export class VehicleReturnService {
           agreement_id: agreement.agreement_id,
           item_id: itemId,
           status: 'OPEN',
-          description: AUTO_OVERDUE_INCIDENT_DESCRIPTION,
+          description: { in: AUTO_OVERDUE_INCIDENT_DESCRIPTIONS },
         },
         values: {
           status: 'RESOLVED',
@@ -325,6 +334,36 @@ export class VehicleReturnService {
         },
       })),
       ...heavyDamageOps,
+      // [NV-06] Nhật ký nằm cùng kế hoạch ghi: nhận được xe thì chắc chắn có nhật ký
+      auditLogOp({
+        user,
+        action: 'RETURN_VEHICLE',
+        entityType: 'RENTAL_AGREEMENT',
+        entityId: agreement.agreement_id,
+        branchId,
+        before: { status: agreement.status, remaining_amount: quote.unpaid_rent },
+        after: {
+          status,
+          remaining_amount: rent.agreementValues.remaining_amount ?? quote.unpaid_rent,
+          rent_collected: rent.paymentOps.length > 0 ? quote.unpaid_rent : undefined,
+          late_hours: quote.late_hours,
+          items: dto.items.map((item) => {
+            const itemQuote = quote.items.find((i) => i.item_id === item.item_id)!;
+            return {
+              item_id: item.item_id,
+              vehicle_id: this.findItem(agreement, item.item_id).vehicle_id,
+              checkin_odometer: item.checkin_odometer,
+              late_fee: itemQuote.late_fee,
+              charges: itemQuote.lines.map(chargeLineText),
+              heavy_damage: Boolean(item.heavy_damage),
+            };
+          }),
+          debts: debtOps.map(({ values }) => ({
+            debt_type: values.debt_type,
+            amount: values.amount,
+          })),
+        },
+      }),
     ]);
 
     return {
@@ -349,6 +388,7 @@ export class VehicleReturnService {
     dto: CheckinAgreementDto,
     quote: ReturnPreview,
     now: Date,
+    dueDays: number,
   ): { agreementValues: Record<string, any>; paymentOps: WritePlanOp[]; debtOps: WritePlanOp[] } {
     if (!quote.is_last_return || quote.unpaid_rent <= 0) {
       return { agreementValues: {}, paymentOps: [], debtOps: [] };
@@ -359,7 +399,7 @@ export class VehicleReturnService {
       return {
         agreementValues,
         paymentOps: [],
-        debtOps: [unpaidRentalDebtOp(agreement, quote.return_branch_id, now)],
+        debtOps: [unpaidRentalDebtOp(agreement, quote.return_branch_id, now, dueDays)],
       };
     }
     if (dto.unpaid_rent !== 'COLLECTED') {
@@ -482,6 +522,7 @@ export class VehicleReturnService {
       (now.getTime() - new Date(agreement.expected_return_at).getTime()) / HOUR_MS,
     );
 
+    const graceHours = agreement.late_grace_hours ?? 2;
     const quotes: ReturnItemQuote[] = items.map((item) => {
       const dbItem = this.findItem(agreement, item.item_id);
       if (dbItem.status !== 'CHECKED_OUT') {
@@ -490,7 +531,8 @@ export class VehicleReturnService {
         );
       }
       const dailyPrice = Number(dbItem.daily_price) || 0;
-      const late_fee = computeLateFee(dailyPrice, hoursLate);
+      // [NV-06] Ân hạn chốt trên hợp đồng lúc đặt, đổi cấu hình sau đó không ảnh hưởng hợp đồng cũ
+      const late_fee = computeLateFee(dailyPrice, hoursLate, graceHours);
       const lines = priceReturnCharges({
         charges: item.charges || [],
         policies,
@@ -509,6 +551,7 @@ export class VehicleReturnService {
       agreement_id: agreement.agreement_id,
       return_branch_id: branchId,
       late_hours: Math.round(hoursLate * 10) / 10,
+      late_grace_hours: graceHours,
       items: quotes,
       total: quotes.reduce((sum, i) => sum + i.total, 0),
       is_last_return: this.stillOutAfter(agreement, itemIds).length === 0,

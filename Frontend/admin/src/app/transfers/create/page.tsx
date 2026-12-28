@@ -257,7 +257,9 @@ export default function CreateTransferPage() {
               <span>
                 {isOverflow
                   ? `Quá tải: Trạm đích chỉ còn ${targetCapacity.remainingSlots} chỗ trống, không thể nhận thêm ${selectedVehicleIds.length} xe!`
-                  : `Trạm đích còn trống ${targetCapacity.remainingSlots} chỗ đỗ xe (chưa trừ các xe đang được chuyển tới).`}
+                  : `Trạm đích còn trống ${targetCapacity.remainingSlots} chỗ đỗ xe${
+                      targetCapacity.incomingCount ? ` (đã trừ ${targetCapacity.incomingCount} xe đang được chuyển tới)` : ''
+                    }.`}
               </span>
             </div>
             <span className="font-mono tabular-nums font-medium">

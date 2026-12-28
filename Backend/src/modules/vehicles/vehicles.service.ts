@@ -25,7 +25,8 @@ const MANUAL_STATUS_TRANSITIONS: Record<string, string[]> = {
   CLEANING: ['AVAILABLE', 'MAINTENANCE', 'DECOMMISSIONED'],
   MAINTENANCE: ['AVAILABLE', 'CLEANING', 'DECOMMISSIONED'],
   DECOMMISSIONED: ['AVAILABLE', 'CLEANING', 'MAINTENANCE'],
-  LOST: ['CLEANING', 'MAINTENANCE', 'DECOMMISSIONED'],
+  // [NV-04] Tìm lại được xe thì dùng "Đã tìm thấy xe" trong hồ sơ sự cố, để khoản bồi thường được hủy hoặc hoàn
+  LOST: ['DECOMMISSIONED'],
 };
 const MANAGER_ONLY_STATUSES = ['DECOMMISSIONED', 'LOST'];
 
@@ -134,6 +135,11 @@ export class VehiclesService {
     nextStatus: string,
     callerUser?: BranchScopedUser,
   ): Promise<void> {
+    if (vehicle.status === 'LOST' && nextStatus !== 'DECOMMISSIONED') {
+      throw new ConflictException(
+        'Xe thất lạc không đổi trạng thái ở đây được. Tìm lại được xe thì bấm "Đã tìm thấy xe" trong hồ sơ sự cố; không tìm lại được thì ADMIN chuyển sang DECOMMISSIONED',
+      );
+    }
     if (!MANUAL_STATUS_TRANSITIONS[vehicle.status]?.includes(nextStatus)) {
       throw new ConflictException(
         `Không thể chuyển xe từ '${vehicle.status}' sang '${nextStatus}' bằng form sửa xe`,
@@ -145,6 +151,8 @@ export class VehiclesService {
     ) {
       throw new ForbiddenException('Chỉ ADMIN hoặc MANAGER được thanh lý hoặc khôi phục xe');
     }
+    this.assertCanWriteOffLost(vehicle, callerUser);
+    if (vehicle.status === 'DECOMMISSIONED') await this.assertNotLost(vehicle.vehicle_id);
     if (vehicle.status === 'MAINTENANCE') {
       const { data, error } = await this.supabaseService
         .getClient()
@@ -161,6 +169,32 @@ export class VehiclesService {
           'Xe đang có phiếu bảo dưỡng chưa đóng; hãy nghiệm thu hoặc hủy phiếu thay vì đổi trạng thái',
         );
       }
+    }
+  }
+
+  /** [NV-04] Xe thất lạc không tìm lại được: chỉ ADMIN thanh lý. */
+  private assertCanWriteOffLost(vehicle: any, callerUser?: BranchScopedUser): void {
+    if (vehicle.status === 'LOST' && callerUser && callerUser.role !== 'ADMIN') {
+      throw new ForbiddenException('Chỉ ADMIN được thanh lý xe thất lạc');
+    }
+  }
+
+  /** [NV-04] Xe đã thanh lý vì mất mà tìm lại được thì cũng phải đi qua hồ sơ sự cố. */
+  private async assertNotLost(vehicleId: string): Promise<void> {
+    const { data, error } = await this.supabaseService
+      .getClient()
+      .from('incident_reports')
+      .select('incident_id, vehicle_found_at')
+      .eq('vehicle_id', vehicleId)
+      .eq('status', 'RESOLVED')
+      .eq('resolution_type', 'VEHICLE_LOST');
+    if (error) {
+      throw new BadRequestException(`Không thể kiểm tra hồ sơ mất xe: ${error.message}`);
+    }
+    if ((data || []).some((incident: any) => !incident.vehicle_found_at)) {
+      throw new ConflictException(
+        'Xe này đã thanh lý vì thất lạc. Tìm lại được xe thì bấm "Đã tìm thấy xe" trong hồ sơ sự cố',
+      );
     }
   }
 
@@ -249,6 +283,7 @@ export class VehiclesService {
     callerUser?: BranchScopedUser,
   ): Promise<{ success: boolean; softDeleted: boolean; status?: string; message: string }> {
     const vehicle = await this.findOne(vehicleId, callerUser);
+    this.assertCanWriteOffLost(vehicle, callerUser);
     if (['RENTED', 'RESERVED', 'IN_TRANSIT'].includes(vehicle.status)) {
       throw new ConflictException(
         `Không thể xóa xe đang ở trạng thái '${vehicle.status}' (RENTED / RESERVED / IN_TRANSIT)`,

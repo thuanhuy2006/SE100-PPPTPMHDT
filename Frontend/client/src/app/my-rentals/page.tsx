@@ -12,6 +12,9 @@ import { useToast } from '@/components/ToastProvider';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { cancelBooking, fetchMyAgreements, fetchMyDebts } from '@/services/api';
 import {
+  cancelNotice,
+  cancelResultText,
+  currentItems,
   statusBadge,
   formatDateTime,
   formatDebtType,
@@ -71,9 +74,10 @@ function RentalCard({ ag, onCancelled }: { ag: RentalAgreement; onCancelled: () 
   const [confirmingCancel, setConfirmingCancel] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const badge = statusBadge(ag.status, t);
-  const items = ag.items ?? [];
+  const items = currentItems(ag);
   const first = items[0];
   const days = first?.rental_days ?? 1;
+  const plates = items.map((i) => i.vehicle?.license_plate).filter(Boolean).join(', ');
   const pending = ag.status === 'PENDING_DEPOSIT';
   const canCancel = ag.status === 'PENDING_DEPOSIT' || ag.status === 'CONFIRMED';
   const expired = pending && left !== null && left <= 0;
@@ -81,9 +85,12 @@ function RentalCard({ ag, onCancelled }: { ag: RentalAgreement; onCancelled: () 
   const handleCancel = async () => {
     setCancelling(true);
     try {
-      await cancelBooking(ag.agreement_id);
+      const result = await cancelBooking(ag.agreement_id);
       setConfirmingCancel(false);
-      toast.warning(tm.cancelledToast, tm.cancelledDesc(shortCode(ag.agreement_id)));
+      toast.warning(
+        tm.cancelledToast,
+        `${tm.cancelledDesc(shortCode(ag.agreement_id))} ${cancelResultText(result, t)}`.trim(),
+      );
       onCancelled();
     } catch (err: any) {
       toast.error(tm.cancelFailed, err?.message || tm.retryLater);
@@ -147,7 +154,7 @@ function RentalCard({ ag, onCancelled }: { ag: RentalAgreement; onCancelled: () 
           <span>
             {tm.plate}{' '}
             <strong className="text-[#141419]">
-              {first?.vehicle?.license_plate ?? tm.plateTbd}
+              {plates || tm.plateTbd}
             </strong>
           </span>
         </div>
@@ -194,7 +201,8 @@ function RentalCard({ ag, onCancelled }: { ag: RentalAgreement; onCancelled: () 
 
         {canCancel && (
           confirmingCancel ? (
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center sm:justify-end gap-1.5">
+              <p className="basis-full text-xs text-rose-800">{cancelNotice(ag, t)}</p>
               <button
                 type="button"
                 disabled={cancelling}

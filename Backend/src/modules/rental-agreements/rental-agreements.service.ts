@@ -9,9 +9,11 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import {
+  AgreementRefund,
   AvailabilityCheckResponse,
   CancelReason,
   AlternativeSuggestion,
+  ModifyBookingResponse,
   Vehicle,
 } from '@shared/types';
 import { randomUUID } from 'node:crypto';
@@ -25,6 +27,7 @@ import { ExtendRentalDto } from './dto/extend-rental.dto';
 import { SwapVehicleDto } from './dto/swap-vehicle.dto';
 import { PromotionsService } from '../promotions/promotions.service';
 import { CustomersService } from '../customers/customers.service';
+import { SystemSettingsService } from '../system-settings/system-settings.service';
 import {
   ScheduleInterval,
   UnassignedBookingDemand,
@@ -34,6 +37,7 @@ import {
   evaluateSinglePromotion,
   computeModificationDeposit,
   computeExpectedVehicleBranch,
+  passportProblem,
 } from './rental-domain.engine';
 import {
   assertBranchAccess,
@@ -41,15 +45,18 @@ import {
   getRestrictedBranchId,
 } from '../../core/auth/branch-scope.helper';
 import { AUTO_OVERDUE_INCIDENT_DESCRIPTION } from '../incidents/incident.constants';
+import { auditLogOp } from '../audit-logs/audit-log.op';
 import { agreementLock } from './agreement-progress';
+import { planAgreementRefund } from '../payments/refund-plan';
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
-/**
- * [BE1-14] Số ngày đệm giữa hai hợp đồng của cùng một xe. Database không có cột lưu
- * số ngày đệm riêng cho từng đơn, nên mọi lần tính dùng chung giá trị này.
- */
-const BUFFER_DAYS = 1;
+/** Phụ kiện phát theo mỗi xe khi khách không chọn. */
+const DEFAULT_ACCESSORIES = [
+  { name: 'Mũ bảo hiểm', quantity: 2 },
+  { name: 'Áo mưa', quantity: 1 },
+  { name: 'Giá đỡ điện thoại', quantity: 1 },
+];
 /** [BE1-18] Sai lệch đồng hồ cho phép với đơn online khi kiểm tra giờ nhận xe không ở quá khứ. */
 const ONLINE_PICKUP_TOLERANCE_MS = 5 * 60_000;
 /** [BE1-18] Đơn tại quầy được ghi giờ nhận trễ tối đa 30 phút (khách đã đứng ở quầy). */
@@ -70,6 +77,8 @@ type SchedulingSnapshot = {
   unassignedDemands: UnassignedBookingDemand[];
   models: any[];
   branches: any[];
+  /** [BE1-14] Số ngày đệm giữa hai hợp đồng của cùng một xe, một giá trị chung lấy từ cấu hình (NV-06). */
+  bufferDays: number;
   /** Mọi hợp đồng còn hiệu lực đã đọc trong lần đọc này (dùng cho kiểm tra lại có khóa, BE1-09). */
   agreementIds: string[];
 };
@@ -88,8 +97,8 @@ type BookingCaller = BranchScopedUser & {
  * Core Business Rules:
  * 1. Booking by Vehicle Model: Customers book by model (`model_id`), not by
  *    license plate initially (unless Walk-in immediate checkout).
- * 2. 15-Minute Expiration: New online bookings start at `PENDING_DEPOSIT` with
- *    `booking_expires_at = now() + 15 minutes`.
+ * 2. Hold Expiration: New online bookings start at `PENDING_DEPOSIT` with
+ *    `booking_expires_at = now() + booking_hold_minutes` (system_settings, default 15).
  * 3. Availability Algorithm: Real-time overlapping calendar check with expected
  *    vehicle branch location, buffer days, insurance expiry, and maintenance ODO.
  * 4. Physical Vehicle Assignment & Equivalent Swap: Assigned by staff before
@@ -102,6 +111,7 @@ export class RentalAgreementsService {
     private supabaseService: SupabaseService,
     private promotionsService: PromotionsService,
     private customersService: CustomersService,
+    private systemSettingsService: SystemSettingsService,
   ) {}
 
   /**
@@ -123,7 +133,8 @@ export class RentalAgreementsService {
     const client = this.supabaseService.getClient();
     const nowIso = new Date().toISOString();
 
-    const [vehiclesRes, agreementsRes, transfersRes, modelsRes, branchesRes] = await Promise.all([
+    const [{ buffer_days: bufferDays }, vehiclesRes, agreementsRes, transfersRes, modelsRes, branchesRes] = await Promise.all([
+      this.systemSettingsService.get(),
       client.from('vehicles').select('*'),
       client
         .from('rental_agreements')
@@ -187,7 +198,7 @@ export class RentalAgreementsService {
             return_branch_id: ag.return_branch_id,
             expected_pickup_at: ag.expected_pickup_at,
             expected_return_at: ag.expected_return_at,
-            buffer_days: BUFFER_DAYS,
+            buffer_days: bufferDays,
           });
         }
       }
@@ -215,7 +226,7 @@ export class RentalAgreementsService {
     }
 
     const agreementIds = rawAgreements.map((ag: any) => ag.agreement_id);
-    return { vehicles, intervals, unassignedDemands, models, branches, agreementIds };
+    return { vehicles, intervals, unassignedDemands, models, branches, bufferDays, agreementIds };
   }
 
   /**
@@ -230,7 +241,6 @@ export class RentalAgreementsService {
     requestedQuantity = 1,
     options?: {
       excludeAgreementId?: string;
-      bufferDays?: number;
       includeAlternatives?: boolean;
       /** Dùng lại một lần đọc có sẵn (tạo đơn cần cùng snapshot cho kiểm tra có khóa). */
       snapshot?: SchedulingSnapshot;
@@ -245,9 +255,9 @@ export class RentalAgreementsService {
       throw new BadRequestException('Thời gian trả xe phải sau thời gian nhận xe');
     }
 
-    const bufferDays = options?.bufferDays ?? 1;
     const snapshot =
       options?.snapshot ?? (await this.loadSchedulingSnapshot(options?.excludeAgreementId));
+    const { bufferDays } = snapshot;
 
     const calc = calculateModelSlotAvailability({
       branchId,
@@ -542,7 +552,7 @@ export class RentalAgreementsService {
     this.assertPickupNotInPast(pickupMs, dto.rental_channel === 'WALK_IN');
 
     const rentalDays = Math.max(1, Math.ceil((returnMs - pickupMs) / DAY_MS));
-    const bufferDays = BUFFER_DAYS;
+    const settings = await this.systemSettingsService.get();
     const client = this.supabaseService.getClient();
 
     // Group requested quantities by model_id
@@ -597,14 +607,14 @@ export class RentalAgreementsService {
         dto.expected_pickup_at,
         dto.expected_return_at,
         qty,
-        { bufferDays, includeAlternatives: true, snapshot },
+        { includeAlternatives: true, snapshot },
       );
       slotChecks.push({
         branch_id: dto.pickup_branch_id,
         model_id: modelId,
         pickup_at: dto.expected_pickup_at,
         return_at: dto.expected_return_at,
-        buffer_days: bufferDays,
+        buffer_days: snapshot.bufferDays,
         quantity: qty,
         remaining_slots: avail.remainingSlots,
         known_agreement_ids: snapshot.agreementIds,
@@ -639,11 +649,13 @@ export class RentalAgreementsService {
     const isImmediateWalkIn =
       dto.rental_channel === 'WALK_IN' && dto.immediate_checkout === true;
 
-    const depositAmount = isImmediateWalkIn ? 0 : Math.round(netAmount * 0.3);
+    const depositAmount = isImmediateWalkIn
+      ? 0
+      : Math.round((netAmount * settings.deposit_rate_percent) / 100);
     const remainingAmount = netAmount - depositAmount;
     const bookingExpiresAt = isImmediateWalkIn
       ? null
-      : new Date(Date.now() + 15 * 60 * 1000).toISOString();
+      : new Date(Date.now() + settings.booking_hold_minutes * 60_000).toISOString();
     const initialStatus = isImmediateWalkIn ? 'CONFIRMED' : 'PENDING_DEPOSIT';
 
     // 4. Xe chọn ngay tại quầy (Walk-in): kiểm tra trước khi ghi
@@ -669,11 +681,6 @@ export class RentalAgreementsService {
 
     // 5. [BE1-09] Ghi hợp đồng, hạng mục và giữ xe trong MỘT transaction
     const agreementId = randomUUID();
-    const defaultAccessories = [
-      { name: 'Mũ bảo hiểm', quantity: 2 },
-      { name: 'Áo mưa', quantity: 1 },
-      { name: 'Giá đỡ điện thoại', quantity: 1 },
-    ];
     const perItemDiscount = Math.floor(discountAmount / dto.items.length);
 
     // Bước chặn đặt đầu: xe chọn ngay phải còn AVAILABLE lúc ghi, nếu không cả đơn bị huỷ (409)
@@ -707,6 +714,7 @@ export class RentalAgreementsService {
           payment_status: 'UNPAID',
           status: initialStatus,
           booking_expires_at: bookingExpiresAt,
+          late_grace_hours: settings.late_grace_hours,
           note: dto.note || null,
         },
       },
@@ -727,7 +735,7 @@ export class RentalAgreementsService {
             idx === 0
               ? discountAmount - perItemDiscount * (dto.items.length - 1)
               : perItemDiscount,
-          accessories: item.accessories || defaultAccessories,
+          accessories: item.accessories || DEFAULT_ACCESSORIES,
           status: 'RESERVED',
           penalty_amount: 0,
         },
@@ -751,7 +759,7 @@ export class RentalAgreementsService {
     return {
       message: isImmediateWalkIn
         ? 'Đã tạo hợp đồng thuê trực tiếp, sẵn sàng giao xe'
-        : 'Đặt xe thành công. Vui lòng thanh toán cọc 30% trong vòng 15 phút.',
+        : `Đặt xe thành công. Vui lòng thanh toán cọc ${settings.deposit_rate_percent}% trong vòng ${settings.booking_hold_minutes} phút.`,
       agreement_id: agreementId,
       status: initialStatus,
       rental_channel: dto.rental_channel || 'ONLINE',
@@ -786,6 +794,10 @@ export class RentalAgreementsService {
         message.includes('Could not find the function') ||
         message.includes(`function public.${CREATE_BOOKING_RPC}`);
       if (!missingRpc) {
+        // Hợp đồng đã đổi kể từ lúc đọc (lock_version), không phải do hết xe
+        if (message.includes('WRITE_PLAN_GUARD') && message.includes(' on rental_agreements ')) {
+          throw new ConflictException('Đơn đặt vừa được thay đổi ở nơi khác. Vui lòng tải lại rồi thử lại.');
+        }
         if (message.includes('BOOKING_SLOT_TAKEN') || message.includes('WRITE_PLAN_GUARD')) {
           throw new ConflictException(
             'Xe vừa được khách khác đặt trong lúc bạn xử lý, không còn đủ xe cho đơn này. Vui lòng chọn lại.',
@@ -845,7 +857,42 @@ export class RentalAgreementsService {
     agreementId: string,
     dto: ModifyBookingDto,
     callerUser?: { role?: string; profile?: { id?: string; customer_id?: string } },
-  ): Promise<any> {
+  ): Promise<ModifyBookingResponse> {
+    const { slotChecks, ops, result } = await this.planBookingChange(agreementId, dto, callerUser);
+    if (slotChecks.length > 0) {
+      await this.persistBookingLocked(slotChecks, ops);
+    } else {
+      // Không chiếm thêm chỗ nào nên không cần khóa đặt xe (fn_create_booking_locked từ chối danh sách rỗng)
+      await applyWritePlan(this.supabaseService.getClient(), ops);
+    }
+    return { message: 'Chỉnh sửa đơn đặt thành công', ...result };
+  }
+
+  /** [NV-02] Số tiền sau khi sửa đơn, cùng phép tính và điều kiện với lúc lưu, không ghi gì. */
+  async previewModifyBooking(
+    agreementId: string,
+    dto: ModifyBookingDto,
+    callerUser?: { role?: string; profile?: { id?: string; customer_id?: string } },
+  ): Promise<ModifyBookingResponse> {
+    const { result } = await this.planBookingChange(agreementId, dto, callerUser);
+    return { message: 'Xem trước, chưa lưu thay đổi', ...result };
+  }
+
+  /**
+   * [NV-06] Tỷ lệ cọc của một đơn chờ cọc, suy từ chính số tiền đã chốt lúc đặt: đổi cấu hình
+   * không làm đổi cọc của đơn cũ. Đơn miễn phí (net = 0) không suy được nên lấy cấu hình.
+   */
+  private async depositRateOf(agreement: any): Promise<number> {
+    const net = Number(agreement.total_rental_amount || 0) - Number(agreement.discount_amount || 0);
+    if (net > 0) return Math.round((Number(agreement.deposit_amount || 0) / net) * 100) / 100;
+    return (await this.systemSettingsService.get()).deposit_rate_percent / 100;
+  }
+
+  private async planBookingChange(
+    agreementId: string,
+    dto: ModifyBookingDto,
+    callerUser?: { role?: string; profile?: { id?: string; customer_id?: string } },
+  ): Promise<{ slotChecks: any[]; ops: WritePlanOp[]; result: Omit<ModifyBookingResponse, 'message'> }> {
     const client = this.supabaseService.getClient();
     const { data: agreement } = await client
       .from('rental_agreements')
@@ -865,6 +912,14 @@ export class RentalAgreementsService {
       );
     }
 
+    // Quá giờ hẹn thì hủy đơn là mất cọc, nên khách không được tự bớt xe hay rút ngày để lấy lại tiền
+    if (
+      callerUser?.role === 'CUSTOMER' &&
+      new Date(agreement.expected_pickup_at).getTime() <= Date.now()
+    ) {
+      throw new BadRequestException('Đã qua giờ hẹn nhận xe, vui lòng liên hệ trạm để đổi đơn');
+    }
+
     const newPickupBranchId = dto.pickup_branch_id || agreement.pickup_branch_id;
     const newReturnBranchId = dto.return_branch_id || agreement.return_branch_id;
     const newPickupAt = dto.expected_pickup_at || agreement.expected_pickup_at;
@@ -880,23 +935,27 @@ export class RentalAgreementsService {
     }
 
     const rentalDays = Math.max(1, Math.ceil((returnMs - pickupMs) / DAY_MS));
-    const bufferDays = BUFFER_DAYS;
 
-    const targetItems: { model_id: string; accessories?: any[] }[] =
-      dto.items && dto.items.length > 0
-        ? dto.items
-        : (agreement.items || [])
-            .filter((it: any) => it.status !== 'CANCELLED')
-            .map((it: any) => ({
-              model_id: it.model_id,
-              accessories: it.accessories,
-            }));
+    const activeOldItems: any[] = (agreement.items || []).filter((it: any) => it.status !== 'CANCELLED');
+    const targetItems = this.matchBookingItems(activeOldItems, dto.items);
 
-    const modelCounts = new Map<string, number>();
-    for (const item of targetItems) {
-      modelCounts.set(item.model_id, (modelCounts.get(item.model_id) || 0) + 1);
-    }
+    const countByModel = (items: { model_id: string }[]) => {
+      const counts = new Map<string, number>();
+      for (const item of items) counts.set(item.model_id, (counts.get(item.model_id) || 0) + 1);
+      return counts;
+    };
+    const modelCounts = countByModel(targetItems);
+    const oldModelCounts = countByModel(activeOldItems);
     const requestedModelIds = Array.from(modelCounts.keys());
+
+    const scheduleChanged =
+      newPickupBranchId !== agreement.pickup_branch_id ||
+      pickupMs !== new Date(agreement.expected_pickup_at).getTime() ||
+      returnMs !== new Date(agreement.expected_return_at).getTime();
+    // [NV-02] Chỉ bớt xe thì không chiếm thêm chỗ, nên không được từ chối vì hết xe hay điều kiện đặt
+    const modelsToCheck = Array.from(modelCounts.entries()).filter(
+      ([modelId, qty]) => scheduleChanged || qty > (oldModelCounts.get(modelId) || 0),
+    );
 
     const { data: models, error: modelsError } = await client
       .from('vehicle_models')
@@ -914,50 +973,55 @@ export class RentalAgreementsService {
       }
     }
 
-    // Verify customer license class eligibility against updated models & dates
-    await this.verifyCustomerAndModelsEligibility(
-      agreement.customer_id,
-      Array.from(modelMap.values()),
-      newPickupAt,
-      newReturnAt,
-    );
-
-    // Check slot availability excluding THIS agreementId so it doesn't block itself.
-    // [BE1-19] Một lần đọc cho mọi dòng xe, và kết quả được kiểm tra lại trong khóa lúc ghi
-    // (fn_create_booking_locked) như lúc tạo đơn. known_agreement_ids có cả đơn này nên các
-    // hạng mục cũ của chính đơn không bị tính là đơn mới chen vào.
-    const snapshot = await this.loadSchedulingSnapshot(agreementId);
     const slotChecks: any[] = [];
-    for (const [modelId, qty] of modelCounts.entries()) {
-      const avail = await this.checkModelAvailability(
-        newPickupBranchId,
-        modelId,
+    let snapshot: SchedulingSnapshot | null = null;
+    if (modelsToCheck.length > 0) {
+      // Verify customer license class eligibility against updated models & dates
+      await this.verifyCustomerAndModelsEligibility(
+        agreement.customer_id,
+        Array.from(modelMap.values()),
         newPickupAt,
         newReturnAt,
-        qty,
-        { excludeAgreementId: agreementId, bufferDays, snapshot },
       );
-      slotChecks.push({
-        branch_id: newPickupBranchId,
-        model_id: modelId,
-        pickup_at: newPickupAt,
-        return_at: newReturnAt,
-        buffer_days: bufferDays,
-        quantity: qty,
-        remaining_slots: avail.remainingSlots,
-        known_agreement_ids: Array.from(new Set([...snapshot.agreementIds, agreementId])),
-      });
-      if (!avail.available) {
-        throw new ConflictException(
-          `Xe ${modelMap.get(modelId)?.model_name || modelId} không còn đủ chỗ để chỉnh sửa đơn đặt`,
+
+      // Check slot availability excluding THIS agreementId so it doesn't block itself.
+      // [BE1-19] Một lần đọc cho mọi dòng xe, và kết quả được kiểm tra lại trong khóa lúc ghi
+      // (fn_create_booking_locked) như lúc tạo đơn. known_agreement_ids có cả đơn này nên các
+      // hạng mục cũ của chính đơn không bị tính là đơn mới chen vào.
+      snapshot = await this.loadSchedulingSnapshot(agreementId);
+      for (const [modelId, qty] of modelsToCheck) {
+        const avail = await this.checkModelAvailability(
+          newPickupBranchId,
+          modelId,
+          newPickupAt,
+          newReturnAt,
+          qty,
+          { excludeAgreementId: agreementId, snapshot },
         );
+        slotChecks.push({
+          branch_id: newPickupBranchId,
+          model_id: modelId,
+          pickup_at: newPickupAt,
+          return_at: newReturnAt,
+          buffer_days: snapshot.bufferDays,
+          quantity: qty,
+          remaining_slots: avail.remainingSlots,
+          known_agreement_ids: Array.from(new Set([...snapshot.agreementIds, agreementId])),
+        });
+        if (!avail.available) {
+          throw new ConflictException(
+            `Xe ${modelMap.get(modelId)?.model_name || modelId} không còn đủ chỗ để chỉnh sửa đơn đặt`,
+          );
+        }
       }
     }
 
+    // [NV-02] Xe giữ lại tính theo đơn giá đã chốt trong đơn, xe thêm hoặc đổi dòng tính giá hiện tại
+    const priceOf = (item: (typeof targetItems)[number]) =>
+      Number(item.kept ? item.old.daily_price : modelMap.get(item.model_id).daily_rent_price);
     let newTotalRentalAmount = 0;
     for (const item of targetItems) {
-      const model = modelMap.get(item.model_id);
-      newTotalRentalAmount += Number(model.daily_rent_price) * rentalDays;
+      newTotalRentalAmount += priceOf(item) * rentalDays;
     }
 
     const promoResult = await this.calculatePromotionDiscount({
@@ -980,7 +1044,8 @@ export class RentalAgreementsService {
       newNetAmount,
       paidAmount,
       paidDeposit,
-      depositRate: 0.3,
+      // Đơn CONFIRMED chưa trả gì là đơn tại quầy không cần cọc: mọi khoản còn lại thu lúc giao xe
+      depositRate: agreement.status === 'CONFIRMED' ? 0 : await this.depositRateOf(agreement),
     });
     // Đơn đã trả đủ mà giá tăng thì quay lại "đã cọc" cho đến khi thu nốt lúc giao xe
     const nextPaymentStatus = isDeposited
@@ -991,14 +1056,18 @@ export class RentalAgreementsService {
 
     // [BE1-11] Mọi thay đổi ghi trong MỘT transaction. Bước đầu chặn: đơn phải còn
     // PENDING_DEPOSIT / CONFIRMED lúc ghi (không sửa đơn vừa bị huỷ tự động).
-    // Danh sách xe mới ghi đè lên các hạng mục cũ (giữ item_id), thừa thì thêm, thiếu thì
+    // Hạng mục cũ được giữ hoặc ghi đè tại chỗ (giữ item_id), thừa thì thêm, thiếu thì
     // huỷ hạng mục cũ, nên lỗi giữa chừng không còn làm mất xe trong đơn.
     const ops: WritePlanOp[] = [
       {
         op: 'update',
         table: 'rental_agreements',
         label: 'modify booking',
-        match: { agreement_id: agreementId, status: { in: ['PENDING_DEPOSIT', 'CONFIRMED'] } },
+        match: {
+          agreement_id: agreementId,
+          status: { in: ['PENDING_DEPOSIT', 'CONFIRMED'] },
+          ...agreementLock(agreement),
+        },
         min_rows: 1,
         values: {
           pickup_branch_id: newPickupBranchId,
@@ -1016,133 +1085,132 @@ export class RentalAgreementsService {
       },
     ];
 
-    const activeOldItems = (agreement.items || []).filter((it: any) => it.status !== 'CANCELLED');
-
-    if (dto.items && dto.items.length > 0) {
-      // Nhả xe đã gán của các hạng mục cũ (chỉ khi xe còn đang giữ chỗ)
-      for (const oldItem of activeOldItems) {
-        if (oldItem.vehicle_id) {
-          ops.push({
-            op: 'update',
-            table: 'vehicles',
-            match: { vehicle_id: oldItem.vehicle_id, status: { in: ['RESERVED', 'AVAILABLE'] } },
-            values: { status: 'AVAILABLE' },
-          });
-        }
-      }
-
-      const perItemDiscount = Math.floor(promoResult.discount_amount / targetItems.length);
-      targetItems.forEach((it, idx) => {
-        const values = {
-          model_id: it.model_id,
-          vehicle_id: null,
-          daily_price: Number(modelMap.get(it.model_id).daily_rent_price),
-          rental_days: rentalDays,
-          discount_amount:
-            idx === 0
-              ? promoResult.discount_amount - perItemDiscount * (targetItems.length - 1)
-              : perItemDiscount,
-          accessories: it.accessories,
-          status: 'RESERVED',
-          penalty_amount: 0,
-        };
-        const reuse = activeOldItems[idx];
-        if (reuse) {
-          ops.push({
-            op: 'update',
-            table: 'rental_agreement_items',
-            label: 'replace booking item',
-            match: { item_id: reuse.item_id, agreement_id: agreementId },
-            min_rows: 1,
-            values,
-          });
-        } else {
-          ops.push({
-            op: 'insert',
-            table: 'rental_agreement_items',
-            values: { agreement_id: agreementId, ...values },
-          });
-        }
+    // Nhả xe đã gán (chỉ khi xe còn đang giữ chỗ)
+    const releaseVehicle = (vehicleId: string): void => {
+      ops.push({
+        op: 'update',
+        table: 'vehicles',
+        match: { vehicle_id: vehicleId, status: { in: ['RESERVED', 'AVAILABLE'] } },
+        values: { status: 'AVAILABLE' },
       });
+    };
+    // [BE1-19] Giữ xe đã gán chỉ khi xe vẫn hợp lệ với chi nhánh và khung giờ mới;
+    // ngược lại bỏ gán và nhả xe (nhân viên gán lại lúc giao xe).
+    const stillFits = (item: any): boolean => {
+      if (!scheduleChanged || !snapshot) return true;
+      const vehicle = snapshot.vehicles.find((v: any) => v.vehicle_id === item.vehicle_id);
+      if (!vehicle || vehicle.model_id !== item.model_id) return false;
+      const fit = computeExpectedVehicleBranch(vehicle, snapshot.intervals, newPickupAt, newReturnAt, snapshot.bufferDays);
+      return fit.availableForWindow && fit.expectedBranchId === newPickupBranchId;
+    };
 
-      for (const extra of activeOldItems.slice(targetItems.length)) {
+    const perItemDiscount = Math.floor(promoResult.discount_amount / targetItems.length);
+    targetItems.forEach((item, idx) => {
+      const { old } = item;
+      const keepVehicle = item.kept && (!old.vehicle_id || stillFits(old));
+      if (old?.vehicle_id && !keepVehicle) releaseVehicle(old.vehicle_id);
+
+      const values: Record<string, any> = {
+        rental_days: rentalDays,
+        discount_amount:
+          idx === 0
+            ? promoResult.discount_amount - perItemDiscount * (targetItems.length - 1)
+            : perItemDiscount,
+        ...(item.accessories ? { accessories: item.accessories } : {}),
+        ...(keepVehicle ? {} : { vehicle_id: null }),
+        ...(item.kept
+          ? {}
+          : { model_id: item.model_id, daily_price: priceOf(item), status: 'RESERVED', penalty_amount: 0 }),
+      };
+      if (old) {
         ops.push({
           op: 'update',
           table: 'rental_agreement_items',
-          match: { item_id: extra.item_id, agreement_id: agreementId },
-          values: { status: 'CANCELLED', vehicle_id: null },
-        });
-      }
-    } else {
-      // [BE1-19] Giữ xe đã gán chỉ khi xe vẫn hợp lệ với chi nhánh và khung giờ mới;
-      // ngược lại bỏ gán và nhả xe (nhân viên gán lại lúc giao xe).
-      const scheduleChanged =
-        newPickupBranchId !== agreement.pickup_branch_id ||
-        newPickupAt !== agreement.expected_pickup_at ||
-        newReturnAt !== agreement.expected_return_at;
-      const vehicleById = new Map<string, any>(snapshot.vehicles.map((v: any) => [v.vehicle_id, v]));
-      for (const oldItem of activeOldItems) {
-        const values: Record<string, any> = { rental_days: rentalDays };
-        if (oldItem.vehicle_id && scheduleChanged) {
-          const vehicle = vehicleById.get(oldItem.vehicle_id);
-          const fit = vehicle
-            ? computeExpectedVehicleBranch(vehicle, snapshot.intervals, newPickupAt, newReturnAt, bufferDays)
-            : { availableForWindow: false, expectedBranchId: null };
-          const stillValid =
-            !!vehicle &&
-            vehicle.model_id === oldItem.model_id &&
-            fit.availableForWindow &&
-            fit.expectedBranchId === newPickupBranchId;
-          if (!stillValid) {
-            values.vehicle_id = null;
-            ops.push({
-              op: 'update',
-              table: 'vehicles',
-              match: { vehicle_id: oldItem.vehicle_id, status: { in: ['RESERVED', 'AVAILABLE'] } },
-              values: { status: 'AVAILABLE' },
-            });
-          }
-        }
-        ops.push({
-          op: 'update',
-          table: 'rental_agreement_items',
-          match: { item_id: oldItem.item_id },
+          label: item.kept ? 'keep booking item' : 'replace booking item',
+          match: { item_id: old.item_id, agreement_id: agreementId },
+          min_rows: 1,
           values,
         });
+      } else {
+        ops.push({
+          op: 'insert',
+          table: 'rental_agreement_items',
+          values: { agreement_id: agreementId, accessories: DEFAULT_ACCESSORIES, ...values },
+        });
       }
-    }
+    });
 
-    // Đổi đơn làm giá giảm dưới số khách đã trả: ghi phần trả dư là khoản chờ hoàn (như BE1-17),
-    // nhân viên chuyển khoản rồi xác nhận qua POST /payments/:id/confirm-refund.
-    const overpaidAmount = isDeposited ? Math.max(0, Math.round(paidAmount - newNetAmount)) : 0;
-    if (overpaidAmount > 0) {
+    for (const removed of activeOldItems.filter((old) => !targetItems.some((item) => item.old === old))) {
+      if (removed.vehicle_id) releaseVehicle(removed.vehicle_id);
       ops.push({
-        op: 'insert',
-        table: 'payment_transactions',
-        values: {
-          agreement_id: agreementId,
-          branch_id: newPickupBranchId,
-          transaction_type: 'REFUND',
-          payment_method: 'BANK_TRANSFER',
-          amount: overpaidAmount,
-          status: 'PENDING',
-          reason: `REFUND_REQUIRED: Đổi đơn làm giá giảm, hoàn phần khách trả dư (${overpaidAmount} đ)`,
-        },
+        op: 'update',
+        table: 'rental_agreement_items',
+        match: { item_id: removed.item_id, agreement_id: agreementId },
+        values: { status: 'CANCELLED', vehicle_id: null },
       });
     }
 
-    await this.persistBookingLocked(slotChecks, ops);
+    // Đổi đơn làm giá giảm dưới số khách đã trả: ghi phần trả dư là khoản chờ hoàn (như BE1-17)
+    const overpaidAmount = isDeposited ? Math.max(0, Math.round(paidAmount - newNetAmount)) : 0;
+    ops.push(
+      ...(await planAgreementRefund(client, overpaidAmount, {
+        agreement_id: agreementId,
+        branch_id: newPickupBranchId,
+        reason: `REFUND_REQUIRED: Đổi đơn làm giá giảm, hoàn phần khách trả dư (${overpaidAmount} đ)`,
+      })),
+    );
 
+    const oldNetAmount = Number(agreement.total_rental_amount || 0) - Number(agreement.discount_amount || 0);
     return {
-      message: 'Chỉnh sửa đơn đặt thành công',
-      refund_amount: overpaidAmount,
-      agreement_id: agreementId,
-      total_rental_amount: newTotalRentalAmount,
-      discount_amount: promoResult.discount_amount,
-      deposit_amount: depositCalc.deposit_amount,
-      additional_deposit_required: depositCalc.additional_deposit_required,
-      remaining_amount: depositCalc.remaining_amount,
+      slotChecks,
+      ops,
+      result: {
+        refund_amount: overpaidAmount,
+        agreement_id: agreementId,
+        total_rental_amount: newTotalRentalAmount,
+        discount_amount: promoResult.discount_amount,
+        price_difference: newNetAmount - oldNetAmount,
+        deposit_amount: depositCalc.deposit_amount,
+        additional_deposit_required: depositCalc.additional_deposit_required,
+        remaining_amount: depositCalc.remaining_amount,
+      },
     };
+  }
+
+  /**
+   * [NV-02] Ghép danh sách xe mới với các hạng mục đang có. `kept`: giữ nguyên hạng mục (cùng dòng xe).
+   * Danh sách không có `item_id` nào là cách gọi cũ: thay lần lượt từng hạng mục, bỏ xe đã gán.
+   */
+  private matchBookingItems(
+    activeOldItems: any[],
+    items: ModifyBookingDto['items'],
+  ): { old?: any; model_id: string; kept: boolean; accessories?: any[] }[] {
+    if (!items) {
+      return activeOldItems.map((old) => ({ old, model_id: old.model_id, kept: true }));
+    }
+    if (items.length === 0) {
+      throw new BadRequestException('Đơn phải còn ít nhất một xe; muốn bỏ hết xe thì hủy đơn');
+    }
+    const ids = items.map((it) => it.item_id).filter(Boolean);
+    if (new Set(ids).size !== ids.length) {
+      throw new BadRequestException('Mỗi hạng mục chỉ được xuất hiện một lần trong danh sách xe');
+    }
+    return items.map((it, idx) => {
+      const old = it.item_id
+        ? activeOldItems.find((o) => o.item_id === it.item_id)
+        : ids.length === 0
+          ? activeOldItems[idx]
+          : undefined;
+      if (it.item_id && !old) {
+        throw new BadRequestException(`Hạng mục '${it.item_id}' không có trong đơn hoặc đã bị bỏ`);
+      }
+      return {
+        old,
+        model_id: it.model_id,
+        kept: Boolean(it.item_id) && old.model_id === it.model_id,
+        accessories: it.accessories,
+      };
+    });
   }
 
   /**
@@ -1412,7 +1480,12 @@ export class RentalAgreementsService {
         op: 'update',
         table: 'rental_agreement_items',
         label: 'swap item vehicle',
-        match: { item_id: dto.item_id, agreement_id: agreementId },
+        match: {
+          item_id: dto.item_id,
+          agreement_id: agreementId,
+          // Xe vừa được giao hoặc trả ở quầy khác thì 409, không đè lên hạng mục đã đổi trạng thái
+          status: item.status,
+        },
         min_rows: 1,
         values: {
           vehicle_id: dto.new_vehicle_id,
@@ -1490,7 +1563,7 @@ export class RentalAgreementsService {
 
     const { data: agreement } = await client
       .from('rental_agreements')
-      .select('*, items:rental_agreement_items(*)')
+      .select('*, items:rental_agreement_items(*), customer:customers(id_type, id_expiry_date)')
       .eq('agreement_id', agreementId)
       .single();
 
@@ -1508,6 +1581,11 @@ export class RentalAgreementsService {
     const newReturnMs = new Date(dto.new_expected_return_at).getTime();
     if (isNaN(newReturnMs) || newReturnMs <= oldReturnMs) {
       throw new BadRequestException('new_expected_return_at phải sau expected_return_at hiện tại');
+    }
+
+    const passportReason = passportProblem(agreement.customer, dto.new_expected_return_at);
+    if (passportReason) {
+      throw new BadRequestException(passportReason);
     }
 
     const extraDays = Math.max(1, Math.ceil((newReturnMs - oldReturnMs) / DAY_MS));
@@ -1586,8 +1664,8 @@ export class RentalAgreementsService {
 
     // Check if extending causes an upcoming slot shortage at return_branch_id (Scenario 3 & 10 warning)
     let shortageWarning = false;
-    const bufferDays = BUFFER_DAYS;
-    const warningWindowEndIso = new Date(newReturnMs + (bufferDays + 2) * DAY_MS).toISOString();
+    const snapshot = await this.loadSchedulingSnapshot();
+    const warningWindowEndIso = new Date(newReturnMs + (snapshot.bufferDays + 2) * DAY_MS).toISOString();
 
     for (const item of items) {
       const avail = await this.checkModelAvailability(
@@ -1596,7 +1674,7 @@ export class RentalAgreementsService {
         agreement.expected_return_at,
         warningWindowEndIso,
         1,
-        { bufferDays, includeAlternatives: false },
+        { includeAlternatives: false, snapshot },
       );
       if (!avail.available) {
         shortageWarning = true;
@@ -1672,6 +1750,14 @@ export class RentalAgreementsService {
             booking_expires_at: null,
           },
         },
+        auditLogOp({
+          user: callerUser,
+          action: 'COLLECT_PAYMENT',
+          entityType: 'RENTAL_AGREEMENT',
+          entityId: agreementId,
+          branchId: agreement.pickup_branch_id,
+          after: { transaction_type: 'DEPOSIT', amount: Number(agreement.deposit_amount || 0) },
+        }),
       ]);
     } catch (err) {
       if (agreement.promotion_id) {
@@ -1833,23 +1919,14 @@ export class RentalAgreementsService {
       }
     }
 
-    if (refundAmount > 0) {
-      ops.push({
-        op: 'insert',
-        table: 'payment_transactions',
-        values: {
-          agreement_id: agreementId,
-          branch_id: agreement.pickup_branch_id,
-          transaction_type: 'REFUND',
-          payment_method: 'BANK_TRANSFER',
-          amount: refundAmount,
-          // BE1-17: chỉ ghi khoản chờ hoàn; nhân viên chuyển khoản tay rồi xác nhận
-          // (POST /payments/:id/confirm-refund) thì mới thành SUCCESS.
-          status: 'PENDING',
-          reason: `REFUND_REQUIRED: Refund on cancellation (${effectiveCancelReason})`,
-        },
-      });
-    }
+    // BE1-17: chỉ ghi khoản chờ hoàn; quản lý hoàn qua VNPAY hoặc xác nhận hoàn tại quầy thì mới thành SUCCESS
+    ops.push(
+      ...(await planAgreementRefund(client, refundAmount, {
+        agreement_id: agreementId,
+        branch_id: agreement.pickup_branch_id,
+        reason: `REFUND_REQUIRED: Refund on cancellation (${effectiveCancelReason})`,
+      })),
+    );
 
     await applyWritePlan(client, ops);
 
@@ -1990,27 +2067,22 @@ export class RentalAgreementsService {
 
   /**
    * [FR-17 / Section 6.7 & 6.11 / Scenario 12] Evaluate Overdue Agreements (agreed return + grace)
-   * and Unrecovered Vehicles (>24h -> INCIDENT_PROCESSING + hồ sơ sự cố tự tạo, BE1-20)
+   * and Unrecovered Vehicles (quá `overdue_incident_hours` -> INCIDENT_PROCESSING + hồ sơ sự cố tự tạo, BE1-20)
    *
    * [BE1-10] + [NV-01]
-   * - Mốc quá hạn là giờ trả đã hẹn cộng 2 giờ ân hạn, cùng mốc với phí trễ.
+   * - Mốc quá hạn là giờ trả đã hẹn cộng ân hạn chép trong hợp đồng, cùng mốc với phí trễ.
    * - Hàm này KHÔNG ghi nợ LATE_RETURN. Nợ trễ hạn chỉ ghi một lần, lúc nhận xe trả
    *   (VehicleReturnService), nên trễ rồi trả xe không bị ghi nợ hai lần.
    * - Chuyển sự cố ghi trong một transaction, chỉ khi hợp đồng vẫn còn CHECKED_OUT, và chỉ
    *   tạo hồ sơ sự cố cho các xe còn ở ngoài (hạng mục CHECKED_OUT). [BE1-20] Không tự đặt LOST.
    */
-  async evaluateOverdueAndIncidents(options?: {
-    nowIso?: string;
-    graceHours?: number;
-    lostThresholdHours?: number;
-  }): Promise<{
+  async evaluateOverdueAndIncidents(options?: { nowIso?: string }): Promise<{
     flaggedOverdue: string[];
     incidentAgreements: string[];
   }> {
     const client = this.supabaseService.getClient();
     const nowMs = options?.nowIso ? new Date(options.nowIso).getTime() : Date.now();
-    const graceHours = options?.graceHours ?? 2;
-    const lostThresholdHours = options?.lostThresholdHours ?? 24;
+    const { overdue_incident_hours: incidentHours } = await this.systemSettingsService.get();
 
     const { data: activeAgreements, error } = await client
       .from('rental_agreements')
@@ -2022,18 +2094,18 @@ export class RentalAgreementsService {
     const incidentAgreements: string[] = [];
 
     for (const ag of activeAgreements || []) {
-      const deadlineMs = new Date(ag.expected_return_at).getTime() + graceHours * HOUR_MS;
+      const deadlineMs = new Date(ag.expected_return_at).getTime() + Number(ag.late_grace_hours ?? 2) * HOUR_MS;
       if (isNaN(deadlineMs) || nowMs <= deadlineMs) {
         continue;
       }
 
       const overdueHours = (nowMs - deadlineMs) / HOUR_MS;
-      if (overdueHours < lostThresholdHours) {
+      if (overdueHours < incidentHours) {
         flaggedOverdue.push(ag.agreement_id);
         continue;
       }
 
-      // [BE1-20] Quy tắc nhóm (kế hoạch mục 3, câu 2): quá hạn 24 giờ thì chuyển INCIDENT_PROCESSING
+      // [BE1-20] Quy tắc nhóm (kế hoạch mục 3, câu 2): quá hạn đủ số giờ trong cấu hình thì chuyển INCIDENT_PROCESSING
       // và tự tạo hồ sơ sự cố cho từng xe còn ở ngoài, để trang Sự cố có việc để xử lý.
       // Không tự đánh dấu LOST: xe chỉ thành LOST khi nhân viên xử lý sự cố là VEHICLE_LOST.
       const ops: WritePlanOp[] = [
@@ -2041,7 +2113,7 @@ export class RentalAgreementsService {
           op: 'update',
           table: 'rental_agreements',
           label: 'flag unrecovered vehicle incident',
-          match: { agreement_id: ag.agreement_id, status: 'CHECKED_OUT' },
+          match: { agreement_id: ag.agreement_id, status: 'CHECKED_OUT', ...agreementLock(ag) },
           min_rows: 1,
           values: { status: 'INCIDENT_PROCESSING' },
         },
@@ -2055,7 +2127,7 @@ export class RentalAgreementsService {
               agreement_id: ag.agreement_id,
               item_id: it.item_id,
               vehicle_id: it.vehicle_id || null,
-              occurred_at: new Date(deadlineMs + lostThresholdHours * HOUR_MS).toISOString(),
+              occurred_at: new Date(deadlineMs + incidentHours * HOUR_MS).toISOString(),
               description: AUTO_OVERDUE_INCIDENT_DESCRIPTION,
               photos: [],
               severity: 'HIGH',
@@ -2094,7 +2166,7 @@ export class RentalAgreementsService {
 
   /**
    * [AGREEMENT-01] Booking Creation Permission
-   * - CUSTOMER chỉ được đặt cho chính mình, kênh ONLINE (giữ chỗ 15p + cọc 30%),
+   * - CUSTOMER chỉ được đặt cho chính mình, kênh ONLINE (giữ chỗ có hạn + cọc theo cấu hình),
    *   không được Walk-in nhận xe ngay hay tự chọn xe vật lý.
    * - MANAGER/STAFF chỉ được tạo đơn có trạm nhận xe thuộc chi nhánh mình; ADMIN không giới hạn.
    * - Vai trò không xác định bị từ chối.
@@ -2148,6 +2220,26 @@ export class RentalAgreementsService {
       throw new ForbiddenException('Bạn chỉ được phép truy cập hợp đồng thuê xe của chính mình');
     }
     return ownCustomerId;
+  }
+
+  /** [FIX-07] Đơn phải có thật, và người gọi là chủ đơn hoặc nhân viên của trạm nhận / trả. */
+  async assertCanAccessAgreement(
+    agreementId: string,
+    user: { role?: string; profile?: { id?: string; customer_id?: string } } | undefined,
+  ): Promise<void> {
+    if (!user) {
+      throw new ForbiddenException('Cần đăng nhập để kiểm tra chỗ trống cho đơn đang sửa');
+    }
+    const { data: agreement } = await this.supabaseService
+      .getClient()
+      .from('rental_agreements')
+      .select('agreement_id, customer_id, pickup_branch_id, return_branch_id')
+      .eq('agreement_id', agreementId)
+      .single();
+    if (!agreement) {
+      throw new NotFoundException(`Không tìm thấy hợp đồng thuê '${agreementId}'`);
+    }
+    this.assertAgreementOwnership(agreement, user);
   }
 
   private assertAgreementOwnership(
@@ -2210,7 +2302,7 @@ export class RentalAgreementsService {
     let req = client
       .from('rental_agreements')
       .select(
-        '*, items:rental_agreement_items(*), customer:customers(*), pickup_branch:branches!pickup_branch_id(*), return_branch:branches!return_branch_id(*)',
+        '*, items:rental_agreement_items(*, model:vehicle_models(*), vehicle:vehicles(*)), customer:customers(*), pickup_branch:branches!pickup_branch_id(*), return_branch:branches!return_branch_id(*)',
       );
 
     if (scopedCustomerId) {
@@ -2265,6 +2357,37 @@ export class RentalAgreementsService {
       throw new NotFoundException(`Không tìm thấy hợp đồng thuê '${agreementId}'`);
     }
     this.assertAgreementOwnership(data, user);
-    return data;
+    return { ...data, refunds: await this.findRefunds(agreementId) };
+  }
+
+  /** [NV-03] Khoản chờ hoàn và đã hoàn của đơn, cũ trước. Chỉ trả phần khách được xem. */
+  private async findRefunds(agreementId: string): Promise<AgreementRefund[]> {
+    const { data, error } = await this.supabaseService
+      .getClient()
+      .from('payment_transactions')
+      .select('*')
+      .eq('agreement_id', agreementId);
+    if (error) {
+      throw new BadRequestException(`Không thể lấy các khoản hoàn của hợp đồng: ${error.message}`);
+    }
+
+    const transactions: any[] = data || [];
+    const reversedIds = new Set(
+      transactions.filter((t) => t.transaction_type === 'REVERSAL').map((t) => t.related_transaction_id),
+    );
+    return transactions
+      .filter(
+        (t) =>
+          t.transaction_type === 'REFUND' &&
+          ['PENDING', 'SUCCESS'].includes(t.status) &&
+          !reversedIds.has(t.transaction_id),
+      )
+      .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
+      .map((t) => ({
+        transaction_id: t.transaction_id,
+        amount: Number(t.amount),
+        payment_method: t.payment_method,
+        status: t.status,
+      }));
   }
 }

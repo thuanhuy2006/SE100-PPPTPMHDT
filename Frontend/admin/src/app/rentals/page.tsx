@@ -32,12 +32,12 @@ import {
   recordAgreementPayment,
   extendRentalAgreement,
   markAgreementOverdue,
-  type CancelAgreementResponse,
 } from '@/services/rental.service';
 import { fetchVehicles, fetchVehicleModels } from '@/services/fleet.service';
 import { fetchCustomers, verifyCustomerOriginal } from '@/services/customer.service';
 import { getLockedBranchId } from '@/services/api-client';
 import { fetchBranches } from '@/services/branch.service';
+import { fetchPublicSettings } from '@/services/settings.service';
 import {
   AGREEMENT_STATUS_META,
   CANCEL_REASON_LABELS,
@@ -51,17 +51,19 @@ import { useToast } from '@/components/ToastProvider';
 import type {
   RentalAgreement,
   AgreementStatus,
+  CancelBookingResponse,
   CancelReason,
   Vehicle,
   Customer,
   Branch,
   VehicleModel,
   PaymentMethod,
+  PublicSettings,
 } from '@shared/types';
 
 const STATUS_TABS: { label: string; value?: AgreementStatus }[] = [
   { label: 'Tất cả đơn' },
-  { label: 'Chờ cọc (15p)', value: 'PENDING_DEPOSIT' },
+  { label: 'Chờ cọc', value: 'PENDING_DEPOSIT' },
   { label: 'Đã cọc (Chờ giao)', value: 'CONFIRMED' },
   { label: 'Đang thuê', value: 'CHECKED_OUT' },
   { label: 'Xử lý sự cố', value: 'INCIDENT_PROCESSING' },
@@ -177,6 +179,7 @@ function RentalsContent() {
   const [walkInPayMethod, setWalkInPayMethod] = useState<PaymentMethod>('CASH');
   const [walkInSaving, setWalkInSaving] = useState(false);
   const [walkInPaymentUrl, setWalkInPaymentUrl] = useState<string | null>(null);
+  const [publicSettings, setPublicSettings] = useState<PublicSettings | null>(null);
   const [verifyingKyc, setVerifyingKyc] = useState(false);
 
   // Extend & Incident modals
@@ -188,7 +191,7 @@ function RentalsContent() {
   const [depositMethod, setDepositMethod] = useState<'CASH' | 'BANK_TRANSFER' | null>(null);
   const [cancelTarget, setCancelTarget] = useState<RentalAgreement | null>(null);
   const [cancelReason, setCancelReason] = useState<CancelReason | null>(null);
-  const [cancelResult, setCancelResult] = useState<CancelAgreementResponse | null>(null);
+  const [cancelResult, setCancelResult] = useState<CancelBookingResponse | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
 
   // Confirm Modal state
@@ -237,9 +240,9 @@ function RentalsContent() {
     setConfirmState({
       open: true,
       variant: 'warning',
-      title: 'Đánh dấu hợp đồng quá hạn trả xe?',
-      description: `Hệ thống sẽ gắn cờ Quá hạn cho hợp đồng #${agreementId.slice(0, 8).toUpperCase()} và gửi cảnh báo cho Quản lý chi nhánh.`,
-      confirmLabel: 'Đặt cờ Quá hạn',
+      title: 'Quét tất cả hợp đồng quá hạn trả xe?',
+      description: `Thao tác này quét toàn bộ hợp đồng đang thuê (bao gồm #${agreementId.slice(0, 8).toUpperCase()}), gắn cờ Quá hạn cho các đơn đã quá ân hạn trả trễ và mở hồ sơ sự cố cho xe vượt ngưỡng cấu hình.`,
+      confirmLabel: 'Quét quá hạn',
       onConfirm: async () => {
         const res = await markAgreementOverdue(agreementId);
         setConfirmState(null);
@@ -262,11 +265,16 @@ function RentalsContent() {
     setCreateModalOpen(true);
     let cList: Customer[], bList: Branch[], mList: VehicleModel[];
     try {
-      [cList, bList, mList] = await Promise.all([
+      const [custs, branchList, modelList, pubSettings] = await Promise.all([
         fetchCustomers(),
         fetchBranches(),
         fetchVehicleModels(),
+        fetchPublicSettings().catch(() => null),
       ]);
+      cList = custs;
+      bList = branchList;
+      mList = modelList;
+      setPublicSettings(pubSettings);
     } catch (err: any) {
       setCreateModalOpen(false);
       toast.error('Không mở được form tạo đơn', err.message);
@@ -313,6 +321,10 @@ function RentalsContent() {
   const walkInCustomer = customers.find((c) => c.customer_id === walkInCustomerId);
   const walkInModel = models.find((m) => m.model_id === walkInModelId);
   const walkInEstimate = (Number(walkInModel?.daily_rent_price) || 0) * Math.max(1, Number(walkInDays) || 1);
+  const walkInDepositRateLabel = publicSettings ? `${publicSettings.deposit_rate_percent}%` : '…';
+  const walkInDepositEstimate = publicSettings
+    ? Math.round((walkInEstimate * publicSettings.deposit_rate_percent) / 100)
+    : null;
 
   const handleVerifyWalkInCustomer = async () => {
     if (!walkInCustomer) return;
@@ -370,7 +382,7 @@ function RentalsContent() {
         'Tạo hợp đồng tại quầy thành công',
         walkInImmediate
           ? `Đã thu đủ ${amount.toLocaleString('vi-VN')} đ, có thể bàn giao xe ngay.`
-          : `Đã thu cọc 30% (${amount.toLocaleString('vi-VN')} đ).`,
+          : `Đã thu cọc (${amount.toLocaleString('vi-VN')} đ).`,
       );
     } catch (err: any) {
       if (createdId) {
@@ -518,7 +530,7 @@ function RentalsContent() {
       case 'CONFIRMED':
         return (
           <span className="px-2 py-0.5 rounded-sm text-xs font-medium bg-success-bg text-success border border-success-border">
-            Đã cọc 30%
+            Đã cọc
           </span>
         );
       case 'CHECKED_OUT':
@@ -536,7 +548,7 @@ function RentalsContent() {
       case 'PENDING_DEPOSIT':
         return (
           <span className="px-2 py-0.5 rounded-sm text-xs font-medium bg-warning-bg text-warning border border-warning-border">
-            Chờ cọc 15p
+            Chờ cọc
           </span>
         );
       case 'COMPLETED':
@@ -798,7 +810,7 @@ function RentalsContent() {
                           {Number(ag.total_rental_amount).toLocaleString('vi-VN')}&nbsp;đ
                         </div>
                         <div className="text-[11px] text-subtle mt-0.5">
-                          <span className="font-sans">Cọc 30%:</span>{' '}
+                          <span className="font-sans">Tiền cọc:</span>{' '}
                           <span className="text-body font-medium">
                             {Number(ag.deposit_amount).toLocaleString('vi-VN')}&nbsp;đ
                           </span>
@@ -883,7 +895,7 @@ function RentalsContent() {
                     className="w-full px-3 py-2 text-left flex items-center gap-2 text-success hover:bg-success-bg/60 font-medium transition-colors"
                   >
                     <CheckCircle className="w-3.5 h-3.5 shrink-0" />
-                    <span>Xác nhận đã cọc 30%</span>
+                    <span>Xác nhận đã cọc</span>
                   </button>
                   <button
                     type="button"
@@ -1316,7 +1328,7 @@ function RentalsContent() {
                     onChange={() => setWalkInImmediate(false)}
                   />
                   <span className="font-medium text-ink">Giữ chỗ</span>
-                  <span className="block text-subtle mt-0.5">Thu cọc 30%</span>
+                  <span className="block text-subtle mt-0.5">Thu cọc {walkInDepositRateLabel}</span>
                 </label>
               </div>
               <div className="grid grid-cols-2 gap-2 items-end">
@@ -1335,7 +1347,11 @@ function RentalsContent() {
                 <div className="text-right">
                   <div className="text-subtle">Tạm tính (chưa gồm khuyến mãi)</div>
                   <div className="font-mono font-semibold text-ink">
-                    {(walkInImmediate ? walkInEstimate : Math.round(walkInEstimate * 0.3)).toLocaleString('vi-VN')} đ
+                    {walkInImmediate
+                      ? `${walkInEstimate.toLocaleString('vi-VN')} đ`
+                      : walkInDepositEstimate !== null
+                        ? `${walkInDepositEstimate.toLocaleString('vi-VN')} đ`
+                        : '…'}
                   </div>
                 </div>
               </div>
@@ -1367,7 +1383,7 @@ function RentalsContent() {
                     ? 'Đang tạo...'
                     : walkInImmediate
                       ? 'Tạo hợp đồng & thu 100%'
-                      : 'Tạo hợp đồng & thu cọc 30%'}
+                      : `Tạo hợp đồng & thu cọc ${walkInDepositRateLabel}`}
                 </button>
               )}
             </div>

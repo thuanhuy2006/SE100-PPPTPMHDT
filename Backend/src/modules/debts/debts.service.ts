@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Optional,
 } from '@nestjs/common';
@@ -24,15 +25,11 @@ import {
   BranchScopedUser,
   getRestrictedBranchId,
 } from '../../core/auth/branch-scope.helper';
-
-const DEFAULT_DEBT_DUE_DAYS = 7;
-const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
-
-function computeDefaultDueDate(baseDate = new Date(), days = DEFAULT_DEBT_DUE_DAYS): string {
-  return new Date(baseDate.getTime() + VN_OFFSET_MS + days * 24 * 60 * 60 * 1000)
-    .toISOString()
-    .slice(0, 10);
-}
+import { AuditActor, auditLogOp } from '../audit-logs/audit-log.op';
+import { debtDueDate } from '../operations/return-money';
+import { SystemSettingsService } from '../system-settings/system-settings.service';
+import { withProcessingFee } from './traffic-fine-amount';
+import { isFineRecorded } from './traffic-fine-duplicate';
 
 /**
  * ============================================================================
@@ -46,6 +43,7 @@ function computeDefaultDueDate(baseDate = new Date(), days = DEFAULT_DEBT_DUE_DA
 export class DebtsService {
   constructor(
     private supabaseService: SupabaseService,
+    private systemSettingsService: SystemSettingsService,
     @Optional() private storageService?: StorageService,
   ) {}
 
@@ -220,8 +218,8 @@ export class DebtsService {
    *
    * Hardening (BE2-16, BE2-22):
    * - [FIX-04] MANAGER bắt buộc chọn hợp đồng của chi nhánh mình, nếu không sẽ không thấy lại khoản vừa tạo.
-   * - Hợp đồng gắn kèm phải là của khách chịu nợ.
-   * - Gán due_date mặc định (+7 ngày theo giờ Việt Nam) nếu không truyền.
+   * - Hợp đồng gắn kèm phải là của khách chịu nợ, xe gắn kèm phải thuộc hợp đồng đó.
+   * - Gán due_date mặc định (theo số ngày trong cấu hình, giờ Việt Nam) nếu không truyền.
    * - Ghi công nợ UNPAID và bật customers.is_restricted = true trong cùng một applyWritePlan.
    */
   async create(dto: CreateDebtDto, callerUser?: BranchScopedUser): Promise<ReceivableDebt> {
@@ -229,27 +227,47 @@ export class DebtsService {
     if (restrictedBranchId && !dto.agreement_id) {
       throw new BadRequestException('Quản lý trạm phải chọn hợp đồng liên quan đến khoản nợ');
     }
+    let itemIds: string[] = [];
     if (dto.agreement_id) {
       const agreement = await this.loadAccessibleAgreement(dto.agreement_id, callerUser);
       if (agreement.customer_id !== dto.customer_id) {
         throw new BadRequestException('Hợp đồng này không phải của khách hàng đã chọn');
       }
+      itemIds = (agreement.items || []).map((i) => i.item_id);
     }
+    if (dto.item_id && !itemIds.includes(dto.item_id)) {
+      throw new BadRequestException('Xe này không thuộc hợp đồng đã chọn');
+    }
+    const fine = dto.debt_type === 'TRAFFIC_FINE' ? await this.checkManualFine(dto, itemIds) : null;
+    const lostIncident =
+      dto.debt_type === 'DAMAGE_COMPENSATION' && dto.agreement_id
+        ? await this.findUncompensatedLostIncident(dto.agreement_id, dto.item_id, itemIds.length)
+        : null;
 
     const now = new Date();
-    const dueDate = dto.due_date || computeDefaultDueDate(now);
+    const settings = await this.systemSettingsService.get();
+    // [NV-06] Phạt nguội nhập tay cũng cộng phí xử lý như quét tự động: `dto.amount` là tiền phạt
+    const { amount, description } = withProcessingFee(
+      dto.amount,
+      dto.debt_type === 'TRAFFIC_FINE' ? settings.traffic_fine_processing_fee : 0,
+      dto.description,
+    );
     const debtValues = {
       customer_id: dto.customer_id,
       agreement_id: dto.agreement_id || null,
-      item_id: dto.item_id || null,
+      item_id: dto.item_id || fine?.item_id || lostIncident?.item_id || null,
+      incident_id: lostIncident?.incident_id || null,
       debt_type: dto.debt_type,
-      amount: dto.amount,
-      due_date: dueDate,
-      description: dto.description || null,
+      amount,
+      due_date: dto.due_date || debtDueDate(now, settings.debt_due_days),
+      description,
       evidence_url: dto.evidence_url ? this.normalizeEvidence(dto.evidence_url, dto.agreement_id) : null,
       status: 'UNPAID',
       source: 'ENTERED',
       branch_id: restrictedBranchId || null,
+      // [NV-06] Quét tự động so trùng theo mã này, nên vi phạm đã nhập tay không bị ghi nợ lần hai
+      provider_violation_id: (dto.debt_type === 'TRAFFIC_FINE' && dto.provider_violation_id) || null,
+      violated_at: fine?.violated_at || null,
     };
 
     const [created] = await applyWritePlan(this.supabaseService.getClient(), [
@@ -264,9 +282,81 @@ export class DebtsService {
         match: { customer_id: dto.customer_id },
         values: { is_restricted: true, updated_at: now.toISOString() },
       },
-    ]);
+    ]).catch((err: Error) => {
+      if (err.message.includes('uq_debts_provider_violation')) {
+        throw new ConflictException(`Vi phạm ${dto.provider_violation_id} đã được ghi nợ, không ghi thêm lần nữa`);
+      }
+      throw err;
+    });
 
     return (created || debtValues) as ReceivableDebt;
+  }
+
+  /**
+   * [NV-06] Phạt nguội nhập tay phải nhận ra được ở lần quét sau: có mã vi phạm, hoặc đủ hợp đồng, xe và
+   * thời điểm vi phạm. Vi phạm đã có công nợ thì từ chối.
+   */
+  private async checkManualFine(
+    dto: CreateDebtDto,
+    itemIds: string[],
+  ): Promise<{ item_id: string | null; violated_at: string | null }> {
+    const itemId = dto.item_id || (itemIds.length === 1 ? itemIds[0] : null);
+    if (!dto.provider_violation_id) {
+      if (!dto.agreement_id || !dto.violated_at) {
+        throw new BadRequestException('Không có mã vi phạm thì phải chọn hợp đồng và nhập thời điểm vi phạm');
+      }
+      if (!itemId && itemIds.length > 1) {
+        throw new BadRequestException('Hợp đồng có nhiều xe, hãy chọn xe vi phạm');
+      }
+    }
+    if (!dto.violated_at) return { item_id: itemId, violated_at: null };
+
+    const violatedAt = new Date(dto.violated_at).toISOString();
+    if (
+      dto.agreement_id &&
+      (await isFineRecorded(this.supabaseService.getClient(), dto.agreement_id, itemId, violatedAt))
+    ) {
+      throw new ConflictException('Vi phạm của xe này ở thời điểm đó đã được ghi nợ, không ghi thêm lần nữa');
+    }
+    return { item_id: itemId, violated_at: violatedAt };
+  }
+
+  /**
+   * [NV-04] Hồ sơ mất xe mà ADMIN đã hủy khoản bồi thường nhập sai: khoản nhập lại phải nối với hồ sơ đó,
+   * để tìm lại xe thì hủy hoặc hoàn được. Không xác định được đúng một hồ sơ thì không nối.
+   */
+  private async findUncompensatedLostIncident(
+    agreementId: string,
+    itemId?: string,
+    totalItems = 1,
+  ): Promise<{ incident_id: string; item_id: string | null } | null> {
+    if (!itemId && totalItems > 1) return null;
+    const { data, error } = await this.supabaseService
+      .getClient()
+      .from('incident_reports')
+      .select('incident_id, item_id, vehicle_found_at, debts:receivable_debts(status)')
+      .eq('agreement_id', agreementId)
+      .eq('status', 'RESOLVED')
+      .eq('resolution_type', 'VEHICLE_LOST');
+    if (error) {
+      throw new BadRequestException(`Không đọc được hồ sơ mất xe của hợp đồng: ${error.message}`);
+    }
+    const matches = (data || []).filter((i: any) => {
+      const incidentDebts: any[] = i.debts || [];
+      return (
+        !i.vehicle_found_at &&
+        (!itemId || i.item_id === itemId) &&
+        incidentDebts.length > 0 &&
+        incidentDebts.every((d: any) => d.status === 'CANCELLED')
+      );
+    });
+    return matches.length === 1 ? matches[0] : null;
+  }
+
+  /** [NV-06] Phí xử lý đang áp dụng, để form nhập tay hiện tổng nợ trước khi lưu. */
+  async getTrafficFineFee(): Promise<{ processing_fee: number }> {
+    const { traffic_fine_processing_fee } = await this.systemSettingsService.get();
+    return { processing_fee: traffic_fine_processing_fee };
   }
 
   /**
@@ -315,9 +405,9 @@ export class DebtsService {
   /**
    * [BE2-09] + [NV-01] Hủy khoản nhập sai (chỉ ADMIN gọi được).
    * Khoản hệ thống tính theo quy định (`source = 'RULE'`) không hủy được. Không xóa cứng bản ghi:
-   * chuyển CANCELLED kèm lý do, và mở khóa khách nếu hết nợ, trong cùng một transaction.
+   * chuyển CANCELLED kèm lý do, mở khóa khách nếu hết nợ và ghi nhật ký, trong cùng một transaction.
    */
-  async cancel(debtId: string, dto: CancelDebtDto): Promise<ReceivableDebt> {
+  async cancel(debtId: string, dto: CancelDebtDto, user?: AuditActor): Promise<ReceivableDebt> {
     const debt = await this.findOne(debtId);
 
     if (debt.status !== 'UNPAID') {
@@ -347,6 +437,8 @@ export class DebtsService {
       status: 'CANCELLED' as const,
       cancel_reason: dto.reason,
       updated_at: new Date().toISOString(),
+      // [NV-06] Mỗi mã vi phạm chỉ gắn được một khoản: trả lại mã để nhập lại cho đúng khách
+      provider_violation_id: null,
     };
     const ops: WritePlanOp[] = [
       {
@@ -366,6 +458,22 @@ export class DebtsService {
         values: { is_restricted: false, updated_at: cancelled.updated_at },
       });
     }
+    ops.push(
+      auditLogOp({
+        user,
+        action: 'CANCEL_DEBT',
+        entityType: 'RECEIVABLE_DEBT',
+        entityId: debtId,
+        branchId: debt.branch_id,
+        before: {
+          status: debt.status,
+          debt_type: debt.debt_type,
+          amount: Number(debt.amount),
+          ...(debt.provider_violation_id && { violation_code: debt.provider_violation_id }),
+        },
+        after: { status: cancelled.status, cancel_reason: cancelled.cancel_reason },
+      }),
+    );
     await applyWritePlan(client, ops);
 
     return { ...debt, ...cancelled };
@@ -399,11 +507,11 @@ export class DebtsService {
   private async loadAccessibleAgreement(
     agreementId: string,
     callerUser?: BranchScopedUser,
-  ): Promise<{ customer_id: string }> {
+  ): Promise<{ customer_id: string; items?: { item_id: string }[] }> {
     const { data: agreement, error } = await this.supabaseService
       .getClient()
       .from('rental_agreements')
-      .select('agreement_id, customer_id, pickup_branch_id, return_branch_id')
+      .select('agreement_id, customer_id, pickup_branch_id, return_branch_id, items:rental_agreement_items(item_id)')
       .eq('agreement_id', agreementId)
       .single();
 

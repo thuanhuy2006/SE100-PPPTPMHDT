@@ -27,7 +27,12 @@ export type WritePlanTable =
   | 'transfer_orders'
   | 'transfer_order_items'
   /** Cần migration 019 (BE1-24). Bảng phụ: DB chưa có thì bước ghi bảng này được bỏ qua. */
-  | 'rental_item_vehicle_history';
+  | 'rental_item_vehicle_history'
+  /** Cần migration 021 (NV-06). */
+  | 'vehicle_models'
+  | 'surcharge_policies'
+  | 'system_settings'
+  | 'audit_logs';
 
 /**
  * [BE1-24] Bảng chỉ lưu lịch sử phụ. Nếu DB chưa áp migration tạo bảng (hoặc chưa cho phép

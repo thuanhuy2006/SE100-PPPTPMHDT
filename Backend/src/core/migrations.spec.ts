@@ -240,7 +240,147 @@ describe('Migration trên Postgres thật (PGlite)', () => {
     await db.exec(readMigration('020'));
   });
 
-  it('khách đọc được hồ sơ của mình nhưng không sửa thẳng được (021)', async () => {
+  describe('021 cấu hình và nhật ký', () => {
+    const auditOp = (values: object = {}) => ({
+      op: 'insert',
+      table: 'audit_logs',
+      values: { actor_name: 'Admin', actor_role: 'ADMIN', action: 'UPDATE_SETTINGS', entity_type: 'SETTINGS', ...values },
+    });
+    const settingsOp = (match: object, values: object) => ({
+      op: 'update',
+      table: 'system_settings',
+      match: { settings_id: 1, ...match },
+      min_rows: 1,
+      values,
+    });
+    const applyPlan = (ops: object[]) => db.query('SELECT fn_apply_write_plan($1::jsonb)', [JSON.stringify(ops)]);
+    const settings = async () =>
+      (await db.query<Record<string, unknown>>('SELECT * FROM system_settings')).rows;
+
+    it('có sẵn một dòng cấu hình với giá trị mặc định của đặc tả mục 12.2', async () => {
+      const rows = await settings();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        deposit_rate_percent: 30,
+        booking_hold_minutes: 15,
+        buffer_days: 1,
+        late_grace_hours: 2,
+        overdue_incident_hours: 24,
+        debt_due_days: 7,
+        traffic_fine_processing_fee: 0,
+      });
+    });
+
+    it('không thêm được dòng cấu hình thứ hai', async () => {
+      await expect(db.query('INSERT INTO system_settings (settings_id) VALUES (2)')).rejects.toThrow(/check constraint/);
+    });
+
+    it.each([
+      ['deposit_rate_percent', 0],
+      ['deposit_rate_percent', 101],
+      ['booking_hold_minutes', 4],
+      ['buffer_days', -1],
+      ['late_grace_hours', 25],
+      ['overdue_incident_hours', 0],
+      ['debt_due_days', 0],
+      ['traffic_fine_processing_fee', -1],
+    ])('từ chối %s = %d', async (column, value) => {
+      await expect(db.query(`UPDATE system_settings SET ${column} = $1`, [value])).rejects.toThrow(/check constraint/);
+    });
+
+    it('đổi cấu hình và nhật ký ghi cùng nhau', async () => {
+      await applyPlan([
+        settingsOp({ debt_due_days: 7 }, { debt_due_days: 10 }),
+        auditOp({ before_data: { debt_due_days: 7 }, after_data: { debt_due_days: 10 } }),
+      ]);
+      expect((await settings())[0].debt_due_days).toBe(10);
+      const { rows } = await db.query('SELECT actor_name, before_data, after_data FROM audit_logs');
+      expect(rows).toEqual([
+        { actor_name: 'Admin', before_data: { debt_due_days: 7 }, after_data: { debt_due_days: 10 } },
+      ]);
+    });
+
+    it('nhật ký ghi lỗi thì thao tác đi kèm cũng bị hủy', async () => {
+      await db.exec('SAVEPOINT truoc_khi_ghi');
+      await expect(
+        applyPlan([settingsOp({}, { debt_due_days: 10 }), auditOp({ action: null })]),
+      ).rejects.toThrow(/null value/);
+      await db.exec('ROLLBACK TO truoc_khi_ghi');
+      expect((await settings())[0].debt_due_days).toBe(7);
+    });
+
+    it('sửa theo giá trị cũ đã bị người khác đổi thì bị chặn', async () => {
+      await applyPlan([settingsOp({ debt_due_days: 7 }, { debt_due_days: 10 })]);
+      await expect(applyPlan([settingsOp({ debt_due_days: 7 }, { debt_due_days: 14 })])).rejects.toThrow(
+        'WRITE_PLAN_GUARD',
+      );
+    });
+
+    it('backend chỉ thêm và đọc được nhật ký; người dùng web không đọc được hai bảng', async () => {
+      const can = async (role: string, table: string, privilege: string) =>
+        (
+          await db.query<{ ok: boolean }>('SELECT has_table_privilege($1, $2, $3) AS ok', [role, table, privilege])
+        ).rows[0].ok;
+
+      expect(await can('service_role', 'audit_logs', 'INSERT')).toBe(true);
+      expect(await can('service_role', 'audit_logs', 'SELECT')).toBe(true);
+      for (const privilege of ['UPDATE', 'DELETE', 'TRUNCATE']) {
+        expect(await can('service_role', 'audit_logs', privilege)).toBe(false);
+      }
+      for (const role of ['anon', 'authenticated']) {
+        expect(await can(role, 'audit_logs', 'SELECT')).toBe(false);
+        expect(await can(role, 'system_settings', 'SELECT')).toBe(false);
+      }
+    });
+
+    it('thu lại quyền sửa, xóa nhật ký mà Supabase cấp sẵn cho service_role', async () => {
+      await db.exec('GRANT ALL ON audit_logs, system_settings TO service_role, anon');
+      await db.exec(readMigration('021'));
+      const { rows } = await db.query(
+        `SELECT has_table_privilege('service_role', 'audit_logs', 'DELETE') AS xoa,
+                has_table_privilege('anon', 'audit_logs', 'SELECT') AS web_doc,
+                has_table_privilege('anon', 'system_settings', 'SELECT') AS web_doc_cau_hinh`,
+      );
+      expect(rows[0]).toEqual({ xoa: false, web_doc: false, web_doc_cau_hinh: false });
+    });
+
+    it('hợp đồng đã có nhận ân hạn 2 giờ, khách có cột ngày hết hạn hộ chiếu', async () => {
+      const { rows } = await db.query('SELECT late_grace_hours FROM rental_agreements WHERE agreement_id = $1', [
+        agreementId,
+      ]);
+      expect(rows[0]).toEqual({ late_grace_hours: 2 });
+      await db.query(`UPDATE customers SET id_expiry_date = '2030-01-01' WHERE customer_id = $1`, [customerId]);
+    });
+
+    it('nối khoản bồi thường mất xe đã có với biên bản, không nối khoản bồi thường khác', async () => {
+      const lostIncident = '90000000-0000-4000-8000-0000000000a1';
+      await db.exec(`
+        INSERT INTO incident_reports (incident_id, agreement_id, item_id, description, fault_party, status, resolution_type, compensation_amount)
+          VALUES ('${lostIncident}', '${agreementId}', '${item1}', 'Mất xe', 'CUSTOMER', 'RESOLVED', 'VEHICLE_LOST', 25000000);
+        INSERT INTO receivable_debts (customer_id, agreement_id, item_id, debt_type, amount) VALUES
+          ('${customerId}', '${agreementId}', '${item1}', 'DAMAGE_COMPENSATION', 25000000),
+          ('${customerId}', '${agreementId}', '${item1}', 'DAMAGE_COMPENSATION', 300000),
+          ('${customerId}', '${agreementId}', '${item2}', 'DAMAGE_COMPENSATION', 25000000),
+          ('${customerId}', '${agreementId}', '${item1}', 'LATE_RETURN', 25000000);
+      `);
+      await db.exec(readMigration('021'));
+      const { rows } = await db.query(
+        'SELECT item_id, debt_type, amount::int AS amount FROM receivable_debts WHERE incident_id = $1',
+        [lostIncident],
+      );
+      expect(rows).toEqual([{ item_id: item1, debt_type: 'DAMAGE_COMPENSATION', amount: 25000000 }]);
+    });
+
+    it('chạy lại 021 không lỗi và không đè cấu hình đã đổi', async () => {
+      await db.query('UPDATE system_settings SET deposit_rate_percent = 40');
+      await db.exec(readMigration('021'));
+      const rows = await settings();
+      expect(rows).toHaveLength(1);
+      expect(rows[0].deposit_rate_percent).toBe(40);
+    });
+  });
+
+  it('khách đọc được hồ sơ của mình nhưng không sửa thẳng được (022)', async () => {
     const userId = '90000000-0000-4000-8000-0000000000a1';
     await db.exec(`
       INSERT INTO auth.users (id) VALUES ('${userId}');
@@ -262,9 +402,9 @@ describe('Migration trên Postgres thật (PGlite)', () => {
     expect(rows).toEqual([{ is_restricted: true }]);
   });
 
-  it('file đồng bộ chứa nguyên văn 019, 020 và 021', () => {
+  it('file đồng bộ chứa nguyên văn 019 đến 022', () => {
     const syncFile = readSql(join(DATABASE_DIR, 'supabase_sync_and_seed.sql'));
-    for (const sql of [readMigration('019'), readMigration('020'), readMigration('021')]) {
+    for (const sql of [readMigration('019'), readMigration('020'), readMigration('021'), readMigration('022')]) {
       expect(syncFile).toContain(sql.trim());
     }
   });
@@ -276,7 +416,9 @@ describe('Migration trên Postgres thật (PGlite)', () => {
     const rows = results[results.length - 1].rows as { hang_muc: string; ok: boolean }[];
     const migrationRows = rows.filter((row) => /^\d{3}/.test(row.hang_muc));
 
+    expect(migrationRows.some((row) => row.hang_muc.startsWith('020'))).toBe(true);
     expect(migrationRows.some((row) => row.hang_muc.startsWith('021'))).toBe(true);
+    expect(migrationRows.some((row) => row.hang_muc.startsWith('022'))).toBe(true);
     expect(migrationRows.filter((row) => !row.ok)).toEqual([]);
   });
 });

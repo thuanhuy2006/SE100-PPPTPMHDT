@@ -24,6 +24,7 @@ import { BLOG_POSTS, localizePost } from '@/data/blogs';
 import ModelImage from '@/components/ModelImage';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { localized } from '@/lib/localized';
+import { formatPublicSettingsLabels, usePublicSettings } from '@/lib/use-public-settings';
 
 const GAS_ACCENTS = [
   { fill: '#F2AC00', footBg: 'rgba(242,172,0,0.08)', chipBg: 'rgba(242,172,0,0.09)' },
@@ -38,6 +39,7 @@ export default function HomePage() {
   const router = useRouter();
   const { t, lang } = useLanguage();
   const h = t.public.home;
+  const pubSettings = formatPublicSettingsLabels(usePublicSettings());
   const [branches, setBranches] = useState<Branch[]>([]);
   const [models, setModels] = useState<VehicleModel[]>([])
   const [loadError, setLoadError] = useState<string>('');
@@ -317,7 +319,7 @@ export default function HomePage() {
                     <span>{h.sameLocation}</span>
                   </label>
                   <span className="text-xs text-[#6a6a74]">
-                    {h.holdNote}
+                    {h.holdNote(pubSettings.mins, pubSettings.rate)}
                   </span>
                 </div>
 
@@ -663,7 +665,7 @@ export default function HomePage() {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-            {h.whyItems.map((item, i) => {
+            {h.whyItems(pubSettings.rate, pubSettings.rest, pubSettings.mins).map((item, i) => {
               const Icon = WHY_ICONS[i];
               return (
                 <div

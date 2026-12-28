@@ -4,6 +4,7 @@ import type {
   AvailabilityCheckResponse,
   Branch,
   BookingResponse,
+  CancelBookingResponse,
   CancelReason,
   CreateBookingDto,
   Customer,
@@ -16,6 +17,7 @@ import type {
   PaymentResponse,
   Promotion,
   PromotionCalculationResponse,
+  PublicSettings,
   ReceivableDebt,
   ResetPasswordDto,
   VerifyOtpDto,
@@ -57,6 +59,14 @@ export interface AuthResponse {
 }
 
 const errors = () => getDictionary().common.apiErrors;
+
+/** [NV-06] Tỷ lệ cọc và thời gian giữ chỗ công khai (không cần đăng nhập). */
+export async function getPublicSettings(): Promise<PublicSettings> {
+  if (IS_DEMO_MODE) {
+    return { deposit_rate_percent: 30, booking_hold_minutes: 15 };
+  }
+  return apiClient<PublicSettings>('/settings/public');
+}
 
 const DEMO_SEEDS: Record<string, User> = {
   CUSTOMER_A1: {
@@ -134,6 +144,8 @@ export async function checkAvailability(
   pickupAt: string,
   returnAt: string,
   quantity = 1,
+  /** [FIX-07] Đơn đang sửa: xe đơn này đang giữ không bị tính là hết chỗ. */
+  excludeAgreementId?: string,
 ): Promise<AvailabilityCheckResponse> {
   if (IS_DEMO_MODE) {
     const db = loadDemoDb();
@@ -149,6 +161,7 @@ export async function checkAvailability(
     const overlapping = db.agreements
       .filter(
         (ag) =>
+          ag.agreement_id !== excludeAgreementId &&
           ag.pickup_branch_id === branchId &&
           ['PENDING_DEPOSIT', 'CONFIRMED', 'CHECKED_OUT'].includes(ag.status) &&
           new Date(ag.expected_pickup_at).getTime() < pEnd &&
@@ -169,6 +182,7 @@ export async function checkAvailability(
     pickupAt,
     returnAt,
     quantity: String(quantity),
+    ...(excludeAgreementId ? { excludeAgreementId } : {}),
   });
   return apiClient<AvailabilityCheckResponse>(`/rental-agreements/check-availability?${query}`);
 }
@@ -235,9 +249,10 @@ export async function createBooking(payload: CreateBookingDto): Promise<BookingR
     const discountAmount = promoResult?.discount_amount ?? 0;
     const promotionId = promoResult?.promotion_id;
     const netTotal = Math.max(0, total - discountAmount);
-    const deposit = Math.round(netTotal * 0.3);
+    const { deposit_rate_percent, booking_hold_minutes } = await getPublicSettings();
+    const deposit = Math.round((netTotal * deposit_rate_percent) / 100);
     const remaining = netTotal - deposit;
-    const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    const expiresAt = new Date(Date.now() + booking_hold_minutes * 60 * 1000).toISOString();
     db.agreements.unshift({
       agreement_id: agreementId,
       customer_id: payload.customer_id,
@@ -370,7 +385,7 @@ export async function cancelBooking(
   agreementId: string,
   reason = 'Khách hàng chủ động hủy đơn',
   cancelReason: CancelReason = 'CUSTOMER_CANCELLED',
-): Promise<any> {
+): Promise<CancelBookingResponse> {
   if (IS_DEMO_MODE) {
     const db = loadDemoDb();
     const ag = db.agreements.find((a) => a.agreement_id === agreementId);
@@ -387,17 +402,20 @@ export async function cancelBooking(
     saveDemoDb(db);
     return { success: true, message: 'Đã hủy đơn thuê xe' };
   }
-  const res = await apiClient<any>(`/rental-agreements/${agreementId}/cancel`, {
+  return apiClient<CancelBookingResponse>(`/rental-agreements/${agreementId}/cancel`, {
     method: 'PUT',
     body: JSON.stringify({ reason, cancel_reason: cancelReason }),
   });
-  return res.data || res;
 }
 
-/** [FE-CLIENT-05] Sửa đặt chỗ trước ngày nhận (PENDING_DEPOSIT / CONFIRMED). */
+/**
+ * [FE-CLIENT-05] Sửa đặt chỗ trước ngày nhận (PENDING_DEPOSIT / CONFIRMED).
+ * [NV-02] `preview`: chỉ tính số tiền sau khi sửa, không lưu.
+ */
 export async function modifyBooking(
   agreementId: string,
   dto: ModifyBookingDto,
+  { preview = false } = {},
 ): Promise<ModifyBookingResponse> {
   if (IS_DEMO_MODE) {
     const db = loadDemoDb();
@@ -409,14 +427,30 @@ export async function modifyBooking(
     const pickupAt = dto.expected_pickup_at || ag.expected_pickup_at;
     const returnAt = dto.expected_return_at || ag.expected_return_at;
     const days = Math.max(1, Math.ceil((new Date(returnAt).getTime() - new Date(pickupAt).getTime()) / DAY_MS));
-    const modelIds = dto.items?.length ? dto.items.map((i) => i.model_id) : (ag.items || []).map((i) => i.model_id);
-    const total = modelIds.reduce(
-      (sum, id) => sum + (db.vehicleModels.find((m) => m.model_id === id)?.daily_rent_price ?? 0) * days,
-      0,
-    );
+    const oldNet = ag.total_rental_amount - ag.discount_amount;
+    // Như backend: xe giữ lại (cùng item_id, cùng dòng) giữ đơn giá đã chốt
+    const newItems = (dto.items ?? ag.items ?? []).map((i) => {
+      const old = ag.items?.find((o) => o.item_id === i.item_id);
+      const listed = db.vehicleModels.find((m) => m.model_id === i.model_id)?.daily_rent_price ?? 0;
+      return {
+        ...(old ?? {
+          item_id: makeDemoId('item'),
+          agreement_id: agreementId,
+          vehicle_id: null,
+          discount_amount: 0,
+          status: 'RESERVED' as const,
+          penalty_amount: 0,
+        }),
+        model_id: i.model_id,
+        daily_price: old?.model_id === i.model_id ? old.daily_price : listed,
+        rental_days: days,
+      };
+    });
+    const total = newItems.reduce((sum, i) => sum + i.daily_price * days, 0);
     const net = Math.max(0, total - ag.discount_amount);
-    // Như backend: đơn đã cọc giữ nguyên tiền cọc, chênh lệch vào phần còn lại hoặc khoản chờ hoàn.
-    const deposit = ag.status === 'CONFIRMED' ? ag.deposit_amount : Math.round(net * 0.3);
+    // Như backend: đơn đã cọc giữ nguyên tiền cọc; đơn chờ cọc giữ tỷ lệ của chính đơn cũ.
+    const existingRate = oldNet > 0 ? Math.round((ag.deposit_amount / oldNet) * 100) : (await getPublicSettings()).deposit_rate_percent;
+    const deposit = ag.status === 'CONFIRMED' ? ag.deposit_amount : Math.round((net * existingRate) / 100);
     const remaining = Math.max(0, net - deposit);
     Object.assign(ag, {
       pickup_branch_id: dto.pickup_branch_id || ag.pickup_branch_id,
@@ -427,33 +461,22 @@ export async function modifyBooking(
       deposit_amount: deposit,
       remaining_amount: remaining,
     });
-    ag.items = modelIds.map((model_id, idx) => ({
-      ...(ag.items?.[idx] ?? {
-        item_id: makeDemoId('item'),
-        agreement_id: agreementId,
-        vehicle_id: null,
-        discount_amount: 0,
-        status: 'RESERVED' as const,
-        penalty_amount: 0,
-      }),
-      model_id,
-      daily_price: db.vehicleModels.find((m) => m.model_id === model_id)?.daily_rent_price ?? 0,
-      rental_days: days,
-    }));
-    saveDemoDb(db);
+    ag.items = newItems;
+    if (!preview) saveDemoDb(db);
     return {
       message: 'Booking modified successfully',
       agreement_id: agreementId,
       total_rental_amount: total,
       discount_amount: ag.discount_amount,
+      price_difference: net - oldNet,
       deposit_amount: deposit,
       additional_deposit_required: 0,
       remaining_amount: remaining,
       refund_amount: Math.max(0, deposit - net),
     };
   }
-  return apiClient<ModifyBookingResponse>(`/rental-agreements/${agreementId}/modify`, {
-    method: 'PUT',
+  return apiClient<ModifyBookingResponse>(`/rental-agreements/${agreementId}/modify${preview ? '/preview' : ''}`, {
+    method: preview ? 'POST' : 'PUT',
     body: JSON.stringify(dto),
   });
 }
