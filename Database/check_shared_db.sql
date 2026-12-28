@@ -56,6 +56,10 @@ checks(thu_tu, hang_muc, ok, can_lam) AS (
          EXISTS (SELECT 1 FROM col WHERE name = 'rental_agreements.lock_version')
          AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'fn_create_booking_locked' AND prosrc LIKE '%payment_transactions%'),
          'Chạy 020'),
+    (21, '021 khách không sửa thẳng được bảng customers',
+         NOT EXISTS (SELECT 1 FROM pg_policies
+                     WHERE schemaname = 'public' AND tablename = 'customers' AND cmd IN ('UPDATE', 'ALL')),
+         'Chạy 021'),
     (90, 'Dữ liệu: có ADMIN đang hoạt động',
          EXISTS (SELECT 1 FROM public.staffs WHERE role = 'ADMIN' AND status = 'ACTIVE'), 'Database/README.md mục 5'),
     (91, 'Dữ liệu: đủ 3 chi nhánh mẫu',

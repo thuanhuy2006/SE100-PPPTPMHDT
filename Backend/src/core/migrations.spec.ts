@@ -240,9 +240,31 @@ describe('Migration trên Postgres thật (PGlite)', () => {
     await db.exec(readMigration('020'));
   });
 
-  it('file đồng bộ chứa nguyên văn 019 và 020', () => {
+  it('khách đọc được hồ sơ của mình nhưng không sửa thẳng được (021)', async () => {
+    const userId = '90000000-0000-4000-8000-0000000000a1';
+    await db.exec(`
+      INSERT INTO auth.users (id) VALUES ('${userId}');
+      UPDATE customers SET user_id = '${userId}', is_restricted = true WHERE customer_id = '${customerId}';
+      CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS 'SELECT ''${userId}''::uuid';
+      -- Quyền mặc định của Supabase: chỉ còn RLS chặn
+      GRANT USAGE ON SCHEMA public, auth TO authenticated;
+      GRANT SELECT, UPDATE ON customers TO authenticated;
+      SET LOCAL ROLE authenticated;
+    `);
+
+    const updated = await db.query(
+      `UPDATE customers SET is_restricted = false, kyc_status = 'ORIGINAL_VERIFIED' WHERE user_id = $1`,
+      [userId],
+    );
+    const { rows } = await db.query('SELECT is_restricted FROM customers');
+
+    expect(updated.affectedRows).toBe(0);
+    expect(rows).toEqual([{ is_restricted: true }]);
+  });
+
+  it('file đồng bộ chứa nguyên văn 019, 020 và 021', () => {
     const syncFile = readSql(join(DATABASE_DIR, 'supabase_sync_and_seed.sql'));
-    for (const sql of [readMigration('019'), readMigration('020')]) {
+    for (const sql of [readMigration('019'), readMigration('020'), readMigration('021')]) {
       expect(syncFile).toContain(sql.trim());
     }
   });
@@ -254,7 +276,7 @@ describe('Migration trên Postgres thật (PGlite)', () => {
     const rows = results[results.length - 1].rows as { hang_muc: string; ok: boolean }[];
     const migrationRows = rows.filter((row) => /^\d{3}/.test(row.hang_muc));
 
-    expect(migrationRows.some((row) => row.hang_muc.startsWith('020'))).toBe(true);
+    expect(migrationRows.some((row) => row.hang_muc.startsWith('021'))).toBe(true);
     expect(migrationRows.filter((row) => !row.ok)).toEqual([]);
   });
 });
