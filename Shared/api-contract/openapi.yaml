@@ -3559,6 +3559,7 @@ components:
         insurance_expiry_date:
           type: string
           format: date
+          nullable: true
         maintenance_interval_km:
           type: integer
           minimum: 1
@@ -3584,6 +3585,7 @@ components:
         insurance_expiry_date:
           type: string
           format: date
+          nullable: true
         maintenance_interval_km:
           type: integer
           minimum: 1
@@ -3658,6 +3660,7 @@ components:
           example: '0987654321'
         email:
           type: string
+          nullable: true
         address:
           type: string
         id_type:
@@ -3674,6 +3677,8 @@ components:
           type: string
         license_number:
           type: string
+        license_issue_date: { type: string, format: date, nullable: true, description: 'Send null to clear' }
+        license_expiry_date: { type: string, format: date, nullable: true, description: 'Send null to clear' }
         license_image_url:
           type: string
         kyc_status:
@@ -3692,6 +3697,7 @@ components:
           type: string
         email:
           type: string
+          nullable: true
         address:
           type: string
         id_front_image_url:
@@ -3700,6 +3706,8 @@ components:
           type: string
         license_number:
           type: string
+        license_issue_date: { type: string, format: date, nullable: true, description: 'Send null to clear' }
+        license_expiry_date: { type: string, format: date, nullable: true, description: 'Send null to clear' }
         license_image_url:
           type: string
         kyc_status:
@@ -3922,6 +3930,7 @@ components:
           example: 15
         max_discount_amount:
           type: number
+          nullable: true
           example: 150000
         min_rental_amount:
           type: number
@@ -3962,6 +3971,7 @@ components:
           type: number
         max_discount_amount:
           type: number
+          nullable: true
         min_rental_amount:
           type: number
         min_rental_days:
@@ -5210,9 +5220,11 @@ components:
         expected_departure_at:
           type: string
           format: date-time
+          nullable: true
         expected_arrival_at:
           type: string
           format: date-time
+          nullable: true
         note:
           type: string
 
