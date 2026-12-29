@@ -235,6 +235,23 @@ describe('OcrService (BE3-06)', () => {
         });
       });
 
+      it('keeps the best of two readings of one photo: the name with most accents, and fields only one reading has', async () => {
+        const res = await extract('DRIVER_LICENSE', [
+          'Số/No: 790123456789',
+          'Họ tên/Full name: DÁNG QUỐC BẢO',
+          'Có giá trị đến/Expires: Không thời hạn',
+          'Họ tên/Full name: ĐẶNG QUỐC BẢO',
+          'TP. Hồ Chí Minh, ngày/date 16 tháng/month 12 năm/year 2024',
+          'Hạng/Class: A1',
+        ]);
+        expect(res).toMatchObject({
+          license_number: '790123456789',
+          full_name: 'ĐẶNG QUỐC BẢO',
+          issue_date: '2024-12-16',
+          license_class: 'A1',
+        });
+      });
+
       it('GPLX: warns to type the issue date when it cannot be read', async () => {
         const res = await extract('DRIVER_LICENSE', GPLX.filter((line) => !line.includes('ngày/date')));
         expect(res.success).toBe(true);
@@ -283,6 +300,122 @@ describe('OcrService (BE3-06)', () => {
           'Date of expiry',
         ]);
         expect(res).toMatchObject(CCCD_FIELDS);
+      });
+
+      it('CCCD: nationality is always Việt Nam, whatever OCR reads next to the label', async () => {
+        for (const noisy of ['Việt Nam -', 'Viet Narn ~ c', 'VIÊT NAM /', 'z SN Ầ']) {
+          const res = await extract('CCCD', [
+            'Số / No.: 079099001234',
+            `Giới tính / Sex: Nam Quốc tịch / Nationality: ${noisy}`,
+          ]);
+          expect(res.nationality).toBe('Việt Nam');
+        }
+      });
+
+      // Ba kiểu đọc sai dưới đây lấy theo chữ Tesseract đọc được từ thẻ thật; tên, số và ngày là bịa.
+      it('Căn cước 2024 front, real photo: half-lost labels still give the name and the birth date', async () => {
+        for (const [nameLabel, dobLabel] of [
+          ['Ho. chữ đệm và tên ii tind ‘', 'Ngày. tháng. nằm sinh Date of birt Giới tinh / Sex !'],
+          ['Ho chu đệm va tên khai tín!', 'Ngày. thang nằm sinh Cate of batt Giới tinh / Sox'],
+          ['cna ”fo.numbor', 'Ngày, tháng. adm sinh Date of bits Giới tinh / Sex'],
+        ]) {
+          const res = await extract('CCCD', [
+            'CONG HÒA XÃ HOI CHỦ NGHIA VIET NAM',
+            'Độc lập - Tự do - Hạnh phúc',
+            'CĂN CƯỚC',
+            '$6 đính đanh cá nhin tion number',
+            '079203001234',
+            nameLabel,
+            'TRẦN QUỐC BẢO',
+            dobLabel,
+            '18/05/2003 Nam 4 4',
+            'Quốc tich  Nasonasty A /',
+            '3 Viét Nam ¢',
+          ]);
+          expect(res).toMatchObject({
+            id_number: '079203001234',
+            full_name: 'TRẦN QUỐC BẢO',
+            date_of_birth: '2003-05-18',
+            nationality: 'Việt Nam',
+          });
+        }
+      });
+
+      const CARD_BACK = [
+        'Nơi cũ trú',
+        'ïece of residence. Thôn Tân Lập',
+        'Tân Hải, Hàm Tân, Bình Thuận',
+        'Nơi đăng ký khai sinh / Place of birth:',
+        'Tân Hải, Hàm Tân, Bình Thuận',
+        '= Ngày, tháng, nam cấp / Date of issue',
+        'BE ETE 12/03/2025',
+        'H— E Ngày, thang, nam hết han /Date of expiry SH ”',
+        'IE 18/05/2043 <<',
+        '— BỘ CÔNG AN/#wisrayOEEUBLIGSEOURITY 2 << S<',
+        'IDVNM2030012345079203001234<<0',
+        '0305185M4305183VNM<<<<<<<<<<<8',
+        "' TRAN<<QUOC<BAO<<<<<<<<<<<<<<",
+      ];
+
+      it('Căn cước 2024 back, real photo: machine-readable lines give number, birth date and name', async () => {
+        expect(await extract('CCCD', CARD_BACK)).toMatchObject({
+          success: true,
+          id_number: '079203001234',
+          full_name: 'TRAN QUOC BAO',
+          date_of_birth: '2003-05-18',
+          nationality: 'Việt Nam',
+          address: 'Thôn Tân Lập, Tân Hải, Hàm Tân, Bình Thuận',
+          issue_date: '2025-03-12',
+          expiry_date: '2043-05-18',
+        });
+      });
+
+      it('CCCD back: drops a machine-readable value whose check digit does not match', async () => {
+        const misread = CARD_BACK.slice(-3).map((line) => line.replace('2030012345079', '2030012395079').replace('0305185', '0805185'));
+        expect(await extract('CCCD', misread)).toMatchObject({
+          id_number: null,
+          date_of_birth: null,
+          full_name: 'TRAN QUOC BAO',
+        });
+      });
+
+      it('GPLX, real photo: "1" read as "|" in the issue date and "A1" read as "Al"', async () => {
+        const lines = (signed: string, cls: string) => [
+          '790123456789 s',
+          'E1o tên/ Full name TRẦN QUỐC BẢO',
+          '!Ngày sinh/ Date of Birth 18/05/2003',
+          'Quốc tịch/ Nationality VIỆT NAM',
+          'Noi cư trú/Address Thôn Tân Lập',
+          'X. Tân Hải, H. Hàm Tân, T. Bình Thuận',
+          signed,
+          'TUQ. GIÁM BOC SO GTVT TP.HCM',
+          cls,
+          'Có giá tri đến/Expires. Không thời hạn Ngô Văn Mẫu',
+        ];
+        for (const [signed, cls] of [
+          ['TP. Hé Chí Minh, ngay/date | 6 tháng/month 12 năm/year 2024', 'giạng/Clau Al Apa pet'],
+          ['TP. Hé Chí Minh ngày/dote Ï 6 thang/month 12năm/year 2024', '¡- Giạng/Clae Al'],
+          ['TP. Hé Chí Minh, ngày/date 16 tháng/month | 2 năm/year 2024', ';lang Claur AI VN hs'],
+          ['TP. Hồ Chi Minh, ngay/date | 6 théng/month 12 ndm/year 2024', 'Điạng/Clav. Al'],
+          ['‘hi Minh, ngay/date 1 6tháng/morith 1 2 nam/ear 2024', '¡ glạng/Cla Al'],
+        ]) {
+          expect(await extract('DRIVER_LICENSE', lines(signed, cls))).toMatchObject({
+            license_number: '790123456789',
+            full_name: 'TRẦN QUỐC BẢO',
+            date_of_birth: '2003-05-18',
+            license_class: 'A1',
+            issue_date: '2024-12-16',
+            expiry_date: null,
+            warning: null,
+          });
+        }
+        // GPLX in ngày đủ hai chữ số: còn một chữ số là đọc sót, thà để trống
+        const lostDigit = await extract(
+          'DRIVER_LICENSE',
+          lines('TP. Hồ Chí Minh, ngày/date 6 tháng/month 12 năm/year 2024', 'Hạng/Class: A1'),
+        );
+        expect(lostDigit.issue_date).toBeNull();
+        expect(lostDigit.warning).toContain('ngày cấp');
       });
 
       it('CCCD: returns null instead of a label when the value is missing', async () => {
@@ -593,6 +726,31 @@ describe('OcrService (BE3-06)', () => {
       expect(res.date_of_birth).toBe('1997-07-22');
       expect(res.expiry_date).toBe('2037-07-22');
       expect(res.warning).toBeNull();
+    });
+
+    it('loads the Tesseract worker once for many scans, and loads again after a failed load', async () => {
+      const recognize = jest.fn().mockResolvedValue({ data: { text: 'Số / No.: 079201009999', confidence: 90 } });
+      const createWorker = jest
+        .fn()
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValue({ recognize, setParameters: jest.fn() });
+      jest.doMock('tesseract.js', () => ({ createWorker }));
+
+      const service = new OcrService(makeConfigService());
+      service.setProvider(new TesseractOcrProvider('test-lang'));
+      const buffer = Buffer.alloc(512, 0xff);
+      const scan = () =>
+        service.extractDocument({
+          document_type: 'CCCD',
+          file: { buffer, originalname: 'a.jpg', mimetype: 'image/jpeg', size: buffer.length },
+        });
+
+      expect((await scan()).id_number).toBeNull();
+      expect((await scan()).id_number).toBe('079201009999');
+      await Promise.all([scan(), scan()]);
+      expect(createWorker).toHaveBeenCalledTimes(2);
+      expect(recognize).toHaveBeenCalledTimes(3);
+      jest.dontMock('tesseract.js');
     });
 
     it('TesseractOcrProvider rejects non-http(s) image URLs safely with warning', async () => {

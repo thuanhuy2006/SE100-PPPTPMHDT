@@ -138,6 +138,7 @@ export function normalizeLicenseClass(raw?: string | null): LicenseClass | null 
   const upper = String(raw)
     .toUpperCase()
     .replace(/HẠNG|HANG|CLASS|GPLX|:/g, ' ')
+    .replace(/\bA[LI|](?!\w)/, 'A1') // OCR hay đọc số 1 thành chữ l, I hoặc dấu |
     .trim();
 
   if (/\b(INTERNATIONAL|IDP|IAA|QUỐC\s*TẾ|QUOC\s*TE)\b/.test(upper)) {
@@ -168,7 +169,7 @@ type OcrLabelField =
 // một nửa vẫn nhận ra trường. Nguồn: GPLX (TT 35/2024/TT-BGTVT mẫu 01, TT 12/2025/TT-BCA), CCCD gắn chip
 // (TT 06/2021/TT-BCA), thẻ Căn cước (TT 16/2024/TT-BCA), hộ chiếu Việt Nam.
 const OCR_LABELS: ReadonlyArray<readonly [OcrLabelField, RegExp]> = [
-  ['name', /\b(?:ho\W{1,3}chu ?dem ?va ?ten ?khai ?sinh|ho ?(?:va ?)?ten|full ?name|surname ?\/ ?given ?names?)\b/g],
+  ['name', /\b(?:ho[^\w\n]{1,3}chu ?dem ?va ?ten(?: ?khai ?sinh)?|ho ?(?:va ?)?ten|full ?name|surname ?\/ ?given ?names?)\b/g],
   ['surname', /\b(?:ho ?\/ ?)?surname\b/g],
   ['given_names', /\b(?:chu ?dem ?va ?ten|given ?names?)\b/g],
   [
@@ -187,9 +188,12 @@ const OCR_LABELS: ReadonlyArray<readonly [OcrLabelField, RegExp]> = [
   ],
   ['sex', /\b(?:gioi ?tinh|sex)\b/g],
   ['nationality', /\b(?:quoc ?tich|nationality)\b/g],
-  ['address', /\b(?:noi ?(?:thuong|cu) ?tru|place ?of ?residence|address)\b/g],
+  [
+    'address',
+    /\b(?:noi ?(?:thuong|cu) ?tru\W{1,4}[^\n:]{0,8} of ?residence|noi ?(?:thuong|cu) ?tru|(?:place ?of ?)?\w{0,2}esidence|address)\b/g,
+  ],
   // "hang" không dấu trùng tên phố "Hàng ...", nên chỉ nhận khi theo sau là dấu phân cách hoặc hạng bằng
-  ['license_class', /\b(?:hang(?= ?(?:[/:.|]|class|[a-d][1-4]?\b))|class\b)/g],
+  ['license_class', /\b(?:hang(?= ?(?:[/:.|]|class|[a-d][1-4]?\b))|class\b|cla\w{0,2}(?=\W{1,3}a[12il|]?(?!\w)))/g],
   [
     'other',
     /\b(?:que ?quan|place ?of ?(?:origin|birth|issue)|noi ?(?:dang ?ky ?khai ?)?sinh|noi ?cap|co ?quan ?cap|issuing ?authority)\b/g,
@@ -197,7 +201,12 @@ const OCR_LABELS: ReadonlyArray<readonly [OcrLabelField, RegExp]> = [
 ];
 
 // Dòng ngày ký trên GPLX không có nhãn riêng: "TP. Hồ Chí Minh, ngày/date 10 tháng/month 01 năm/year 2020"
-const OCR_SIGNED_DATE_LINE = /^[^\n]*?\b(?:ngay ?\/ ?date\b(?! ?of)|(?:ngay|date) ?\d{1,2} ?(?:thang|month))[^\n]*/gm;
+const OCR_SIGNED_DATE_LINE = /^[^\n]*?\b(?:ngay ?\/ ?date\b(?! ?of)|(?:ngay|date) ?\d{1,2} ?(?:thang|month)|\/ ?(?:mo\w{2,4}|y?ear) ?\d)[^\n]*/gm;
+
+// Cùng dòng đó khi chữ nhãn đọc sai và số 1 thành dấu | hoặc chữ i, l: "ngay/date | 6 théng/month 12 nim/year 2024".
+// Thẻ in ngày và tháng đủ hai chữ số nên phải thấy đủ hai; thiếu một thì để trống còn hơn điền sai ngày.
+const OCR_SIGNED_DATE =
+  /([\d|!il]) ?(\d) ?th\w{2,3} ?\/ ?mo\w{2,4} ?([\d|!il]) ?(\d) ?[a-z]{2,3} ?\/ ?[a-z]{3,4} ?(\d{4})(?!\d)/;
 
 const OCR_DATE_TOKEN =
   /(?<!\d)(?:\d ?\d? ?[./-] ?\d ?\d? ?[./-] ?\d ?\d ?\d ?\d|\d{4}[./-]\d{1,2}[./-]\d{1,2}|\d{1,2} [a-z]{3} \d{4}|\d{1,2} ?(?:thang|month)[^\d\n]{0,10}\d{1,2} ?(?:nam|year)[^\d\n]{0,8}\d{4})(?!\d)/g;
@@ -253,6 +262,40 @@ function readLabelledValues(text: string): OcrLabelledValue[] {
   return values;
 }
 
+/** Số kiểm tra trên dòng mã của giấy tờ (ICAO 9303): trọng số 7-3-1, lấy hàng đơn vị. */
+function matchesCheckDigit(digits: string, check: string): boolean {
+  const sum = [...digits].reduce((total, digit, i) => total + Number(digit) * [7, 3, 1][i % 3], 0);
+  return sum % 10 === Number(check);
+}
+
+/** Số định danh 12 số tự chứa năm sinh: số thứ 4 là thế kỷ và giới tính, số thứ 5-6 là hai số cuối của năm. */
+function birthYearOfIdNumber(idNumber: string | null): string | null {
+  if (!idNumber || idNumber.length !== 12) return null;
+  return `${19 + Math.floor(Number(idNumber[3]) / 2)}${idNumber.slice(4, 6)}`;
+}
+
+/** Ba dòng mã ở mặt sau CCCD gắn chip và thẻ Căn cước. Số nào không khớp số kiểm tra thì bỏ, vì chắc chắn đọc sai. */
+function readIdCardCode(text: string): { id_number: string | null; date_of_birth: string | null; full_name: string | null } {
+  const code = text.replace(/ /g, '');
+  const number = code.match(/VNM(\d{9})(\d)(\d{12})/);
+  const id_number =
+    number && matchesCheckDigit(number[1], number[2]) && number[3].endsWith(number[1]) ? number[3] : null;
+
+  const birth = code.match(/(\d{2})(\d{2})(\d{2})(\d)[MF]\d/);
+  let date_of_birth: string | null = null;
+  if (birth && matchesCheckDigit(birth.slice(1, 4).join(''), birth[4])) {
+    const year =
+      birthYearOfIdNumber(id_number) ?? `${Number(birth[1]) > new Date().getFullYear() % 100 ? 19 : 20}${birth[1]}`;
+    date_of_birth = normalizeOcrDate(`${year}-${birth[2]}-${birth[3]}`);
+  }
+
+  const name = code.match(/^\W*([A-Z]+)<<([A-Z]+(?:<[A-Z]+)*)(?:<<|$)/m);
+  return { id_number, date_of_birth, full_name: name ? `${name[1]} ${name[2].replace(/</g, ' ')}` : null };
+}
+
+// Họ tên trên giấy tờ in hoa toàn bộ, nhờ vậy tách được khỏi phần nhãn đọc sai còn sót lại
+const OCR_UPPERCASE_NAME = /(?<!\p{L})\p{Lu}+(?: \p{Lu}+)+(?!\p{L})/u;
+
 /**
  * Parses unstructured OCR text lines from Vietnamese CCCD, Passport, or Driver License.
  * Trường không đọc được trả null, không trả chữ của nhãn. Ngày đã ở dạng YYYY-MM-DD.
@@ -283,7 +326,8 @@ export function parseRawOcrText(documentType: OcrDocumentType, rawText: string):
 
   const readDate = (field: OcrLabelField): string | null => {
     for (const { fields, lines } of valuesOf(field)) {
-      const dates = (foldVietnamese(lines.slice(0, 3).join('\n')).match(OCR_DATE_TOKEN) ?? [])
+      const folded = foldVietnamese(lines.slice(0, 3).join('\n')).replace(/(?<!\d)\d ?(?=th\w{2,3} ?\/ ?mo)/g, '');
+      const dates = (folded.match(OCR_DATE_TOKEN) ?? [])
         .map((token) => normalizeOcrDate(token))
         .filter(Boolean);
       // Hai nhãn ngày cùng hàng mà chỉ đọc được một ngày thì không biết là ngày nào: để trống
@@ -318,12 +362,23 @@ export function parseRawOcrText(documentType: OcrDocumentType, rawText: string):
 
   const surname = readText('surname');
   const givenNames = readText('given_names');
-  const full_name = readText('name') ?? (surname && givenNames ? `${surname} ${givenNames}` : null);
+  // Ảnh được đọc hai lần nên có thể thấy tên hai lần: OCR hay làm rơi dấu, nên giữ bản nhiều dấu nhất
+  const labelledNames = valuesOf('name')
+    .flatMap((v) => v.lines.slice(0, 2))
+    .flatMap((line) => line.match(OCR_UPPERCASE_NAME)?.[0] ?? []);
+  const labelledName = labelledNames
+    .filter((name) => foldVietnamese(name) === foldVietnamese(labelledNames[0]))
+    .sort((a, b) => b.normalize('NFD').length - a.normalize('NFD').length || Number(/Đ/.test(b)) - Number(/Đ/.test(a)))[0];
+  const full_name = labelledName ?? readText('name') ?? (surname && givenNames ? `${surname} ${givenNames}` : null);
   const date_of_birth = readDate('date_of_birth');
   // Hộ chiếu in "VIỆT NAM / VIETNAMESE"
   const nationality = readText('nationality')?.split('/')[0].trim() || null;
   const address = readAddress();
-  const issue_date = readDate('issue_date');
+  const signed = foldVietnamese(text).match(OCR_SIGNED_DATE);
+  const signedDate = signed?.map((part) => part.replace(/[|!il]/, '1'));
+  const issue_date =
+    (signedDate && normalizeOcrDate(`${signedDate[1]}${signedDate[2]}/${signedDate[3]}${signedDate[4]}/${signedDate[5]}`)) ??
+    readDate('issue_date');
   const expiry_date = readDate('expiry_date');
 
   if (documentType === 'DRIVER_LICENSE') {
@@ -350,13 +405,25 @@ export function parseRawOcrText(documentType: OcrDocumentType, rawText: string):
     };
   }
 
-  // CCCD
-  const id_number = readCode('number', /\b\d{9,12}\b/, /\b\d{12}\b/);
+  // CCCD: mặt sau có dòng mã kèm số kiểm tra, đáng tin hơn chữ in trên nền hoa văn
+  const code = readIdCardCode(text);
+  const id_number = code.id_number ?? readCode('number', /\b\d{9,12}\b/, /\b\d{12}\b/);
+  // Mất hẳn nhãn họ tên: tên là dòng in hoa đầu tiên bên dưới số định danh
+  const nameBelowNumber =
+    id_number && !code.id_number
+      ? text.slice(text.indexOf(id_number) + id_number.length).match(OCR_UPPERCASE_NAME)?.[0]
+      : null;
+  // Mất nhãn ngày sinh: lấy ngày có năm trùng với năm sinh nằm trong số định danh
+  const birthYear = birthYearOfIdNumber(id_number);
+  const birthDateByYear = (foldVietnamese(text).match(OCR_DATE_TOKEN) ?? [])
+    .map((token) => normalizeOcrDate(token))
+    .find((date) => birthYear && date?.startsWith(birthYear));
   return {
-    full_name,
+    full_name: full_name ?? code.full_name ?? nameBelowNumber ?? null,
     id_number,
-    date_of_birth,
-    nationality: nationality || (id_number ? 'Việt Nam' : null),
+    date_of_birth: code.date_of_birth ?? date_of_birth ?? birthDateByYear ?? null,
+    // CCCD chỉ cấp cho công dân Việt Nam, nên không lấy chữ OCR đọc được: hay dính nhãn và hoa văn nền
+    nationality: 'Việt Nam',
     address,
     issue_date,
     expiry_date,
@@ -562,6 +629,9 @@ function decodeImageBase64(imageBase64: string): { buffer: Buffer; mimetype: str
   return { buffer: stripped ? Buffer.from(stripped, 'base64') : Buffer.alloc(0), mimetype };
 }
 
+// Quá thời gian này thì báo nhập tay, không để màn hình quét treo mãi
+const FPT_AI_TIMEOUT_MS = 20_000;
+
 const FPT_AI_ENDPOINTS: Record<OcrDocumentType, string> = {
   CCCD: 'idr/vnm',
   DRIVER_LICENSE: 'dlr/vnm',
@@ -640,6 +710,7 @@ export class FptAiOcrProvider implements OcrProvider {
       method: 'POST',
       headers: { 'api-key': this.apiKey },
       body: form,
+      signal: AbortSignal.timeout(FPT_AI_TIMEOUT_MS),
     });
     if (!res.ok) {
       throw new Error(`FPT.AI Vision API responded ${res.status}`);
@@ -692,7 +763,7 @@ export class FptAiOcrProvider implements OcrProvider {
       full_name: cleanProviderField(record.name),
       id_number: idNumber,
       date_of_birth: cleanProviderField(record.dob),
-      nationality: cleanProviderField(record.nationality) || (idNumber ? 'Việt Nam' : null),
+      nationality: idNumber || cleanProviderField(record.name) ? 'Việt Nam' : null,
       address: cleanProviderField(record.address ?? record.home),
       issue_date: cleanProviderField(record.issue_date ?? record.doi),
       expiry_date: cleanProviderField(record.doe ?? record.expiry_date),
@@ -784,13 +855,31 @@ export type TesseractRecognizeFn = (
   langs: string,
 ) => Promise<{ text: string; confidence: number }>;
 
+// Nạp bộ nhận dạng tốn thời gian ở mỗi lần quét, nên giữ lại dùng chung; các ảnh gửi cùng lúc tự xếp hàng.
+const tesseractWorkers = new Map<string, Promise<any>>();
+
+function getTesseractWorker(langs: string): Promise<any> {
+  let worker = tesseractWorkers.get(langs);
+  if (!worker) {
+    worker = import('tesseract.js').then(async (mod: any) => {
+      const loaded = await (mod.createWorker ?? mod.default.createWorker)(langs);
+      // Mặc định của thư viện coi cả ảnh là một khối chữ; thẻ có nhiều cột nên để nó tự chia bố cục
+      await loaded.setParameters({ tessedit_pageseg_mode: '3' });
+      return loaded;
+    });
+    tesseractWorkers.set(langs, worker);
+    // Nạp hỏng (ví dụ mất mạng khi tải dữ liệu tiếng Việt) thì lần quét sau phải nạp lại được
+    worker.catch(() => tesseractWorkers.delete(langs));
+  }
+  return worker;
+}
+
 async function defaultTesseractRecognize(
   image: Buffer,
   langs: string,
 ): Promise<{ text: string; confidence: number }> {
-  const mod: any = await import('tesseract.js');
-  const recognize = mod.recognize ?? mod.default?.recognize;
-  const result = await recognize(image, langs);
+  const worker = await getTesseractWorker(langs);
+  const result = await worker.recognize(image);
   return {
     text: result?.data?.text || '',
     confidence: Math.max(0, Math.min(1, Number(result?.data?.confidence ?? 0) / 100)),
@@ -824,7 +913,7 @@ export class TesseractOcrProvider implements OcrProvider {
       parsed.license_class,
     ].filter(Boolean).length;
 
-    if (extractedCount === 0) {
+    if (extractedCount === 0 && !parsed.address && !parsed.issue_date) {
       return {
         provider: this.name,
         confidence: 0.15,
