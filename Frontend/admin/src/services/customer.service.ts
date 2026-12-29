@@ -80,7 +80,7 @@ export async function extractCustomerOcr(
   documentType: OcrExtractRequestDto['document_type'],
   file: File,
 ): Promise<OcrExtractResponse> {
-  const { text, photo } = await readDocumentPhoto(file);
+  const { text, photo } = await readDocumentPhoto(file, documentType);
   const form = new FormData();
   form.append('document_type', documentType);
   form.append('file', photo, 'giay-to.jpg');

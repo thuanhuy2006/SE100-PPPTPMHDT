@@ -245,7 +245,7 @@ export async function extractDocumentOcr(
   file: File,
   documentType: OcrDocumentType,
 ): Promise<OcrExtractResponse> {
-  const { text, photo } = await readDocumentPhoto(file);
+  const { text, photo } = await readDocumentPhoto(file, documentType);
   const form = new FormData();
   form.append('file', photo, 'giay-to.jpg');
   form.append('document_type', documentType);
