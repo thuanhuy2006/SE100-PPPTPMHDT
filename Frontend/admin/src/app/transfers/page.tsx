@@ -16,6 +16,7 @@ import { fetchBranches } from '@/services/branch.service';
 import { AlertBanner } from '@/components/AlertBanner';
 import { TRANSFER_STATUS_META, StatusBadge } from '@/lib/labels';
 import type { TransferOrder, Branch } from '@shared/types';
+import { useLiveRefresh } from '@/lib/realtime';
 
 export default function TransfersListPage() {
   const [transfers, setTransfers] = useState<TransferOrder[]>([]);
@@ -23,8 +24,8 @@ export default function TransfersListPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadData = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [orderList, branchList] = await Promise.all([
         fetchTransferOrders(),
@@ -35,7 +36,7 @@ export default function TransfersListPage() {
       setBranches(branchList || []);
       setLoadError(null);
     } catch (err: any) {
-      setLoadError(err.message || 'Lỗi không xác định');
+      if (!silent) setLoadError(err.message || 'Lỗi không xác định');
     } finally {
       setLoading(false);
     }
@@ -44,6 +45,8 @@ export default function TransfersListPage() {
   useEffect(() => {
     loadData();
   }, []);
+
+  useLiveRefresh(['transfers'], () => loadData(true));
 
   const getBranchName = (branchId: string) => {
     const b = branches.find((item) => item.branch_id === branchId);
@@ -65,7 +68,7 @@ export default function TransfersListPage() {
 
         <div className="flex items-center gap-2.5">
           <button
-            onClick={loadData}
+            onClick={() => loadData()}
             disabled={loading}
             className="h-10 px-3 rounded-md bg-canvas border border-hairline hover:bg-surface-soft text-ink text-sm font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
           >
@@ -113,7 +116,7 @@ export default function TransfersListPage() {
                       action={
                         <button
                           type="button"
-                          onClick={loadData}
+                          onClick={() => loadData()}
                           className="h-8 px-3 rounded-sm border border-danger-border bg-canvas text-danger text-xs font-medium"
                         >
                           Thử lại

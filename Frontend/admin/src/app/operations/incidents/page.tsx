@@ -4,7 +4,7 @@
  * [FE-ADMIN-08] Bien ban su co trong thoi gian thue
  * Lap bien ban tu hop dong dang thue, dinh kem anh, muc do, ben loi va 4 huong xu ly.
  */
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertOctagon,
   Plus,
@@ -49,6 +49,7 @@ import RowActionMenu from '@/components/RowActionMenu';
 import { useToast } from '@/components/ToastProvider';
 import NumberInput from '@/components/NumberInput';
 import { MAX_MONEY, MAX_ODOMETER, toLocalInput } from '@/lib/input-rules';
+import { useLiveRefresh } from '@/lib/realtime';
 
 const SEVERITY_META: Record<IncidentSeverity, { label: string; className: string; dotClass: string }> = {
   LOW: { label: 'Nhẹ', className: 'bg-slate-100 text-slate-700 border-slate-300', dotClass: 'bg-slate-400' },
@@ -168,14 +169,18 @@ export default function IncidentsPage() {
   const [deleteTarget, setDeleteTarget] = useState<IncidentReport | null>(null);
   const [previewPhoto, setPreviewPhoto] = useState<string | null>(null);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  /** Lần tải mới nhất; kết quả của lần tải cũ hơn (vd. bộ lọc trước) bị bỏ. */
+  const latestLoad = useRef(0);
+  const loadData = useCallback(async (silent = false) => {
+    const load = ++latestLoad.current;
+    if (!silent) setLoading(true);
     try {
-      setIncidents(await fetchIncidents(statusFilter === 'ALL' ? {} : { status: statusFilter }));
+      const list = await fetchIncidents(statusFilter === 'ALL' ? {} : { status: statusFilter });
+      if (load === latestLoad.current) setIncidents(list);
     } catch (err: any) {
-      toast.error('Không tải được biên bản sự cố', err.message);
+      if (!silent) toast.error('Không tải được biên bản sự cố', err.message);
     } finally {
-      setLoading(false);
+      if (load === latestLoad.current) setLoading(false);
     }
     // toast khong on dinh giua cac lan render -> khong dua vao deps
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -184,6 +189,8 @@ export default function IncidentsPage() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useLiveRefresh(['incidents'], () => loadData(true));
 
   const loadActiveRentals = async () => {
     const [checkedOut, processing] = await Promise.all([
@@ -502,7 +509,7 @@ export default function IncidentsPage() {
             Lập biên bản
           </button>
           <button
-            onClick={loadData}
+            onClick={() => loadData()}
             disabled={loading}
             className="h-10 px-3 rounded-md bg-canvas border border-hairline hover:bg-surface-soft text-ink text-sm font-medium inline-flex items-center gap-1.5"
           >

@@ -27,6 +27,7 @@ import type {
   SchedulerAlertsSummary,
   Vehicle,
 } from '@shared/types';
+import { useLiveRefresh } from '@/lib/realtime';
 
 const DAY_MS = 86_400_000;
 const ALERT_ROWS_SHOWN = 4;
@@ -148,7 +149,7 @@ export default function AdminDashboardPage() {
   const [alertsError, setAlertsError] = useState<string | null>(null);
   const [canSeeAlerts, setCanSeeAlerts] = useState(false);
 
-  const loadAlerts = async () => {
+  const loadAlerts = async (silent = false) => {
     // Backend không cho STAFF xem
     const allowed = ['ADMIN', 'MANAGER'].includes(getAdminUser()?.role);
     setCanSeeAlerts(allowed);
@@ -157,13 +158,14 @@ export default function AdminDashboardPage() {
       setAlerts(await fetchSchedulerAlerts());
       setAlertsError(null);
     } catch (err: any) {
+      if (silent) return;
       setAlerts(null);
       setAlertsError(err.message || 'Lỗi không xác định');
     }
   };
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadData = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [summaryData, branchList, agreements] = await Promise.all([
         fetchDashboardSummary(),
@@ -186,20 +188,19 @@ export default function AdminDashboardPage() {
         })),
       );
     } catch (err: any) {
-      setLoadError(err.message || 'Lỗi không xác định');
+      if (!silent) setLoadError(err.message || 'Lỗi không xác định');
     } finally {
       setLoading(false);
     }
   };
 
-  const refresh = () => {
-    loadData();
-    loadAlerts();
-  };
+  const refresh = (silent = false) => Promise.all([loadData(silent), loadAlerts(silent)]);
 
   useEffect(() => {
     refresh();
   }, []);
+
+  useLiveRefresh(['rentals', 'payments', 'vehicles', 'transfers', 'branches'], () => refresh(true));
 
   const alertCards = alerts ? buildAlertCards(alerts, branches, activeAgreements) : [];
 
@@ -223,7 +224,7 @@ export default function AdminDashboardPage() {
 
         <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={refresh}
+            onClick={() => refresh()}
             disabled={loading}
             className="h-10 px-3 rounded-md bg-canvas border border-hairline hover:bg-surface-soft text-ink text-sm font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
           >

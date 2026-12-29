@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw, DollarSign, CreditCard, Wallet, Undo2, HandCoins, X } from 'lucide-react';
 import {
   fetchPaymentTransactions,
@@ -19,6 +19,7 @@ import {
   StatusBadge,
 } from '@/lib/labels';
 import type { PaymentTransaction, PaymentMethod, TransactionType } from '@shared/types';
+import { useLiveRefresh } from '@/lib/realtime';
 
 const sumSigned = (list: PaymentTransaction[]) =>
   list.reduce((sum, t) => sum + signedTransactionAmount(t), 0);
@@ -51,9 +52,14 @@ export default function FinanceTransactionsPage() {
     setCanManage(role === 'ADMIN' || role === 'MANAGER');
   }, []);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
+  /** Lần tải mới nhất; kết quả của lần tải cũ hơn (vd. bộ lọc trước) bị bỏ. */
+  const latestLoad = useRef(0);
+  const loadData = useCallback(async (silent = false) => {
+    const load = ++latestLoad.current;
+    if (!silent) {
+      setLoading(true);
+      setLoadError(null);
+    }
     try {
       const list = await fetchPaymentTransactions({
         paymentMethod: methodFilter === 'ALL' ? undefined : methodFilter,
@@ -62,17 +68,21 @@ export default function FinanceTransactionsPage() {
         startDate: startDate || undefined,
         endDate: endDate || undefined,
       });
+      if (load !== latestLoad.current) return;
       setTransactions(list || []);
+      setLoadError(null);
     } catch (err: any) {
-      setLoadError(err?.message || 'Không tải được nhật ký giao dịch');
+      if (!silent && load === latestLoad.current) setLoadError(err?.message || 'Không tải được nhật ký giao dịch');
     } finally {
-      setLoading(false);
+      if (load === latestLoad.current) setLoading(false);
     }
   }, [methodFilter, typeFilter, pendingRefundsOnly, startDate, endDate]);
 
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useLiveRefresh(['payments'], () => loadData(true));
 
   // Giao dich goc da bi dao (co dong REVERSAL tro toi)
   const reversedIds = new Set(
@@ -130,7 +140,7 @@ export default function FinanceTransactionsPage() {
           </p>
         </div>
         <button
-          onClick={loadData}
+          onClick={() => loadData()}
           className="h-10 px-3 rounded-md bg-canvas border border-hairline hover:bg-surface-soft text-ink text-sm font-medium inline-flex items-center gap-1.5"
         >
           <RefreshCw className={`w-4 h-4 text-muted ${loading ? 'animate-spin' : ''}`} />

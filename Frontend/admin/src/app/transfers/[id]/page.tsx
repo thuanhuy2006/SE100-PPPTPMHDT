@@ -43,6 +43,7 @@ import {
   plateChars,
 } from '@/lib/input-rules';
 import type { TransferOrder, UpdateTransferOrderDto } from '@shared/types';
+import { useLiveRefresh } from '@/lib/realtime';
 
 /** ISO -> giá trị cho input datetime-local (giờ máy người dùng) */
 function toLocalInput(iso?: string | null): string {
@@ -86,9 +87,11 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
   const [missingMap, setMissingMap] = useState<Record<string, boolean>>({});
   const [missingNote, setMissingNote] = useState('');
 
-  const loadOrder = async () => {
-    setLoading(true);
-    setErrorMsg(null);
+  const loadOrder = async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setErrorMsg(null);
+    }
     try {
       const data = await fetchTransferOrderById(params.id);
       setOrder(data);
@@ -97,9 +100,11 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
         initialOdos[item.vehicle_id] =
           item.odometer_at_dispatch ?? item.vehicle?.odometer ?? 1000;
       }
-      setOdoInputs(initialOdos);
+      // Lệnh chưa sang bước khác thì giữ số ODO đang nhập dở
+      const sameStep = silent && data.status === order?.status;
+      setOdoInputs((prev) => (sameStep ? { ...initialOdos, ...prev } : initialOdos));
     } catch (err: any) {
-      setErrorMsg(err.message || 'Không thể tải thông tin lệnh điều chuyển.');
+      if (!silent) setErrorMsg(err.message || 'Không thể tải thông tin lệnh điều chuyển.');
     } finally {
       setLoading(false);
     }
@@ -108,6 +113,8 @@ export default function TransferDetailPage({ params }: { params: { id: string } 
   useEffect(() => {
     loadOrder();
   }, [params.id]);
+
+  useLiveRefresh(['transfers'], () => loadOrder(true), processing || !order);
 
   const showSuccess = (msg: string) => {
     setActionSuccess(msg);

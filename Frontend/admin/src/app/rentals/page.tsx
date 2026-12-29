@@ -1,6 +1,6 @@
 'use client';
 
-import React, { Suspense, useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
@@ -50,6 +50,7 @@ import type {
   CancelReason,
   Vehicle,
 } from '@shared/types';
+import { useLiveRefresh } from '@/lib/realtime';
 
 const STATUS_TABS: { label: string; value?: AgreementStatus }[] = [
   { label: 'Tất cả đơn' },
@@ -285,22 +286,28 @@ function RentalsContent() {
     setCancelTarget(ag);
   };
 
-  const loadAgreements = async () => {
-    setLoading(true);
+  /** Lần tải mới nhất; kết quả của lần tải cũ hơn (vd. bộ lọc trước) bị bỏ. */
+  const latestLoad = useRef(0);
+  const loadAgreements = async (silent = false) => {
+    const load = ++latestLoad.current;
+    if (!silent) setLoading(true);
     try {
       const data = await fetchRentalAgreements(activeTab ? { status: activeTab } : undefined);
+      if (load !== latestLoad.current) return;
       setAgreements(data || []);
       setLoadError(null);
     } catch (err: any) {
-      setLoadError(err.message || 'Lỗi không xác định');
+      if (!silent && load === latestLoad.current) setLoadError(err.message || 'Lỗi không xác định');
     } finally {
-      setLoading(false);
+      if (load === latestLoad.current) setLoading(false);
     }
   };
 
   useEffect(() => {
     loadAgreements();
   }, [activeTab]);
+
+  useLiveRefresh(['rentals'], () => loadAgreements(true));
 
   const loadVehiclesForAssignItem = async (agreement: RentalAgreement, itemId: string) => {
     setSelectedAssignItemId(itemId);
@@ -385,7 +392,7 @@ function RentalsContent() {
 
         <div className="flex items-center gap-2.5">
           <button
-            onClick={loadAgreements}
+            onClick={() => loadAgreements()}
             disabled={loading}
             className="h-10 px-3 rounded-md bg-canvas border border-hairline hover:bg-surface-soft text-ink text-sm font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
             title="Làm mới danh sách"
@@ -492,7 +499,7 @@ function RentalsContent() {
                       action={
                         <button
                           type="button"
-                          onClick={loadAgreements}
+                          onClick={() => loadAgreements()}
                           className="h-8 px-3 rounded-sm border border-danger-border bg-canvas text-danger text-xs font-medium"
                         >
                           Thử lại

@@ -40,6 +40,7 @@ import type {
   RentalAgreementItem,
   TransactionStatus,
 } from '@shared/types';
+import { useLiveRefresh } from '@/lib/realtime';
 
 interface VnpayPayment {
   transactionId: string;
@@ -147,6 +148,13 @@ export default function CheckoutWizardPage() {
     // Chỉ chạy một lần lúc mở trang
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Chỉ làm mới danh sách chờ giao, không đụng hợp đồng đang làm dở
+  useLiveRefresh(['rentals'], () =>
+    fetchRentalAgreements({ status: 'CONFIRMED' })
+      .then((list) => setReadyAgreements(list || []))
+      .catch(() => undefined),
+  );
 
   const resetSignatures = () => {
     setStaffSignature(null);
