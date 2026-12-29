@@ -8,6 +8,7 @@ import { AlertBanner } from '@/components/AlertBanner';
 import { useToast } from '@/components/ToastProvider';
 import NumberInput from '@/components/NumberInput';
 import type { SystemSettings } from '@shared/types';
+import { useLiveRefresh } from '@/lib/realtime';
 
 type SettingKey = Exclude<keyof SystemSettings, 'updated_at'>;
 
@@ -108,6 +109,13 @@ export default function SystemSettingsPage() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  // Đang sửa dở thì không thay số trên form; lưu trùng lúc người khác sửa đã có cảnh báo 409
+  useLiveRefresh(
+    ['settings'],
+    async () => show(await fetchSystemSettings()),
+    loading || saving || Object.keys(draft).length > 0,
+  );
 
   const changed = settings
     ? SETTING_FIELDS.filter(({ key }) => draft[key] !== undefined && Number(draft[key]) !== settings[key])

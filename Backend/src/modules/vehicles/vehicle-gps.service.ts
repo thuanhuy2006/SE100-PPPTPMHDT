@@ -16,6 +16,7 @@ import {
   BranchScopedUser,
   resolveScopedBranchId,
 } from '../../core/auth/branch-scope.helper';
+import { publishChange } from '../../core/realtime/realtime-hub';
 
 const GPS_BRANCH_DENIED = 'Bạn không có quyền xem hoặc cập nhật định vị xe thuộc chi nhánh khác';
 
@@ -181,6 +182,10 @@ export class VehicleGpsService {
     if (error || !data) {
       throw new BadRequestException(error?.message || 'Không thể ghi nhận tín hiệu GPS');
     }
+    // Vị trí bình thường do trang GPS tự làm mới định kỳ, chỉ báo ngay khi xe ra khỏi vùng
+    if (gpsStatus !== 'ONLINE') {
+      void publishChange(client, [{ table: 'vehicle_gps', match: { vehicle_id: vehicleId } }]);
+    }
 
     return this.normalizeRow(data);
   }
@@ -213,6 +218,9 @@ export class VehicleGpsService {
     if (error || !data) {
       throw new BadRequestException(error?.message || 'Không thể cập nhật trạng thái GPS');
     }
+    void publishChange(this.supabaseService.getClient(), [
+      { table: 'vehicle_gps', match: { vehicle_id: vehicleId } },
+    ]);
 
     return this.normalizeRow(data);
   }
@@ -260,6 +268,7 @@ export class VehicleGpsService {
       this.logger.error(`Error marking SIGNAL_LOST vehicles: ${updateError.message}`);
       return [];
     }
+    void publishChange(client, [{ table: 'vehicle_gps', match: { vehicle_id: { in: vehicleIds } } }]);
 
     this.logger.warn(`[GPS] Marked ${vehicleIds.length} vehicle(s) as SIGNAL_LOST.`);
     return vehicleIds;

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import {
   fetchFinanceReport,
@@ -10,6 +10,7 @@ import {
 import { fetchBranches } from '@/services/branch.service';
 import { getAdminUser, getLockedBranchId } from '@/services/api-client';
 import type { Branch, FinanceReportResponse, OperationsReportResponse } from '@shared/types';
+import { useLiveRefresh } from '@/lib/realtime';
 
 /**
  * [FE-ADMIN-09] Tab Vận hành & Tài chính của trang Báo cáo, lọc theo ngày và chi nhánh.
@@ -66,26 +67,40 @@ export default function DetailedReports({ tab }: { tab: 'operations' | 'finance'
       .catch(() => setBranches([]));
   }, []);
 
-  const load = useCallback(async () => {
+  /** Lần tải mới nhất; kết quả của lần tải cũ hơn (vd. bộ lọc trước) bị bỏ. */
+  const latestLoad = useRef(0);
+  const load = useCallback(async (silent = false) => {
     if (filters.startDate && filters.endDate && filters.startDate > filters.endDate) {
       setErrorMsg('Ngày bắt đầu phải trước hoặc bằng ngày kết thúc.');
       return;
     }
-    setLoading(true);
-    setErrorMsg(null);
+    const current = ++latestLoad.current;
+    if (!silent) {
+      setLoading(true);
+      setErrorMsg(null);
+    }
     try {
-      if (tab === 'operations') setOps(await fetchOperationsReport(filters));
-      else setFin(await fetchFinanceReport(filters));
+      if (tab === 'operations') {
+        const report = await fetchOperationsReport(filters);
+        if (current === latestLoad.current) setOps(report);
+      } else {
+        const report = await fetchFinanceReport(filters);
+        if (current === latestLoad.current) setFin(report);
+      }
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Không tải được báo cáo.');
+      if (!silent && current === latestLoad.current) {
+        setErrorMsg(err instanceof Error ? err.message : 'Không tải được báo cáo.');
+      }
     } finally {
-      setLoading(false);
+      if (current === latestLoad.current) setLoading(false);
     }
   }, [tab, filters]);
 
   useEffect(() => {
     load();
   }, [load]);
+
+  useLiveRefresh(['rentals', 'payments', 'debts', 'incidents', 'vehicles'], () => load(true));
 
   return (
     <div className="space-y-5">
@@ -126,7 +141,7 @@ export default function DetailedReports({ tab }: { tab: 'operations' | 'finance'
           </select>
         </label>
         <button
-          onClick={load}
+          onClick={() => load()}
           disabled={loading}
           className="h-9 px-3 rounded-md bg-canvas border border-hairline hover:bg-surface-soft text-ink text-xs font-medium inline-flex items-center gap-1.5"
         >

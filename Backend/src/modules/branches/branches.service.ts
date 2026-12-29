@@ -10,6 +10,7 @@ import { SupabaseService } from '../../core/supabase/supabase.service';
 import { pgrstQuote } from '../../core/supabase/postgrest-filter';
 import { CreateBranchDto } from './dto/create-branch.dto';
 import { UpdateBranchDto } from './dto/update-branch.dto';
+import { publishChange } from '../../core/realtime/realtime-hub';
 
 @Injectable()
 export class BranchesService {
@@ -81,6 +82,7 @@ export class BranchesService {
     if (error || !data) {
       throw new BadRequestException(`Không thể tạo chi nhánh: ${error?.message || 'Lỗi không xác định'}`);
     }
+    void publishChange(client, [{ table: 'branches' }]);
 
     return data;
   }
@@ -102,6 +104,7 @@ export class BranchesService {
     if (error || !data) {
       throw new BadRequestException(`Không thể cập nhật chi nhánh: ${error?.message || 'Lỗi không xác định'}`);
     }
+    void publishChange(client, [{ table: 'branches' }]);
 
     return data;
   }
@@ -149,6 +152,7 @@ export class BranchesService {
     if (error || !data) {
       throw new BadRequestException(`Không thể ngưng hoạt động chi nhánh: ${error?.message || 'Lỗi không xác định'}`);
     }
+    void publishChange(client, [{ table: 'branches' }]);
 
     return {
       success: true,

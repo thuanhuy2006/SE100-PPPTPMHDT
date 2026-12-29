@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Search,
   RefreshCw,
@@ -59,6 +59,7 @@ import type {
   MaintenanceRecord,
   UserRole,
 } from '@shared/types';
+import { useLiveRefresh } from '@/lib/realtime';
 
 const MAINTENANCE_STATUS_META: Record<MaintenanceRecord['status'], { label: string; className: string; dotClass: string }> = {
   IN_PROGRESS: { label: 'Đang ở gara', className: 'bg-rose-50 text-rose-700 border-rose-200', dotClass: 'bg-rose-500' },
@@ -147,32 +148,43 @@ export default function FleetVehiclesPage() {
     if (locked) setSelectedBranchId(locked);
   }, []);
 
-  const loadData = async () => {
-    setLoading(true);
+  /** Lần tải mới nhất; kết quả của lần tải cũ hơn (vd. bộ lọc trước) bị bỏ. */
+  const latestLoad = useRef(0);
+  /** Biển số đã bấm tìm; chữ đang gõ dở chưa được dùng để lọc khi làm mới ngầm. */
+  const appliedPlate = useRef('');
+  const loadData = async (silent = false) => {
+    const load = ++latestLoad.current;
+    if (!silent) {
+      appliedPlate.current = searchPlate;
+      setLoading(true);
+    }
     try {
       const [vehicleList, branchList, modelList] = await Promise.all([
         fetchVehicles({
           branchId: selectedBranchId || getLockedBranchId() || undefined,
           status: selectedStatus,
-          licensePlate: searchPlate || undefined,
+          licensePlate: appliedPlate.current || undefined,
         }),
         fetchBranches(),
         fetchVehicleModels(),
       ]);
 
+      if (load !== latestLoad.current) return;
       setVehicles(vehicleList || []);
       setBranches(branchList || []);
       setModels(modelList || []);
     } catch (err: any) {
-      toast.error('Lỗi tải danh mục xe', err.message);
+      if (!silent) toast.error('Lỗi tải danh mục xe', err.message);
     } finally {
-      setLoading(false);
+      if (load === latestLoad.current) setLoading(false);
     }
   };
 
   useEffect(() => {
     loadData();
   }, [selectedBranchId, selectedStatus]);
+
+  useLiveRefresh(['vehicles', 'rentals', 'transfers', 'models', 'branches'], () => loadData(true));
 
   const openCreateModal = () => {
     setEditingVehicle(null);
@@ -421,7 +433,7 @@ export default function FleetVehiclesPage() {
 
         <div className="flex items-center gap-2.5">
           <button
-            onClick={loadData}
+            onClick={() => loadData()}
             disabled={loading}
             className="h-10 px-3 rounded-md bg-canvas border border-hairline hover:bg-surface-soft text-ink text-sm font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
           >

@@ -16,6 +16,7 @@ import {
   BranchScopedUser,
   resolveScopedBranchId,
 } from '../../core/auth/branch-scope.helper';
+import { publishChange } from '../../core/realtime/realtime-hub';
 
 /**
  * [BE3-24] Các bước chuyển trạng thái được phép làm tay qua form sửa xe.
@@ -120,6 +121,7 @@ export class VehiclesService {
       throwIfDuplicate(error);
       throw new BadRequestException(`Không thể tạo xe vật lý mới: ${error?.message || 'Lỗi không xác định'}`);
     }
+    void publishChange(client, [{ table: 'vehicles', values: data }]);
 
     return data;
   }
@@ -254,6 +256,8 @@ export class VehiclesService {
       throwIfDuplicate(error);
       throw new BadRequestException(`Không thể cập nhật xe vật lý: ${error?.message || 'Lỗi không xác định'}`);
     }
+    // Xe đổi chi nhánh thì báo cả chi nhánh cũ
+    void publishChange(client, [existing, data].map((values) => ({ table: 'vehicles', values })));
 
     return data;
   }
@@ -277,6 +281,7 @@ export class VehiclesService {
     if (error || !data) {
       throw new BadRequestException(`Không thể hoàn tất vệ sinh xe: ${error?.message || 'Lỗi không xác định'}`);
     }
+    void publishChange(client, [{ table: 'vehicles', values: data }]);
 
     return data;
   }
@@ -326,6 +331,9 @@ export class VehiclesService {
       if (error) {
         throw new BadRequestException(`Không thể thanh lý xe: ${error.message}`);
       }
+      void publishChange(client, [
+        { table: 'vehicles', values: { current_branch_id: vehicle.current_branch_id } },
+      ]);
 
       return {
         success: true,
@@ -343,6 +351,7 @@ export class VehiclesService {
           .update({ status: 'DECOMMISSIONED', updated_at: new Date().toISOString() })
           .eq('vehicle_id', vehicleId);
         if (!decommErr) {
+          void publishChange(client, [{ table: 'vehicles', match: { vehicle_id: vehicleId } }]);
           return {
             success: true,
             softDeleted: true,
@@ -353,6 +362,9 @@ export class VehiclesService {
       }
       throw new BadRequestException(`Không thể xóa xe vật lý: ${error.message}`);
     }
+    void publishChange(client, [
+      { table: 'vehicles', values: { current_branch_id: vehicle.current_branch_id } },
+    ]);
 
     return {
       success: true,

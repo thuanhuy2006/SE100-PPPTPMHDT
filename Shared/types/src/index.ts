@@ -1569,3 +1569,54 @@ export interface AuditLogPage {
   page: number;
   limit: number;
 }
+
+// ----------------------------------------------------------------------------
+// THÔNG BÁO REALTIME
+// ----------------------------------------------------------------------------
+/** Nhóm dữ liệu vừa thay đổi. Web nhận tín hiệu rồi tự gọi lại API của nhóm đó. */
+export type RealtimeTopic =
+  | 'rentals'
+  | 'incidents'
+  | 'transfers'
+  | 'customers'
+  | 'debts'
+  | 'payments'
+  /** Xe vật lý và phiếu bảo dưỡng. */
+  | 'vehicles'
+  | 'gps'
+  | 'models'
+  | 'branches'
+  | 'promotions'
+  | 'surcharges'
+  | 'staffs'
+  | 'settings'
+  | 'audit';
+
+/** Tín hiệu trên GET /notifications/stream. Không kèm dữ liệu nghiệp vụ. */
+export interface RealtimeSignal {
+  topics: RealtimeTopic[];
+}
+
+export type StaffNotificationKind =
+  | 'BOOKING_CREATED'
+  | 'DEPOSIT_PAID'
+  | 'VEHICLE_HANDED_OVER'
+  | 'INCIDENT_CREATED'
+  | 'TRANSFER_CREATED'
+  | 'CUSTOMER_REGISTERED'
+  | 'KYC_SUBMITTED'
+  | 'DEBT_CREATED'
+  | 'PAYMENT_SUCCEEDED';
+
+/** Mục mới trong 7 ngày gần nhất, dùng cho toast, chuông và badge của web admin. */
+export interface StaffNotification {
+  kind: StaffNotificationKind;
+  entity_id: string;
+  /** ISO 8601 UTC, đủ mili giây nên so sánh được như chuỗi. */
+  occurred_at: string;
+  customer_name?: string | null;
+  branch_name?: string | null;
+  amount?: number | null;
+  /** Chỉ có với BOOKING_CREATED. */
+  rental_channel?: string | null;
+}

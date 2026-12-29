@@ -24,6 +24,7 @@ import type {
   RevenueByBranchResponse,
   Vehicle,
 } from '@shared/types';
+import { useLiveRefresh } from '@/lib/realtime';
 
 const BAR_COLORS = ['#2563eb', '#059669', '#d97706', '#7c3aed'];
 
@@ -44,15 +45,17 @@ export default function ReportsAdminPage() {
     setCanViewDetailed(role === 'ADMIN' || role === 'MANAGER');
   }, []);
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadData = async (silent = false) => {
+    if (!silent) setLoading(true);
     // Tải riêng để biểu đồ này lỗi thì các số liệu khác vẫn hiện
     fetchRecentDailyRevenue()
       .then((rows) => {
         setDailyTrend(rows);
         setTrendError(null);
       })
-      .catch((err: any) => setTrendError(err.message || 'Lỗi không xác định'));
+      .catch((err: any) => {
+        if (!silent) setTrendError(err.message || 'Lỗi không xác định');
+      });
     try {
       const [sum, rev, vehList, debtSum] = await Promise.all([
         fetchDashboardSummary(),
@@ -72,6 +75,8 @@ export default function ReportsAdminPage() {
   useEffect(() => {
     loadData();
   }, []);
+
+  useLiveRefresh(['rentals', 'payments', 'debts', 'vehicles', 'branches'], () => loadData(true));
 
   const totalRevenue = revenues.reduce((s, r) => s + r.total_revenue, 0);
   const maxBranchRev = Math.max(100000, ...revenues.map((r) => r.total_revenue));
@@ -133,7 +138,7 @@ export default function ReportsAdminPage() {
           </p>
         </div>
         <button
-          onClick={loadData}
+          onClick={() => loadData()}
           disabled={loading}
           className="h-10 px-3 rounded-md bg-canvas border border-hairline hover:bg-surface-soft text-ink text-sm font-medium inline-flex items-center gap-1.5"
         >

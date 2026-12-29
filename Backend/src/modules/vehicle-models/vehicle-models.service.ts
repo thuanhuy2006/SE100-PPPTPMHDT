@@ -15,6 +15,7 @@ import { AuditActor, auditLogOp } from '../audit-logs/audit-log.op';
 import { CreateVehicleModelDto } from './dto/create-vehicle-model.dto';
 import { UpdateVehicleModelDto } from './dto/update-vehicle-model.dto';
 import { CreateModelPhotoUploadUrlDto } from './dto/create-model-photo-upload-url.dto';
+import { publishChange } from '../../core/realtime/realtime-hub';
 
 const MODEL_PHOTOS_BUCKET = 'vehicle-images';
 
@@ -150,6 +151,7 @@ export class VehicleModelsService {
     if (error || !data) {
       throw new BadRequestException(`Không thể tạo dòng xe mới: ${error?.message || 'Lỗi không xác định'}`);
     }
+    void publishChange(client, [{ table: 'vehicle_models' }]);
 
     return data;
   }
@@ -201,6 +203,7 @@ export class VehicleModelsService {
     if (error || !data) {
       throw new BadRequestException(`Không thể cập nhật dòng xe: ${error?.message || 'Lỗi không xác định'}`);
     }
+    void publishChange(client, [{ table: 'vehicle_models' }]);
 
     return data;
   }
@@ -228,6 +231,7 @@ export class VehicleModelsService {
     if (error) {
       throw new BadRequestException(`Không thể xóa dòng xe: ${error.message}`);
     }
+    void publishChange(client, [{ table: 'vehicle_models' }]);
 
     return {
       success: true,

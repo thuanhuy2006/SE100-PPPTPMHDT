@@ -51,6 +51,7 @@ import {
 } from '@/lib/input-rules';
 import { moreAccentedName, OPEN_CAMERA_CHOICE } from '@/lib/ocr-image';
 import type { Customer, KycStatus, LicenseClass, OcrExtractResponse } from '@shared/types';
+import { useLiveRefresh } from '@/lib/realtime';
 
 const KYC_IMAGES: { key: keyof CustomerKycImages; label: string }[] = [
   { key: 'id_front_url', label: 'CCCD mặt trước / Hộ chiếu' },
@@ -103,20 +104,26 @@ export default function CustomersAdminPage() {
     setCanDelete(role === 'ADMIN');
   }, []);
 
-  const loadData = async () => {
-    setLoading(true);
+  /** Lần tải mới nhất; kết quả của lần tải cũ hơn (vd. bộ lọc trước) bị bỏ. */
+  const latestLoad = useRef(0);
+  const loadData = async (silent = false) => {
+    const load = ++latestLoad.current;
+    if (!silent) setLoading(true);
     try {
-      setCustomers((await fetchCustomers(search)) || []);
+      const list = await fetchCustomers(search);
+      if (load === latestLoad.current) setCustomers(list || []);
     } catch (err: any) {
-      toast.error('Lỗi tải danh sách khách hàng', err.message);
+      if (!silent) toast.error('Lỗi tải danh sách khách hàng', err.message);
     } finally {
-      setLoading(false);
+      if (load === latestLoad.current) setLoading(false);
     }
   };
 
   useEffect(() => {
     loadData();
   }, [search]);
+
+  useLiveRefresh(['customers'], () => loadData(true));
 
   // Mở từ form tạo đơn tại quầy: thêm khách xong thì quay lại tạo đơn với khách đó
   useEffect(() => {
@@ -343,7 +350,7 @@ export default function CustomersAdminPage() {
             />
           </div>
           <button
-            onClick={loadData}
+            onClick={() => loadData()}
             aria-label="Làm mới danh sách khách hàng"
             title="Làm mới"
             className="h-10 px-3 rounded-md bg-canvas border border-hairline hover:bg-surface-soft text-ink text-sm font-medium inline-flex items-center gap-1.5"

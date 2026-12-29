@@ -16,6 +16,7 @@ import { LoginDto } from './dto/login.dto';
 import { RegisterCustomerDto } from './dto/register.dto';
 import { OtpService } from './otp.service';
 import { ResetPasswordDto, VerifyOtpDto } from './dto/otp.dto';
+import { publishChange } from '../realtime/realtime-hub';
 
 export interface AuthUser {
   id: string;
@@ -327,6 +328,7 @@ export class AuthService {
       await client.auth.admin.deleteUser(authUserId);
       throw new BadRequestException(`Lỗi lưu hồ sơ khách hàng: ${insertError.message}`);
     }
+    void publishChange(client, [{ table: 'customers', values: customerRecord }]);
 
     // 4. Đăng nhập tự động để lấy token JWT thật từ Supabase
     const rawUrl = this.configService.get<string>('SUPABASE_URL');

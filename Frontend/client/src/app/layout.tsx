@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import '@fontsource-variable/plus-jakarta-sans';
 import './globals.css';
 import { AuthProvider } from '@/context/auth-context';
+import { UnpaidDebtsProvider } from '@/context/debts-context';
 import { ToastProvider } from '@/components/ToastProvider';
 import { LanguageProvider } from '@/i18n/LanguageContext';
 
@@ -21,7 +22,9 @@ export default function RootLayout({
       <body className="min-h-screen bg-white text-[#141419] antialiased selection:bg-[#ffc709] selection:text-[#141419]">
         <LanguageProvider>
           <ToastProvider>
-            <AuthProvider>{children}</AuthProvider>
+            <AuthProvider>
+              <UnpaidDebtsProvider>{children}</UnpaidDebtsProvider>
+            </AuthProvider>
           </ToastProvider>
         </LanguageProvider>
       </body>

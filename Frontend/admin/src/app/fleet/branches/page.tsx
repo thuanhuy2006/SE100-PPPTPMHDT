@@ -31,6 +31,7 @@ import {
   phoneChars,
 } from '@/lib/input-rules';
 import type { Branch, BranchCapacityResponse } from '@shared/types';
+import { useLiveRefresh } from '@/lib/realtime';
 
 interface BranchWithCapacity extends Branch {
   capacityData?: BranchCapacityResponse;
@@ -59,8 +60,8 @@ export default function FleetBranchesPage() {
   // Delete confirm
   const [deleteTarget, setDeleteTarget] = useState<Branch | null>(null);
 
-  const loadBranches = async () => {
-    setLoading(true);
+  const loadBranches = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const branchList = await fetchBranches(true);
       if (!branchList || branchList.length === 0) {
@@ -89,7 +90,7 @@ export default function FleetBranchesPage() {
 
       setBranches(enriched);
     } catch (err: any) {
-      toast.error('Lỗi tải danh sách chi nhánh', err.message);
+      if (!silent) toast.error('Lỗi tải danh sách chi nhánh', err.message);
     } finally {
       setLoading(false);
     }
@@ -99,6 +100,8 @@ export default function FleetBranchesPage() {
     setIsAdmin(getAdminUser()?.role === 'ADMIN');
     loadBranches();
   }, []);
+
+  useLiveRefresh(['branches', 'vehicles', 'rentals', 'transfers'], () => loadBranches(true));
 
   const openCreateModal = () => {
     setEditing(null);
@@ -205,7 +208,7 @@ export default function FleetBranchesPage() {
 
         <div className="flex items-center gap-2.5">
           <button
-            onClick={loadBranches}
+            onClick={() => loadBranches()}
             disabled={loading}
             className="h-10 px-3 rounded-md bg-canvas border border-hairline hover:bg-surface-soft text-ink text-sm font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
           >

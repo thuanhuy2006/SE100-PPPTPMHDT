@@ -36,6 +36,7 @@ import ReturnItemForm, {
   missingInDraft,
   type ReturnDraft,
 } from './ReturnItemForm';
+import { useLiveRefresh } from '@/lib/realtime';
 
 type RentChoice = 'CASH' | 'BANK_TRANSFER' | 'DEBT';
 
@@ -173,6 +174,19 @@ export default function CheckinWizardPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadOwnList, selectAgreement]);
 
+  // Chỉ làm mới danh sách đang thuê, không đụng hợp đồng đang nhận dở hay kết quả tìm kiếm
+  useLiveRefresh(
+    ['rentals', 'incidents'],
+    () =>
+      fetchReturnableAgreements()
+        .then((list) => {
+          setResults(list);
+          setListError(null);
+        })
+        .catch(() => undefined),
+    step !== 1 || searchedFor !== null,
+  );
+
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     const q = searchQuery.trim();
@@ -211,6 +225,9 @@ export default function CheckinWizardPage() {
       stale = true;
     };
   }, [branchId, policiesRetry]);
+
+  // Biểu phí vừa đổi: tải lại khi chưa bắt đầu nhận xe; đang nhận thì backend vẫn tính theo biểu phí mới
+  useLiveRefresh(['surcharges'], () => setPoliciesRetry((n) => n + 1), step !== 1);
 
   const draftOf = (itemId: string) => drafts[itemId] || EMPTY_DRAFT;
   const patchDraft = (itemId: string, patch: Partial<ReturnDraft>) =>

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -29,6 +29,24 @@ import {
   plateChars,
 } from '@/lib/input-rules';
 import type { Branch, BranchCapacityResponse, Vehicle } from '@shared/types';
+import { useLiveRefresh } from '@/lib/realtime';
+
+/** Xe sẵn sàng ở trạm đi và chưa nằm trong lệnh điều chuyển nào đang chờ. */
+async function fetchMovableVehicles(branchId: string): Promise<Vehicle[]> {
+  const [vehicles, orders] = await Promise.all([
+    fetchVehicles({ branchId, status: 'AVAILABLE' }),
+    fetchTransferOrders(branchId),
+  ]);
+  const lockedIds = new Set<string>();
+  for (const ord of orders || []) {
+    if (ord.status === 'PENDING' || ord.status === 'APPROVED') {
+      for (const it of ord.items || []) {
+        if (it.status !== 'CANCELLED') lockedIds.add(it.vehicle_id);
+      }
+    }
+  }
+  return (vehicles || []).filter((v) => !lockedIds.has(v.vehicle_id));
+}
 
 export default function CreateTransferPage() {
   const router = useRouter();
@@ -51,6 +69,8 @@ export default function CreateTransferPage() {
   const [note, setNote] = useState('Điều chuyển cân bằng đội xe theo nhu cầu trạm.');
 
   const [submitting, setSubmitting] = useState(false);
+  const currentRoute = useRef('');
+  currentRoute.current = `${fromBranchId}>${toBranchId}`;
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -72,20 +92,9 @@ export default function CreateTransferPage() {
   // When source branch changes, fetch available vehicles not already locked in another PENDING/APPROVED transfer
   useEffect(() => {
     if (!fromBranchId) return;
-    Promise.all([
-      fetchVehicles({ branchId: fromBranchId, status: 'AVAILABLE' }),
-      fetchTransferOrders(fromBranchId),
-    ])
-      .then(([vList, orders]) => {
-        const lockedIds = new Set<string>();
-        for (const ord of orders || []) {
-          if (ord.status === 'PENDING' || ord.status === 'APPROVED') {
-            for (const it of ord.items || []) {
-              if (it.status !== 'CANCELLED') lockedIds.add(it.vehicle_id);
-            }
-          }
-        }
-        setAvailableVehicles((vList || []).filter((v) => !lockedIds.has(v.vehicle_id)));
+    fetchMovableVehicles(fromBranchId)
+      .then((list) => {
+        setAvailableVehicles(list);
         setSelectedVehicleIds([]);
         setVehiclesError(null);
       })
@@ -95,6 +104,22 @@ export default function CreateTransferPage() {
         setVehiclesError(err.message || 'Lỗi không xác định');
       });
   }, [fromBranchId]);
+
+  // Xe hoặc sức chứa vừa đổi ở nơi khác: cập nhật danh sách, chỉ bỏ chọn những xe không còn chuyển được
+  useLiveRefresh(
+    ['vehicles', 'transfers', 'rentals'],
+    async () => {
+      const [list, capacity] = await Promise.all([
+        fetchMovableVehicles(fromBranchId),
+        fetchBranchCapacity(toBranchId),
+      ]);
+      if (currentRoute.current !== `${fromBranchId}>${toBranchId}`) return;
+      setAvailableVehicles(list);
+      setSelectedVehicleIds((prev) => prev.filter((id) => list.some((v) => v.vehicle_id === id)));
+      setTargetCapacity(capacity);
+    },
+    submitting || !fromBranchId || !toBranchId,
+  );
 
   // When target branch changes, check capacity
   useEffect(() => {

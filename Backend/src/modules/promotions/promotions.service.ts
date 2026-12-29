@@ -14,6 +14,7 @@ import {
   evaluateSinglePromotion,
   getPromotionIneligibleReason,
 } from '../rental-agreements/rental-domain.engine';
+import { publishChange } from '../../core/realtime/realtime-hub';
 
 /**
  * ============================================================================
@@ -88,6 +89,7 @@ export class PromotionsService {
       throwIfDuplicate(error);
       throw new BadRequestException(`Không thể tạo khuyến mãi: ${error.message}`);
     }
+    void publishChange(client, [{ table: 'promotions' }]);
     return data;
   }
 
@@ -129,6 +131,7 @@ export class PromotionsService {
       throwIfDuplicate(error);
       throw new BadRequestException(`Không thể cập nhật khuyến mãi: ${error?.message || 'Lỗi không xác định'}`);
     }
+    void publishChange(client, [{ table: 'promotions' }]);
     return data;
   }
 
@@ -147,6 +150,7 @@ export class PromotionsService {
       if (error) {
         throw new BadRequestException(`Không thể vô hiệu hóa khuyến mãi: ${error.message}`);
       }
+      void publishChange(client, [{ table: 'promotions' }]);
 
       return {
         success: true,
@@ -160,6 +164,7 @@ export class PromotionsService {
     if (error) {
       throw new BadRequestException(`Không thể xóa khuyến mãi: ${error.message}`);
     }
+    void publishChange(client, [{ table: 'promotions' }]);
 
     return {
       success: true,
@@ -258,6 +263,7 @@ export class PromotionsService {
       }
 
       if (updated) {
+        void publishChange(client, [{ table: 'promotions' }]);
         return;
       }
     }
@@ -308,6 +314,7 @@ export class PromotionsService {
         .maybeSingle();
 
       if (updateErr || updated) {
+        if (updated) void publishChange(client, [{ table: 'promotions' }]);
         return;
       }
     }

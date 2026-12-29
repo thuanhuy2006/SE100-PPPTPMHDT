@@ -19,6 +19,9 @@ export const publicVi = {
     openMenu: 'Mở menu',
     closeMenu: 'Đóng menu',
     language: 'Ngôn ngữ',
+    debtNotice: (n: number, total: string) => `Bạn có ${n} khoản cần thanh toán, tổng ${total}.`,
+    payDebts: 'Thanh toán',
+    newDebt: 'Bạn có khoản mới cần thanh toán',
   },
   toast: {
     close: 'Đóng thông báo',
@@ -408,6 +411,10 @@ export const publicEn: typeof publicVi = {
     openMenu: 'Open menu',
     closeMenu: 'Close menu',
     language: 'Language',
+    debtNotice: (n: number, total: string) =>
+      `You have ${n} unpaid ${n === 1 ? 'charge' : 'charges'}, ${total} in total.`,
+    payDebts: 'Pay now',
+    newDebt: 'You have a new charge to pay',
   },
   toast: {
     close: 'Dismiss notification',

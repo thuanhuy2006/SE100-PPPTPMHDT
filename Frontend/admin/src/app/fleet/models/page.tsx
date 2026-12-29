@@ -24,6 +24,7 @@ import {
   NOT_BLANK_TITLE,
 } from '@/lib/input-rules';
 import type { VehicleModel, VehicleType } from '@shared/types';
+import { useLiveRefresh } from '@/lib/realtime';
 
 const TYPE_LABELS: Record<VehicleType, string> = {
   SCOOTER: 'Xe tay ga',
@@ -54,12 +55,12 @@ export default function FleetModelsPage() {
   const [newPhoto, setNewPhoto] = useState('');
   const [photoBusy, setPhotoBusy] = useState(false);
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadData = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       setModels((await fetchVehicleModels(true)) || []);
     } catch (err: any) {
-      toast.error('Lỗi tải danh mục dòng xe', err.message);
+      if (!silent) toast.error('Lỗi tải danh mục dòng xe', err.message);
     } finally {
       setLoading(false);
     }
@@ -68,6 +69,8 @@ export default function FleetModelsPage() {
   useEffect(() => {
     loadData();
   }, []);
+
+  useLiveRefresh(['models'], () => loadData(true));
 
   const openCreateModal = () => {
     setEditing(null);
@@ -188,7 +191,7 @@ export default function FleetModelsPage() {
 
         <div className="flex items-center gap-2.5">
           <button
-            onClick={loadData}
+            onClick={() => loadData()}
             className="h-10 px-3 rounded-md bg-canvas border border-hairline hover:bg-surface-soft text-ink text-sm font-medium inline-flex items-center gap-1.5"
           >
             <RefreshCw className={`w-4 h-4 text-muted ${loading ? 'animate-spin' : ''}`} />

@@ -33,6 +33,7 @@ import { fetchRentalAgreements } from '@/services/rental.service';
 import { getAdminUser } from '@/services/api-client';
 import { useToast } from '@/components/ToastProvider';
 import { GPS_STATUS_META, VEHICLE_STATUS_META, StatusBadge } from '@/lib/labels';
+import { useLiveRefresh } from '@/lib/realtime';
 
 // Web Mercator projection helpers (standard 256px slippy map tiles)
 const TILE_SIZE = 256;
@@ -208,7 +209,7 @@ export default function FleetGpsPage() {
         setSelectedId(rented.vehicle_id);
       }
     } catch (err: any) {
-      setLoadError(err?.message || 'Không tải được dữ liệu GPS');
+      if (!silent) setLoadError(err?.message || 'Không tải được dữ liệu GPS');
     } finally {
       if (!silent) setLoading(false);
     }
@@ -218,6 +219,9 @@ export default function FleetGpsPage() {
     setRole((getAdminUser()?.role as UserRole) || 'STAFF');
     loadData();
   }, [loadData]);
+
+  // Vị trí theo nhịp tự làm mới bên dưới; cảnh báo và trạng thái thuê thì cập nhật ngay
+  useLiveRefresh(['gps', 'vehicles', 'rentals'], () => loadData(true));
 
   useEffect(() => {
     if (!autoRefresh) return;
