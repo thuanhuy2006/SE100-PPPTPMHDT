@@ -418,6 +418,41 @@ describe('OcrService (BE3-06)', () => {
         expect(lostDigit.warning).toContain('ngày cấp');
       });
 
+      describe('QR code printed on the CCCD', () => {
+        it('takes every field from the code, even when OCR text around it says otherwise', async () => {
+          const res = await extract('CCCD', [
+            '079203001234|023456789|Trần Quốc Bảo|18052003|Nam|12 Đường Số 1, Linh Trung, Thủ Đức, TP. Hồ Chí Minh|12032021',
+            'Số / No.: 079203001299',
+            'Họ và tên / Full name: TRAN QUOC BAO',
+          ]);
+          expect(res).toMatchObject({
+            success: true,
+            provider: 'cccd-qr',
+            id_number: '079203001234',
+            full_name: 'TRẦN QUỐC BẢO',
+            date_of_birth: '2003-05-18',
+            nationality: 'Việt Nam',
+            address: '12 Đường Số 1, Linh Trung, Thủ Đức, TP. Hồ Chí Minh',
+            issue_date: '2021-03-12',
+            confidence: 1,
+            warning: null,
+          });
+        });
+
+        it('accepts a code without the old ID number and with extra fields at the end', async () => {
+          const res = await extract('CCCD', ['079203001234||Trần Quốc Bảo|18052003|Nam|Quận 12, TP. Hồ Chí Minh|12032025||Tên Cha|Tên Mẹ|']);
+          expect(res).toMatchObject({ provider: 'cccd-qr', full_name: 'TRẦN QUỐC BẢO', issue_date: '2025-03-12' });
+        });
+
+        it('ignores a code that is not a CCCD code or has an impossible birth date, and reads the text instead', async () => {
+          for (const code of ['https://example.com/a|b', '079203001234||Trần Quốc Bảo|99992003|Nam|Quận 12|12032021']) {
+            const res = await extract('CCCD', [code, ...CCCD]);
+            expect(res.provider).toBe('tesseract-local');
+            expect(res.full_name).toBe('NGUYỄN VĂN MẪU');
+          }
+        });
+      });
+
       it('CCCD: returns null instead of a label when the value is missing', async () => {
         const res = await extract('CCCD', [
           'Số / No.: 079099001234',

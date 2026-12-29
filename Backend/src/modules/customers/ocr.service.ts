@@ -430,6 +430,27 @@ export function parseRawOcrText(documentType: OcrDocumentType, rawText: string):
   };
 }
 
+/**
+ * Mã QR in trên CCCD: "số|số CMND cũ|họ tên|ddmmyyyy sinh|giới tính|nơi thường trú|ddmmyyyy cấp", thẻ mới có thể
+ * thêm trường ở cuối. Mã có sửa lỗi nên đọc được là đúng từng chữ, kể cả dấu. Không phải mã CCCD thì trả null.
+ */
+export function parseCccdQr(text: string): OcrRawResult | null {
+  const m = text.match(/(?<!\d)(\d{12})\|\d*\|([^|\n]+)\|(\d{2})(\d{2})(\d{4})\|[^|\n]*\|([^|\n]*)\|(\d{2})(\d{2})(\d{4})(?!\d)/);
+  const date_of_birth = m && normalizeOcrDate(`${m[3]}/${m[4]}/${m[5]}`);
+  if (!m || !date_of_birth) return null;
+  return {
+    provider: 'cccd-qr',
+    id_number: m[1],
+    full_name: m[2].normalize('NFC').trim().toLocaleUpperCase('vi'),
+    date_of_birth,
+    nationality: 'Việt Nam',
+    address: m[6].normalize('NFC').trim() || null,
+    issue_date: normalizeOcrDate(`${m[7]}/${m[8]}/${m[9]}`),
+    confidence: 1,
+    raw_text: m[0],
+  };
+}
+
 function cleanProviderField(val: unknown): string | null {
   if (val === null || val === undefined) return null;
   const s = String(val).trim();
@@ -1050,7 +1071,8 @@ export class OcrService {
    */
   async extractDocument(input: OcrProviderInput): Promise<OcrExtractResponse> {
     try {
-      const raw = await this.provider.extract(input);
+      const qr = input.document_type === 'CCCD' && input.raw_text ? parseCccdQr(input.raw_text) : null;
+      const raw = qr ?? (await this.provider.extract(input));
 
       const normalizedDob = normalizeOcrDate(raw.date_of_birth);
       const normalizedIssue = normalizeOcrDate(raw.issue_date);
