@@ -29,6 +29,7 @@ import type {
 } from '@shared/types';
 import { createClient } from '@supabase/supabase-js';
 import { getDictionary } from '@/i18n/LanguageContext';
+import { readDocumentPhoto } from '@/lib/ocr-image';
 import { isPromotionLive } from '@/lib/promotion';
 import { apiClient, decodeJwt, getFreshAuthToken } from './api-client';
 
@@ -244,9 +245,11 @@ export async function extractDocumentOcr(
   file: File,
   documentType: OcrDocumentType,
 ): Promise<OcrExtractResponse> {
+  const { text, photo } = await readDocumentPhoto(file);
   const form = new FormData();
-  form.append('file', file);
+  form.append('file', photo, 'giay-to.jpg');
   form.append('document_type', documentType);
+  if (text) form.append('raw_text', text);
   return apiClient<OcrExtractResponse>('/customers/ocr', { method: 'POST', body: form });
 }
 

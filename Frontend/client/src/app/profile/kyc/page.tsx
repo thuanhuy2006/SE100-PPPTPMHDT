@@ -32,6 +32,7 @@ import {
   phoneChars,
   toLocalInput,
 } from '@/lib/input-rules';
+import { moreAccentedName } from '@/lib/ocr-image';
 import {
   extractDocumentOcr,
   fetchCustomerProfile,
@@ -324,7 +325,7 @@ export default function KycPage() {
     [],
   );
 
-  const runOcr = async (key: 'front' | 'license', file: File) => {
+  const runOcr = async (key: ImgKey, file: File) => {
     const docType: OcrDocumentType = key === 'license' ? 'DRIVER_LICENSE' : idType;
     setOcr((o) => ({ ...o, [key]: { loading: true } }));
     try {
@@ -332,8 +333,15 @@ export default function KycPage() {
       setOcr((o) => ({ ...o, [key]: { loading: false, result: res } }));
       // Chỉ điền giá trị OCR không rỗng; mọi trường vẫn sửa tay được.
       const isoDate = (v?: string | null) => (v && /^\d{4}-\d{2}-\d{2}/.test(v) ? v.slice(0, 10) : '');
-      if (key === 'front') {
-        if (res.full_name) setFullName(res.full_name);
+      const scannedName = res.full_name;
+      if (scannedName) {
+        // Tên lấy theo mặt trước giấy tờ tùy thân; hai ảnh kia chỉ bổ sung dấu bị đọc sót
+        setFullName((current) => {
+          const same = moreAccentedName(current, scannedName);
+          return same ?? (key === 'front' || !current.trim() ? scannedName : current);
+        });
+      }
+      if (key !== 'license') {
         if (res.id_number) setIdNumber(res.id_number);
         if (docType === 'PASSPORT' && isoDate(res.expiry_date)) setIdExpiry(isoDate(res.expiry_date));
         if (isoDate(res.date_of_birth)) setDob(isoDate(res.date_of_birth));
@@ -369,7 +377,7 @@ export default function KycPage() {
       if (prev[key].preview) URL.revokeObjectURL(prev[key].preview);
       return { ...prev, [key]: { ...prev[key], preview: URL.createObjectURL(file) } };
     });
-    if (key !== 'back') void runOcr(key, file);
+    void runOcr(key, file);
     setUploading((n) => n + 1);
     try {
       const path = await uploadKycImage(file, key);
@@ -775,6 +783,9 @@ export default function KycPage() {
               )}
             </div>
             <OcrPanel state={ocr.front} canRescan={!!filesRef.current.front} onRescan={() => filesRef.current.front && runOcr('front', filesRef.current.front)} />
+            {idType === 'CCCD' && (
+              <OcrPanel state={ocr.back} canRescan={!!filesRef.current.back} onRescan={() => filesRef.current.back && runOcr('back', filesRef.current.back)} />
+            )}
           </fieldset>
 
           <fieldset className={fieldset}>
