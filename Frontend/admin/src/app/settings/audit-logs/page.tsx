@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 import { fetchAuditLogs, fetchStaffs } from '@/services/settings.service';
 import { fetchBranches } from '@/services/branch.service';
@@ -18,6 +18,7 @@ import {
   VEHICLE_STATUS_META,
 } from '@/lib/labels';
 import type { AuditAction, AuditEntityType, AuditLog, AuditLogPage, Staff, UserRole } from '@shared/types';
+import { useLiveRefresh } from '@/lib/realtime';
 
 const PAGE_SIZE = 20;
 
@@ -234,18 +235,22 @@ export default function AuditLogsPage() {
       .catch((err: any) => toast.error('Không tải được tên nhân viên, chi nhánh và xe', err.message));
   }, []);
 
+  const query = {
+    action: action || undefined,
+    actor_id: actorId || undefined,
+    from: from || undefined,
+    to: to || undefined,
+    page,
+    limit: PAGE_SIZE,
+  };
+  const currentQuery = useRef('');
+  currentQuery.current = JSON.stringify(query);
+
   useEffect(() => {
     let stale = false;
     setLoading(true);
     setLoadError(null);
-    fetchAuditLogs({
-      action: action || undefined,
-      actor_id: actorId || undefined,
-      from: from || undefined,
-      to: to || undefined,
-      page,
-      limit: PAGE_SIZE,
-    })
+    fetchAuditLogs(query)
       .then((res) => !stale && setResult(res))
       .catch((err: any) => {
         if (stale) return;
@@ -257,6 +262,16 @@ export default function AuditLogsPage() {
       stale = true;
     };
   }, [action, actorId, from, to, page, reloadKey]);
+
+  useLiveRefresh(
+    ['audit'],
+    async () => {
+      const asked = JSON.stringify(query);
+      const res = await fetchAuditLogs(query);
+      if (asked === currentQuery.current) setResult(res);
+    },
+    loading,
+  );
 
   /** Đổi bộ lọc thì về trang đầu, nếu không có thể rơi vào trang không còn dòng nào. */
   const filterBy = <T,>(set: (value: T) => void) => (value: T) => {

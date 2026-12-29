@@ -26,6 +26,7 @@ import {
   phoneChars,
 } from '@/lib/input-rules';
 import type { Staff, Branch } from '@shared/types';
+import { useLiveRefresh } from '@/lib/realtime';
 
 export default function StaffsSettingsPage() {
   const toast = useToast();
@@ -51,15 +52,15 @@ export default function StaffsSettingsPage() {
     setCurrentUser(getAdminUser());
   }, []);
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadData = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [sList, bList] = await Promise.all([fetchStaffs(), fetchBranches()]);
       setStaffs(sList || []);
       setBranches(bList || []);
-      if (!branchId && bList?.length) setBranchId(bList[0].branch_id);
+      if (!silent && !branchId && bList?.length) setBranchId(bList[0].branch_id);
     } catch (err: any) {
-      toast.error('Lỗi tải danh sách nhân sự', err.message);
+      if (!silent) toast.error('Lỗi tải danh sách nhân sự', err.message);
     } finally {
       setLoading(false);
     }
@@ -68,6 +69,8 @@ export default function StaffsSettingsPage() {
   useEffect(() => {
     loadData();
   }, []);
+
+  useLiveRefresh(['staffs', 'branches'], () => loadData(true));
 
   const isCurrentUser = (s: Staff) => {
     if (!currentUser) return false;
@@ -181,7 +184,7 @@ export default function StaffsSettingsPage() {
         </div>
         <div className="flex items-center gap-2.5">
           <button
-            onClick={loadData}
+            onClick={() => loadData()}
             className="h-10 px-3 rounded-md bg-canvas border border-hairline hover:bg-surface-soft text-ink text-sm font-medium inline-flex items-center gap-1.5"
           >
             <RefreshCw className={`w-4 h-4 text-muted ${loading ? 'animate-spin' : ''}`} />

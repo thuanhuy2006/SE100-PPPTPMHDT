@@ -30,6 +30,7 @@ import { AuditActor, auditLogOp } from '../audit-logs/audit-log.op';
 import { refundInsertOps, splitRefund } from './refund-plan';
 import { formatVnPayDateGmt7, isValidVnPayQuery, vnPayHash, vnPayQuery } from './vnpay-protocol';
 import { requestVnPayRefund } from './vnpay-refund.client';
+import { publishChange } from '../../core/realtime/realtime-hub';
 
 const DEFAULT_VNPAY_EXPIRE_MINUTES = 15;
 const MAX_MANUAL_SURCHARGE_AMOUNT = 50_000_000;
@@ -196,6 +197,7 @@ export class PaymentsService {
       if (error) {
         throw new BadRequestException(`Không thể khởi tạo thanh toán VNPAY: ${error.message}`);
       }
+      void publishChange(this.supabaseService.getClient(), [{ table: 'payment_transactions', values: transaction }]);
 
       // 2. Generate secure payment URL (GMT+7 create/expire date + client IP)
       const orderInfo = `Payment_${dto.transaction_type}_${transaction.transaction_id.slice(0, 8)}`;
@@ -1341,6 +1343,7 @@ export class PaymentsService {
         })
         .eq('transaction_id', transactionId)
         .eq('status', 'PENDING');
+      void publishChange(client, [{ table: 'payment_transactions', values: transaction }]);
 
       return { code: 'GATEWAY_FAILED', responseCode: String(query.vnp_ResponseCode || '') };
     }
@@ -1353,6 +1356,7 @@ export class PaymentsService {
         .update({ status: 'FAILED', updated_at: nowIso })
         .eq('transaction_id', transactionId)
         .eq('status', 'PENDING');
+      void publishChange(client, [{ table: 'payment_transactions', values: transaction }]);
       return { code: 'INVALID_AMOUNT' };
     }
 

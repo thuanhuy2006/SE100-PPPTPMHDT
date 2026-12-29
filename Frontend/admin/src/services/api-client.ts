@@ -7,7 +7,7 @@
  * ============================================================================
  */
 
-const API_BASE_URL =
+export const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api/v1';
 
 export const AUTH_TOKEN_KEY = 'motorental_admin_token';

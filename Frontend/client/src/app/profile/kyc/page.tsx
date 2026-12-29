@@ -41,6 +41,7 @@ import {
   updateCustomerKyc,
   uploadKycImage,
 } from '@/services/api';
+import { useLiveRefresh } from '@/lib/realtime';
 
 type IdType = 'CCCD' | 'PASSPORT';
 type ImgKey = 'front' | 'back' | 'license';
@@ -311,13 +312,16 @@ export default function KycPage() {
   // Sau khi thanh toán công nợ: tải lại hồ sơ (is_restricted) + công nợ, không đụng vào form đang sửa.
   const refreshDebts = useCallback(() => {
     if (!customerId) return;
-    Promise.all([fetchCustomerProfile(customerId), fetchMyDebts(customerId)])
+    return Promise.all([fetchCustomerProfile(customerId), fetchMyDebts(customerId)])
       .then(([cust, list]) => {
         setProfile(cust);
         setDebts(list || []);
       })
       .catch(() => undefined);
   }, [customerId]);
+
+  // Form giấy tờ chỉ được điền ở lần tải đầu, nên chưa tải xong hồ sơ thì chưa làm mới ngầm
+  useLiveRefresh(['debts', 'customers'], refreshDebts, !profile || submitting);
 
   const imgsRef = useRefValue(imgs);
   useEffect(

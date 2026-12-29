@@ -17,6 +17,7 @@ import { useLanguage } from '@/i18n/LanguageContext';
 import { formatFullDateTime, formatMmSs, shortCode, useCountdown } from '@/lib/rental-format';
 import { getAgreementDetails, startVnPayPayment } from '@/services/api';
 import type { RentalAgreement } from '@shared/types';
+import { useLiveRefresh } from '@/lib/realtime';
 
 const VNPAY_AGREEMENT_KEY = 'vnpay_agreement_id';
 
@@ -36,6 +37,8 @@ export default function BookingPaymentPage({ params }: { params: { id: string } 
       .then(setAgreement)
       .catch((err: Error) => setLoadError(err.message || tp.loadFailed));
   }, [params.id]);
+
+  useLiveRefresh(['rentals'], () => getAgreementDetails(params.id).then(setAgreement).catch(() => undefined), isProcessing);
 
   const timeLeft = useCountdown(agreement?.booking_expires_at) ?? 0;
   const formattedTime = formatMmSs(timeLeft);

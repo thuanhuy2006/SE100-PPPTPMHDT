@@ -15,6 +15,7 @@ import {
   BranchScopedUser,
   resolveScopedBranchId,
 } from '../../core/auth/branch-scope.helper';
+import { publishChange } from '../../core/realtime/realtime-hub';
 
 @Injectable()
 export class StaffsService {
@@ -118,6 +119,7 @@ export class StaffsService {
         `Không thể tạo hồ sơ nhân viên: ${error?.message || 'Lỗi không xác định'}`,
       );
     }
+    void publishChange(client, [{ table: 'staffs' }]);
 
     return data;
   }
@@ -205,6 +207,7 @@ export class StaffsService {
       throwIfDuplicate(error);
       throw new BadRequestException(`Không thể cập nhật hồ sơ nhân viên: ${error?.message || 'Lỗi không xác định'}`);
     }
+    void publishChange(client, [{ table: 'staffs' }]);
 
     return data;
   }
@@ -233,6 +236,7 @@ export class StaffsService {
     if (error || !data) {
       throw new BadRequestException(`Không thể vô hiệu hóa nhân viên: ${error?.message || 'Lỗi không xác định'}`);
     }
+    void publishChange(client, [{ table: 'staffs' }]);
 
     return {
       success: true,

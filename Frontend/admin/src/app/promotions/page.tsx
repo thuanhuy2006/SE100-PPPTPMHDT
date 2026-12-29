@@ -17,6 +17,7 @@ import { useToast } from '@/components/ToastProvider';
 import NumberInput from '@/components/NumberInput';
 import { codeChars, MAX_MONEY } from '@/lib/input-rules';
 import type { Promotion } from '@shared/types';
+import { useLiveRefresh } from '@/lib/realtime';
 
 export default function PromotionsAdminPage() {
   const toast = useToast();
@@ -37,13 +38,13 @@ export default function PromotionsAdminPage() {
   const [startDate, setStartDate] = useState(new Date().toISOString().slice(0, 10));
   const [endDate, setEndDate] = useState('2027-12-31');
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadData = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const data = await fetchPromotions();
       setPromotions(data || []);
     } catch (err: any) {
-      toast.error('Lỗi tải danh mục khuyến mãi', err.message);
+      if (!silent) toast.error('Lỗi tải danh mục khuyến mãi', err.message);
     } finally {
       setLoading(false);
     }
@@ -52,6 +53,8 @@ export default function PromotionsAdminPage() {
   useEffect(() => {
     loadData();
   }, []);
+
+  useLiveRefresh(['promotions'], () => loadData(true));
 
   const openCreateModal = () => {
     setEditing(null);
@@ -162,7 +165,7 @@ export default function PromotionsAdminPage() {
 
         <div className="flex items-center gap-2.5">
           <button
-            onClick={loadData}
+            onClick={() => loadData()}
             disabled={loading}
             className="h-10 px-3 rounded-md bg-canvas border border-hairline hover:bg-surface-soft text-ink text-sm font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
           >

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { Suspense, useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
@@ -50,6 +50,7 @@ import type {
   CancelReason,
   Vehicle,
 } from '@shared/types';
+import { useLiveRefresh } from '@/lib/realtime';
 
 const STATUS_TABS: { label: string; value?: AgreementStatus }[] = [
   { label: 'Tất cả đơn' },
@@ -103,9 +104,9 @@ function RentalsContent() {
   // Row action dropdown menu state (rendered via Portal to avoid table overflow clipping)
   const [actionMenu, setActionMenu] = useState<{
     agreement: RentalAgreement;
-    top: number;
+    top?: number;
+    bottom?: number;
     right: number;
-    openUp: boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -136,11 +137,11 @@ function RentalsContent() {
     const rect = e.currentTarget.getBoundingClientRect();
     const spaceBelow = window.innerHeight - rect.bottom;
     const openUp = spaceBelow < 245;
+    // Mở lên thì neo bằng `bottom`: hiệu ứng animate-dropdown-in ghi đè `transform` nên không dịch bằng transform được
     setActionMenu({
       agreement: ag,
-      top: openUp ? rect.top - 6 : rect.bottom + 6,
+      ...(openUp ? { bottom: window.innerHeight - rect.top + 6 } : { top: rect.bottom + 6 }),
       right: window.innerWidth - rect.right,
-      openUp,
     });
   };
   const [selectedAgreement, setSelectedAgreement] = useState<RentalAgreement | null>(null);
@@ -285,22 +286,28 @@ function RentalsContent() {
     setCancelTarget(ag);
   };
 
-  const loadAgreements = async () => {
-    setLoading(true);
+  /** Lần tải mới nhất; kết quả của lần tải cũ hơn (vd. bộ lọc trước) bị bỏ. */
+  const latestLoad = useRef(0);
+  const loadAgreements = async (silent = false) => {
+    const load = ++latestLoad.current;
+    if (!silent) setLoading(true);
     try {
       const data = await fetchRentalAgreements(activeTab ? { status: activeTab } : undefined);
+      if (load !== latestLoad.current) return;
       setAgreements(data || []);
       setLoadError(null);
     } catch (err: any) {
-      setLoadError(err.message || 'Lỗi không xác định');
+      if (!silent && load === latestLoad.current) setLoadError(err.message || 'Lỗi không xác định');
     } finally {
-      setLoading(false);
+      if (load === latestLoad.current) setLoading(false);
     }
   };
 
   useEffect(() => {
     loadAgreements();
   }, [activeTab]);
+
+  useLiveRefresh(['rentals'], () => loadAgreements(true));
 
   const loadVehiclesForAssignItem = async (agreement: RentalAgreement, itemId: string) => {
     setSelectedAssignItemId(itemId);
@@ -385,7 +392,7 @@ function RentalsContent() {
 
         <div className="flex items-center gap-2.5">
           <button
-            onClick={loadAgreements}
+            onClick={() => loadAgreements()}
             disabled={loading}
             className="h-10 px-3 rounded-md bg-canvas border border-hairline hover:bg-surface-soft text-ink text-sm font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
             title="Làm mới danh sách"
@@ -492,7 +499,7 @@ function RentalsContent() {
                       action={
                         <button
                           type="button"
-                          onClick={loadAgreements}
+                          onClick={() => loadAgreements()}
                           className="h-8 px-3 rounded-sm border border-danger-border bg-canvas text-danger text-xs font-medium"
                         >
                           Thử lại
@@ -674,8 +681,8 @@ function RentalsContent() {
               style={{
                 position: 'fixed',
                 top: actionMenu.top,
+                bottom: actionMenu.bottom,
                 right: actionMenu.right,
-                transform: actionMenu.openUp ? 'translateY(-100%)' : undefined,
               }}
               className="z-[90] w-52 bg-canvas border border-hairline rounded-md shadow-overlay py-1.5 text-xs animate-dropdown-in"
             >

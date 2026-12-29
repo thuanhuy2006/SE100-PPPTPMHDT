@@ -28,6 +28,7 @@ import {
   useCountdown,
 } from '@/lib/rental-format';
 import { localized } from '@/lib/localized';
+import { useLiveRefresh } from '@/lib/realtime';
 
 const card = 'bg-white border border-[#ebebef] rounded-2xl p-6 shadow-sm';
 const btn =
@@ -318,11 +319,13 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
   const isCustomer = user?.type === 'CUSTOMER';
   const userId = user?.id;
 
-  const load = useCallback(() => {
-    setLoading(true);
-    setError(null);
-    setNotFound(false);
-    getAgreementDetails(params.id)
+  const load = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+      setNotFound(false);
+    }
+    await getAgreementDetails(params.id)
       .then((data) => {
         if (!data || (userId && data.customer_id !== userId)) setNotFound(true);
         else {
@@ -332,6 +335,7 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
         }
       })
       .catch((e: unknown) => {
+        if (silent) return;
         const msg = e instanceof Error ? e.message : td.loadFailed;
         if (/không tìm thấy|not found|404/i.test(msg)) setNotFound(true);
         else setError(msg);
@@ -342,6 +346,9 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
   useEffect(() => {
     if (isAuthenticated && isCustomer) load();
   }, [isAuthenticated, isCustomer, load]);
+
+  // Đang mở form đổi đơn, gia hạn hoặc hủy thì đợi khách làm xong mới tải lại
+  useLiveRefresh(['rentals', 'payments'], () => load(true), !ag || modal !== null || confirmingCancel || cancelling);
 
   if (isLoading || (isAuthenticated && isCustomer && loading && !ag)) {
     return (
@@ -386,7 +393,7 @@ export default function RentalDetailPage({ params }: { params: { id: string } })
           title={td.loadErrorTitle}
           text={error}
           action={
-            <button type="button" onClick={load} className={btn}>
+            <button type="button" onClick={() => load()} className={btn}>
               {td.retry}
             </button>
           }

@@ -95,7 +95,7 @@ export default function NotificationCenter({ items }: NotificationCenterProps) {
       {open && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div className="absolute right-0 top-11 w-[360px] sm:w-[400px] bg-canvas border border-hairline rounded-lg shadow-overlay z-50 overflow-hidden animate-dropdown-in">
+          <div className="fixed inset-x-4 top-16 sm:absolute sm:inset-x-auto sm:right-0 sm:top-11 sm:w-[400px] bg-canvas border border-hairline rounded-lg shadow-overlay z-50 overflow-hidden animate-dropdown-in">
             {/* Header */}
             <div className="px-4 py-3 border-b border-hairline flex items-center justify-between bg-surface-soft">
               <div className="flex items-center gap-2">

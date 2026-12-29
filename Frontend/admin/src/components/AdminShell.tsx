@@ -39,6 +39,8 @@ import { fetchDebtSummary } from '@/services/debt.service';
 import { fetchFleetGps } from '@/services/fleet.service';
 import { ROLE_META } from '@/lib/labels';
 import NotificationCenter, { type NotificationEntry } from '@/components/NotificationCenter';
+import { useLiveRefresh } from '@/lib/realtime';
+import { useStaffNotifications } from '@/lib/staff-notifications';
 import type { Branch, UserRole } from '@shared/types';
 
 interface NavItem {
@@ -133,6 +135,9 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
   const [globalSearch, setGlobalSearch] = useState('');
   const [notifications, setNotifications] = useState<NotificationEntry[]>([]);
   const alertsLoadedAt = useRef(0);
+  const signedInId: string | null = pathname === '/login' ? null : currentUser?.id ?? null;
+  const { badges, newBookings } = useStaffNotifications(signedInId, pathname);
+  useLiveRefresh(['rentals', 'debts', 'transfers', 'gps'], () => loadAlerts(), !signedInId);
 
   useEffect(() => {
     if (pathname === '/login') {
@@ -174,6 +179,10 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
       })
       .catch(() => setSelectedBranchName('Toàn hệ thống'));
 
+    loadAlerts();
+  }, [pathname, router]);
+
+  const loadAlerts = () =>
     Promise.all([
       fetchTransferAlerts().catch(() => []),
       fetchRentalAgreements({ status: 'CONFIRMED' }).catch(() => []),
@@ -245,7 +254,6 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
 
       setNotifications(entries);
     });
-  }, [pathname, router]);
 
   if (pathname === '/login') {
     return <>{children}</>;
@@ -370,6 +378,7 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
                       ? pathname === '/'
                       : pathname.startsWith(item.href);
                   const Icon = item.icon;
+                  const badge = badges[item.href] ?? 0;
 
                   return (
                     <Link
@@ -392,6 +401,16 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
                       <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-on-dark-muted'}`} />
                       {!sidebarCollapsed && (
                         <span className="truncate">{item.label}</span>
+                      )}
+                      {badge > 0 && (
+                        <span
+                          aria-label={`${badge} mục mới`}
+                          className={`min-w-[18px] h-[18px] px-1 rounded-full bg-danger text-white text-[10px] font-semibold flex items-center justify-center leading-none shrink-0 ${
+                            sidebarCollapsed ? 'absolute top-0 right-1' : 'ml-auto'
+                          }`}
+                        >
+                          {badge > 99 ? '99+' : badge}
+                        </span>
                       )}
                     </Link>
                   );
@@ -439,19 +458,20 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
 
       {/* MAIN WORKSPACE */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        <header className="h-16 bg-canvas border-b border-hairline px-6 flex items-center justify-between shrink-0 z-10">
-          <div className="flex items-center gap-4">
+        <header className="h-16 bg-canvas border-b border-hairline px-6 flex items-center justify-between gap-4 shrink-0 z-10">
+          <div className="flex items-center gap-4 min-w-0 md:shrink-0">
             <button
               onClick={() => setMobileMenuOpen(true)}
+              aria-label="Mở thanh điều hướng"
               className="lg:hidden p-1.5 text-muted hover:text-ink rounded-sm"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <h2 className="text-base font-medium text-ink">{currentTitle}</h2>
+            <h2 className="text-base font-medium text-ink truncate">{currentTitle}</h2>
           </div>
 
           {/* Functional Global Search */}
-          <form onSubmit={handleGlobalSearch} className="hidden md:flex items-center w-80 lg:w-96 relative">
+          <form onSubmit={handleGlobalSearch} className="hidden md:flex items-center w-80 lg:w-96 min-w-0 relative">
             <Search className="w-4 h-4 text-subtle absolute left-3 pointer-events-none" />
             <input
               type="text"
@@ -466,14 +486,14 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
           </form>
 
           {/* Right Utilities */}
-          <div className="flex items-center gap-3 relative">
+          <div className="flex items-center gap-3 relative shrink-0">
             <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-sm border border-hairline bg-surface-soft text-xs text-body font-medium">
               <Building2 className="w-3.5 h-3.5 text-muted" />
               <span className="max-w-[180px] truncate">{selectedBranchName}</span>
             </div>
 
             {/* Standardized Notification Center */}
-            <NotificationCenter items={notifications} />
+            <NotificationCenter items={[...newBookings, ...notifications]} />
 
             <div className="flex items-center gap-2 pl-2 border-l border-hairline">
               <div className="w-7 h-7 rounded-full bg-surface-dark text-on-dark flex items-center justify-center text-xs font-medium">

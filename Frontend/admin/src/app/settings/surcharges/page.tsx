@@ -16,6 +16,7 @@ import { useToast } from '@/components/ToastProvider';
 import NumberInput from '@/components/NumberInput';
 import { codeChars, MAX_MONEY, NOT_BLANK_PATTERN, NOT_BLANK_TITLE } from '@/lib/input-rules';
 import type { Branch, SurchargeCategory, SurchargePolicy } from '@shared/types';
+import { useLiveRefresh } from '@/lib/realtime';
 
 const CATEGORY_LABELS: Record<SurchargeCategory, string> = {
   ACCESSORY: 'Phụ kiện',
@@ -44,17 +45,22 @@ export default function SurchargesSettingsPage() {
   const [amount, setAmount] = useState(50000);
   const [description, setDescription] = useState('');
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadData = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [list, branchList] = await Promise.all([fetchSurchargePolicies(), fetchBranches()]);
       setPolicies(list);
       setBranches(branchList);
-      const map: Record<string, string> = {};
-      list.forEach((p) => (map[p.policy_id] = String(p.amount)));
-      setAmounts(map);
+      // Làm mới ngầm: giữ ô giá đang sửa dở (khác giá đang hiện)
+      const editing = silent
+        ? policies.filter((p) => amounts[p.policy_id] !== undefined && amounts[p.policy_id] !== String(p.amount))
+        : [];
+      setAmounts((prev) => ({
+        ...Object.fromEntries(list.map((p) => [p.policy_id, String(p.amount)])),
+        ...Object.fromEntries(editing.map((p) => [p.policy_id, prev[p.policy_id]])),
+      }));
     } catch (err: any) {
-      toast.error('Lỗi tải biểu phí phụ thu', err.message);
+      if (!silent) toast.error('Lỗi tải biểu phí phụ thu', err.message);
     } finally {
       setLoading(false);
     }
@@ -65,6 +71,8 @@ export default function SurchargesSettingsPage() {
     setOwnBranchId(getLockedBranchId());
     loadData();
   }, []);
+
+  useLiveRefresh(['surcharges', 'branches'], () => loadData(true), saving);
 
   const canEditPolicy = (p: SurchargePolicy) => isAdmin || (!!ownBranchId && p.branch_id === ownBranchId);
 
@@ -179,7 +187,7 @@ export default function SurchargesSettingsPage() {
         </div>
         <div className="flex items-center gap-2.5">
           <button
-            onClick={loadData}
+            onClick={() => loadData()}
             className="h-10 px-3 rounded-md bg-canvas border border-hairline hover:bg-surface-soft text-ink text-sm font-medium inline-flex items-center gap-1.5"
           >
             <RefreshCw className={`w-4 h-4 text-muted ${loading ? 'animate-spin' : ''}`} />

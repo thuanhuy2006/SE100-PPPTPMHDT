@@ -1,4 +1,5 @@
 import { BadRequestException, ConflictException, Logger } from '@nestjs/common';
+import { publishChange } from '../realtime/realtime-hub';
 
 /**
  * ============================================================================
@@ -127,6 +128,7 @@ export async function applyWritePlan(client: any, ops: WritePlanOp[]): Promise<a
   if (typeof client?.rpc === 'function') {
     const { data, error } = await client.rpc(WRITE_PLAN_RPC, { p_ops: cleaned });
     if (!error) {
+      void publishChange(client, cleaned);
       return Array.isArray(data) ? data : [];
     }
     const optionalTable = missingOptionalTable(String(error.message || error));
@@ -149,7 +151,9 @@ export async function applyWritePlan(client: any, ops: WritePlanOp[]): Promise<a
     }
   }
 
-  return applySequentially(client, cleaned);
+  const results = await applySequentially(client, cleaned);
+  void publishChange(client, cleaned);
+  return results;
 }
 
 async function applySequentially(client: any, ops: WritePlanOp[]): Promise<any[]> {

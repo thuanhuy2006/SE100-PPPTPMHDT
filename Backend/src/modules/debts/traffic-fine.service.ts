@@ -6,6 +6,7 @@ import { debtDueDate } from '../operations/return-money';
 import { SystemSettingsService } from '../system-settings/system-settings.service';
 import { withProcessingFee } from './traffic-fine-amount';
 import { isFineRecorded } from './traffic-fine-duplicate';
+import { publishChange } from '../../core/realtime/realtime-hub';
 
 /**
  * ============================================================================
@@ -325,6 +326,10 @@ export class TrafficFineService {
         .update({ is_restricted: true, updated_at: new Date().toISOString() })
         .eq('customer_id', customerId);
     }
+    void publishChange(client, [
+      { table: 'receivable_debts', values: { customer_id: customerId, agreement_id: rental.agreement_id } },
+      { table: 'customers', values: { customer_id: customerId } },
+    ]);
     return 'CREATED';
   }
 }

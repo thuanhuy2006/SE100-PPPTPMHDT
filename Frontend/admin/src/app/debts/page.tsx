@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   RefreshCw,
   Search,
@@ -44,6 +44,7 @@ import type {
   TrafficFineScanResult,
   UserRole,
 } from '@shared/types';
+import { useLiveRefresh } from '@/lib/realtime';
 
 const shortDate = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
 
@@ -137,14 +138,18 @@ export default function DebtsAdminPage() {
     }
   };
 
-  const loadData = async () => {
-    setLoading(true);
+  /** Lần tải mới nhất; kết quả của lần tải cũ hơn (vd. bộ lọc trước) bị bỏ. */
+  const latestLoad = useRef(0);
+  const loadData = async (silent = false) => {
+    const load = ++latestLoad.current;
+    if (!silent) setLoading(true);
     try {
       const [debtList, debtSummary, custList] = await Promise.all([
         fetchDebts(undefined, statusFilter === 'ALL' ? undefined : statusFilter),
         fetchDebtSummary(),
         fetchCustomers(),
       ]);
+      if (load !== latestLoad.current) return;
       const custById = new Map((custList || []).map((c) => [c.customer_id, c]));
       setDebts(
         (debtList || []).map((d) => ({
@@ -155,15 +160,17 @@ export default function DebtsAdminPage() {
       setSummary(debtSummary);
       setCustomers(custList || []);
     } catch (err: any) {
-      toast.error('Lỗi tải danh sách công nợ', err.message);
+      if (!silent) toast.error('Lỗi tải danh sách công nợ', err.message);
     } finally {
-      setLoading(false);
+      if (load === latestLoad.current) setLoading(false);
     }
   };
 
   useEffect(() => {
     loadData();
   }, [statusFilter]);
+
+  useLiveRefresh(['debts'], () => loadData(true));
 
   const openCreateModal = () => {
     setEditing(null);
@@ -343,7 +350,7 @@ export default function DebtsAdminPage() {
             </>
           )}
           <button
-            onClick={loadData}
+            onClick={() => loadData()}
             disabled={loading}
             className="h-10 px-3 rounded-md bg-canvas border border-hairline hover:bg-surface-soft text-ink text-sm font-medium inline-flex items-center gap-1.5"
           >

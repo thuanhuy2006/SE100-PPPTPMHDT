@@ -30,6 +30,7 @@ import { debtDueDate } from '../operations/return-money';
 import { SystemSettingsService } from '../system-settings/system-settings.service';
 import { withProcessingFee } from './traffic-fine-amount';
 import { isFineRecorded } from './traffic-fine-duplicate';
+import { publishChange } from '../../core/realtime/realtime-hub';
 
 /**
  * ============================================================================
@@ -398,6 +399,7 @@ export class DebtsService {
     if (error) {
       throw new BadRequestException(`Không thể cập nhật công nợ: ${error.message}`);
     }
+    void publishChange(this.supabaseService.getClient(), [{ table: 'receivable_debts', values: updatedDebt }]);
 
     return updatedDebt as ReceivableDebt;
   }
