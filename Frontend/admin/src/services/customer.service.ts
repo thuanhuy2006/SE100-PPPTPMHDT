@@ -1,4 +1,5 @@
 import { adminApiClient } from './api-client';
+import { readDocumentPhoto } from '@/lib/ocr-image';
 import type {
   Customer,
   KycStatus,
@@ -74,13 +75,16 @@ export async function fetchCustomerKycImages(customer: Customer): Promise<Custom
 
 // [FE-ADMIN-02] Trich xuat OCR anh CCCD / Ho chieu / GPLX (khong ghi DB).
 // Gui anh dang multipart (field "file") de tranh gioi han kich thuoc JSON body.
+// Chu tren anh duoc doc ngay trong trinh duyet; backend chi tach truong, va tu doc anh neu trinh duyet khong doc duoc.
 export async function extractCustomerOcr(
   documentType: OcrExtractRequestDto['document_type'],
   file: File,
 ): Promise<OcrExtractResponse> {
+  const { text, photo } = await readDocumentPhoto(file);
   const form = new FormData();
   form.append('document_type', documentType);
-  form.append('file', file);
+  form.append('file', photo, 'giay-to.jpg');
+  if (text) form.append('raw_text', text);
   return adminApiClient<OcrExtractResponse>('/customers/ocr', {
     method: 'POST',
     body: form,

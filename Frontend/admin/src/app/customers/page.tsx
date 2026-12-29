@@ -49,6 +49,7 @@ import {
   PHONE_TITLE,
   phoneChars,
 } from '@/lib/input-rules';
+import { moreAccentedName } from '@/lib/ocr-image';
 import type { Customer, KycStatus, LicenseClass } from '@shared/types';
 
 const KYC_IMAGES: { key: keyof CustomerKycImages; label: string }[] = [
@@ -191,7 +192,8 @@ export default function CustomersAdminPage() {
     setOcrLoading(true);
     try {
       const res = await extractCustomerOcr(documentType, file);
-      if (res.full_name) setFullName(res.full_name);
+      const scannedName = res.full_name;
+      if (scannedName) setFullName((current) => moreAccentedName(current, scannedName) ?? scannedName);
       if (res.date_of_birth) setDateOfBirth(res.date_of_birth);
       // issue_date / expiry_date là của giấy tờ vừa quét, nên điền theo đúng loại giấy tờ
       if (documentType === 'DRIVER_LICENSE') {
