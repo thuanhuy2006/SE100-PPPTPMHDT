@@ -13,6 +13,7 @@ import { TrafficFineService } from '../../modules/debts/traffic-fine.service';
 import { VehicleGpsService } from '../../modules/vehicles/vehicle-gps.service';
 import { BranchScopedUser, resolveScopedBranchId } from '../../core/auth/branch-scope.helper';
 import { SchedulerAlertsSummary } from '@shared/types';
+import { publishChange } from '../../core/realtime/realtime-hub';
 
 /**
  * ============================================================================
@@ -320,6 +321,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
 
       if (!updateErr) {
         closedCount++;
+        void publishChange(client, [{ table: 'payment_transactions', match: { transaction_id: tx.transaction_id } }]);
       }
     }
 
@@ -548,6 +550,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
       return [];
     }
 
+    void publishChange(client, [{ table: 'customers', match: { customer_id: { in: customerIds } } }]);
     this.logger.warn(`[Overdue Debt] Restricted ${customerIds.length} customer(s) with overdue debts.`);
     return customerIds;
   }

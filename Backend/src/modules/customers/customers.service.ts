@@ -17,6 +17,7 @@ import {
   isKycComplete,
   validateCustomerLegalAndLicenseEligibility,
 } from '../rental-agreements/rental-domain.engine';
+import { publishChange } from '../../core/realtime/realtime-hub';
 
 const KYC_IMAGE_FIELDS = [
   'id_front_image_url',
@@ -159,6 +160,7 @@ export class CustomersService {
       throwIfDuplicate(error);
       throw new BadRequestException(`Không thể tạo hồ sơ khách hàng: ${error?.message || 'Lỗi không xác định'}`);
     }
+    void publishChange(client, [{ table: 'customers', values: data }]);
 
     return data;
   }
@@ -323,6 +325,7 @@ export class CustomersService {
       throwIfDuplicate(error);
       throw new BadRequestException(`Không thể cập nhật hồ sơ khách hàng: ${error?.message || 'Lỗi không xác định'}`);
     }
+    void publishChange(client, [{ table: 'customers', values: data }]);
 
     return data;
   }
@@ -351,6 +354,7 @@ export class CustomersService {
         `Không thể xác minh bản gốc khách hàng: ${error?.message || 'Lỗi không xác định'}`,
       );
     }
+    void publishChange(client, [{ table: 'customers', values: data }]);
 
     return data;
   }
@@ -391,6 +395,7 @@ export class CustomersService {
     if (error) {
       throw new BadRequestException(`Không thể xóa khách hàng: ${error.message}`);
     }
+    void publishChange(client, [{ table: 'customers', values: { customer_id: customerId } }]);
 
     return {
       success: true,

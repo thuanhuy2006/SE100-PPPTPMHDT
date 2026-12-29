@@ -15,6 +15,7 @@ import { CreateMaintenanceDto } from './dto/create-maintenance.dto';
 import { UpdateMaintenanceDto } from './dto/update-maintenance.dto';
 import { CompleteMaintenanceDto } from './dto/complete-maintenance.dto';
 import { QueryMaintenanceDto } from './dto/query-maintenance.dto';
+import { publishChange } from '../../core/realtime/realtime-hub';
 
 const DEFAULT_MAINTENANCE_INTERVAL_KM = 2000;
 const BLOCKED_VEHICLE_STATUSES = ['RENTED', 'RESERVED', 'IN_TRANSIT', 'DECOMMISSIONED', 'LOST'];
@@ -155,6 +156,7 @@ export class MaintenanceRecordsService {
       await client.from('maintenance_records').delete().eq('record_id', created.record_id);
       throw new BadRequestException(`Không thể khóa xe để bảo dưỡng: ${lockErr.message}`);
     }
+    void publishChange(client, [{ table: 'maintenance_records', values: created }]);
 
     return created as MaintenanceRecord;
   }
@@ -195,6 +197,7 @@ export class MaintenanceRecordsService {
     if (error || !data) {
       throw new BadRequestException(error?.message || 'Không thể cập nhật phiếu bảo dưỡng');
     }
+    void publishChange(this.supabaseService.getClient(), [{ table: 'maintenance_records', values: data }]);
 
     return data as MaintenanceRecord;
   }
@@ -280,6 +283,7 @@ export class MaintenanceRecordsService {
         `Không thể khôi phục trạng thái xe, đã hoàn tác việc hoàn tất bảo dưỡng: ${vehUpdateErr.message}`,
       );
     }
+    void publishChange(client, [{ table: 'maintenance_records', values: updated }]);
 
     return updated as MaintenanceRecord;
   }
@@ -323,6 +327,7 @@ export class MaintenanceRecordsService {
         `Failed to restore vehicle status; maintenance cancellation rolled back: ${vehRestoreErr.message}`,
       );
     }
+    void publishChange(client, [{ table: 'maintenance_records', values: cancelled }]);
 
     return cancelled as MaintenanceRecord;
   }

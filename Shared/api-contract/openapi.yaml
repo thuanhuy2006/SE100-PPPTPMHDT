@@ -41,6 +41,8 @@ tags:
     description: Cash, Bank Transfer, and VNPAY payment gateway URL generation and IPN verification.
   - name: Debts
     description: Damage compensations, missing accessories, traffic fines, and customer restriction toggling.
+  - name: Notifications
+    description: Realtime change signals and new items for the admin portal.
   - name: Transfer Orders
     description: Inter-branch convoy transfers, destination max_capacity enforcement, departure/arrival ODO.
   - name: Incidents
@@ -2136,6 +2138,44 @@ paths:
                   processing_fee: { type: integer, example: 50000 }
                 required: [processing_fee]
 
+  /notifications:
+    get:
+      tags: [Notifications]
+      summary: New items of the last 7 days for the admin toast, bell and sidebar badges (MANAGER/STAFF branch-scoped)
+      operationId: getStaffNotifications
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Newest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/StaffNotification'
+
+  /notifications/stream:
+    get:
+      tags: [Notifications]
+      summary: Server-sent events telling which data groups just changed (own branch for MANAGER/STAFF, own records for CUSTOMER)
+      description: >
+        Read with fetch and an Authorization header, never put the token in the URL. Messages carry no business
+        data; clients call the existing endpoints again. An empty topics list is a keep-alive sent every 25 seconds.
+        The server closes the stream after 10 minutes so that the client reconnects and is authenticated again.
+      operationId: streamRealtimeSignals
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Each event is a JSON RealtimeSignal
+          content:
+            text/event-stream:
+              schema:
+                $ref: '#/components/schemas/RealtimeSignal'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+
   /debts/summary:
     get:
       tags: [Debts]
@@ -3110,6 +3150,52 @@ components:
             $ref: '#/components/schemas/ErrorResponse'
 
   schemas:
+    RealtimeSignal:
+      type: object
+      required: [topics]
+      properties:
+        topics:
+          type: array
+          items:
+            type: string
+            enum:
+              - rentals
+              - incidents
+              - transfers
+              - customers
+              - debts
+              - payments
+              - vehicles
+              - gps
+              - models
+              - branches
+              - promotions
+              - surcharges
+              - staffs
+              - settings
+              - audit
+    StaffNotification:
+      type: object
+      required: [kind, entity_id, occurred_at]
+      properties:
+        kind:
+          type: string
+          enum:
+            - BOOKING_CREATED
+            - DEPOSIT_PAID
+            - VEHICLE_HANDED_OVER
+            - INCIDENT_CREATED
+            - TRANSFER_CREATED
+            - CUSTOMER_REGISTERED
+            - KYC_SUBMITTED
+            - DEBT_CREATED
+            - PAYMENT_SUCCEEDED
+        entity_id: { type: string, format: uuid }
+        occurred_at: { type: string, format: date-time }
+        customer_name: { type: string, nullable: true }
+        branch_name: { type: string, nullable: true }
+        amount: { type: number, nullable: true }
+        rental_channel: { type: string, nullable: true, description: Only for BOOKING_CREATED }
     LoginDto:
       type: object
       required: [identifier, password]

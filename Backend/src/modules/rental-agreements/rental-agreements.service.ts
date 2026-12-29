@@ -48,6 +48,7 @@ import { AUTO_OVERDUE_INCIDENT_DESCRIPTION } from '../incidents/incident.constan
 import { auditLogOp } from '../audit-logs/audit-log.op';
 import { agreementLock } from './agreement-progress';
 import { planAgreementRefund } from '../payments/refund-plan';
+import { publishChange } from '../../core/realtime/realtime-hub';
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
@@ -784,7 +785,10 @@ export class RentalAgreementsService {
         p_slot_checks: slotChecks,
         p_ops: ops,
       });
-      if (!error) return;
+      if (!error) {
+        void publishChange(client, ops);
+        return;
+      }
 
       const message = String(error.message || error);
       const code = String(error.code || '');

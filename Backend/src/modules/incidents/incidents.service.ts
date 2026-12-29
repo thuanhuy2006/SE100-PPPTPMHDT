@@ -43,6 +43,7 @@ import {
   BranchScopedUser,
   resolveScopedBranchId,
 } from '../../core/auth/branch-scope.helper';
+import { publishChange } from '../../core/realtime/realtime-hub';
 
 const HOUR_MS = 3_600_000;
 const INCIDENT_BRANCH_DENIED = 'Bạn không có quyền xử lý biên bản sự cố thuộc chi nhánh khác';
@@ -310,6 +311,7 @@ export class IncidentsService {
     if (error || !data) {
       throw new BadRequestException(error?.message || 'Không thể cập nhật báo cáo sự cố');
     }
+    void publishChange(this.supabaseService.getClient(), [{ table: 'incident_reports', values: data }]);
 
     return data as IncidentReport;
   }
@@ -968,6 +970,10 @@ export class IncidentsService {
     }
 
     await this.resumeAgreementIfNoOpenIncident(existing, incidentId);
+    void publishChange(client, [
+      { table: 'incident_reports', values: { agreement_id: existing.agreement_id } },
+      { table: 'rental_agreements', values: { agreement_id: existing.agreement_id } },
+    ]);
 
     return {
       success: true,
