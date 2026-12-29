@@ -54,10 +54,11 @@ export default function Modal({
         }
       }}
     >
+      {/* Nội dung cao hơn màn hình thì cuộn bên trong, để tiêu đề và nút bấm không bị cắt */}
       <div
         role="dialog"
         aria-modal="true"
-        className={`w-full ${maxWidthClass} animate-modal-in`}
+        className={`w-full ${maxWidthClass} animate-modal-in [&>*]:max-h-[calc(100dvh-2rem)] [&>*]:overflow-y-auto`}
       >
         {children}
       </div>

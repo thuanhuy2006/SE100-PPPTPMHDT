@@ -28,6 +28,35 @@ import { useLiveRefresh } from '@/lib/realtime';
 
 const BAR_COLORS = ['#2563eb', '#059669', '#d97706', '#7c3aed'];
 
+interface ChartTip {
+  key: string;
+  x: number;
+  y: number;
+  title: string;
+  value: string;
+  note?: string;
+}
+
+/** Ô thông tin đi theo con trỏ khi rê chuột trên biểu đồ. */
+function ChartTooltip({ tip }: { tip: ChartTip }) {
+  const flip = tip.x > window.innerWidth - 240;
+  return (
+    <div
+      role="tooltip"
+      className="fixed !mt-0 z-[70] pointer-events-none rounded-md bg-ink text-white px-3 py-2 shadow-overlay max-w-[220px]"
+      style={{
+        left: flip ? tip.x - 14 : tip.x + 14,
+        top: Math.max(80, tip.y - 12),
+        transform: `translate(${flip ? '-100%' : '0'}, -100%)`,
+      }}
+    >
+      <div className="text-[11px] text-white/75">{tip.title}</div>
+      <div className="text-sm font-semibold font-mono tabular-nums">{tip.value}</div>
+      {tip.note && <div className="text-[11px] text-white/75">{tip.note}</div>}
+    </div>
+  );
+}
+
 export default function ReportsAdminPage() {
   const [summary, setSummary] = useState<DashboardSummaryResponse | null>(null);
   const [revenues, setRevenues] = useState<RevenueByBranchResponse[]>([]);
@@ -39,6 +68,12 @@ export default function ReportsAdminPage() {
   // [FE-ADMIN-09] Tab Vận hành / Tài chính chỉ dành cho ADMIN, MANAGER (theo quyền API)
   const [tab, setTab] = useState<'overview' | 'operations' | 'finance'>('overview');
   const [canViewDetailed, setCanViewDetailed] = useState(false);
+  const [tip, setTip] = useState<ChartTip | null>(null);
+
+  const tipOn = (key: string, title: string, value: string, note?: string) => ({
+    onMouseMove: (e: React.MouseEvent) => setTip({ key, x: e.clientX, y: e.clientY, title, value, note }),
+    onMouseLeave: () => setTip(null),
+  });
 
   useEffect(() => {
     const role = getAdminUser()?.role;
@@ -176,7 +211,7 @@ export default function ReportsAdminPage() {
       {tab === 'overview' && (
       <>
       {/* Highlighted KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="bg-canvas border border-hairline border-t-2 border-t-info-border rounded-md p-5 shadow-subtle space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-muted">Tổng doanh thu hợp đồng</span>
@@ -268,7 +303,17 @@ export default function ReportsAdminPage() {
                 const y = 175 - barH;
                 const shortName = r.branch_name.replace('Trạm ', '').split(' - ')[0];
                 return (
-                  <g key={r.branch_id}>
+                  <g
+                    key={r.branch_id}
+                    {...tipOn(
+                      `bar-${idx}`,
+                      r.branch_name,
+                      `${r.total_revenue.toLocaleString('vi-VN')} đ`,
+                      `${totalRevenue > 0 ? Math.round((r.total_revenue / totalRevenue) * 100) : 0}% tổng doanh thu`,
+                    )}
+                  >
+                    {/* Vùng bắt chuột cả cột, để cột thấp vẫn dễ rê trúng */}
+                    <rect x={55 + idx * colWidth} y={25} width={colWidth} height={178} fill="transparent" />
                     <rect
                       x={x}
                       y={y}
@@ -276,6 +321,7 @@ export default function ReportsAdminPage() {
                       height={barH}
                       rx="5"
                       fill={BAR_COLORS[idx % BAR_COLORS.length]}
+                      opacity={tip?.key.startsWith('bar-') && tip.key !== `bar-${idx}` ? 0.45 : 1}
                     />
                     <text
                       x={x + barW / 2}
@@ -349,8 +395,15 @@ export default function ReportsAdminPage() {
                   points={polylineStr}
                 />
                 {trendPoints.map((p) => (
-                  <g key={p.day}>
-                    <circle cx={p.x} cy={p.y} r="4" fill="#ffffff" stroke="#2563eb" strokeWidth="2.5" />
+                  <g
+                    key={p.day}
+                    {...tipOn(p.day, `Ngày ${p.day}`, `${p.amount.toLocaleString('vi-VN')} đ`)}
+                  >
+                    <rect x={p.x - 33} y={20} width={66} height={175} fill="transparent" />
+                    {tip?.key === p.day && (
+                      <line x1={p.x} y1={30} x2={p.x} y2={165} stroke="#2563eb" strokeDasharray="3 3" />
+                    )}
+                    <circle cx={p.x} cy={p.y} r={tip?.key === p.day ? 6 : 4} fill="#ffffff" stroke="#2563eb" strokeWidth="2.5" />
                     <text x={p.x} y={p.y - 9} textAnchor="middle" fontSize="9" fill="#334155" fontWeight="600">
                       {(p.amount / 1000000).toFixed(2)}M
                     </text>
@@ -372,7 +425,7 @@ export default function ReportsAdminPage() {
             <PieChart className="w-4 h-4 text-purple-600" />
             Cơ cấu trạng thái đội xe
           </h2>
-          <div className="flex items-center gap-6">
+          <div className="flex flex-wrap items-center justify-center gap-6">
             <svg viewBox="0 0 150 150" className="w-36 h-36 shrink-0 -rotate-90">
               {statusCounts.map((seg) => {
                 const dash = (seg.count / totalVeh) * circumference;
@@ -387,6 +440,8 @@ export default function ReportsAdminPage() {
                     strokeWidth="20"
                     strokeDasharray={`${dash} ${circumference - dash}`}
                     strokeDashoffset={-cumulativeOffset}
+                    opacity={tip?.key.startsWith('seg-') && tip.key !== `seg-${seg.label}` ? 0.45 : 1}
+                    {...tipOn(`seg-${seg.label}`, seg.label, `${seg.count} xe`, `${Math.round((seg.count / totalVeh) * 100)}% đội xe`)}
                   />
                 );
                 cumulativeOffset += dash;
@@ -406,7 +461,7 @@ export default function ReportsAdminPage() {
               </text>
             </svg>
 
-            <div className="space-y-2 text-xs flex-1 min-w-0">
+            <div className="space-y-2 text-xs flex-1 min-w-[190px]">
               {statusCounts.map((s) => (
                 <div key={s.label} className="flex items-center justify-between gap-2">
                   <span className="flex items-center gap-2 text-body whitespace-nowrap">
@@ -469,6 +524,7 @@ export default function ReportsAdminPage() {
       </div>
       </>
       )}
+      {tip && <ChartTooltip tip={tip} />}
     </div>
   );
 }

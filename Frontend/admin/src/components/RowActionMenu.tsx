@@ -36,9 +36,9 @@ export default function RowActionMenu({
   items,
 }: RowActionMenuProps) {
   const [menuPos, setMenuPos] = useState<{
-    top: number;
+    top?: number;
+    bottom?: number;
     right: number;
-    openUp: boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -72,10 +72,10 @@ export default function RowActionMenu({
     const estimatedHeight = visibleItems.length * 36 + (header ? 34 : 12);
     const spaceBelow = window.innerHeight - rect.bottom;
     const openUp = spaceBelow < estimatedHeight + 16;
+    // Mở lên thì neo bằng `bottom`: hiệu ứng animate-dropdown-in ghi đè `transform` nên không dịch bằng transform được
     setMenuPos({
-      top: openUp ? rect.top - 6 : rect.bottom + 6,
+      ...(openUp ? { bottom: window.innerHeight - rect.top + 6 } : { top: rect.bottom + 6 }),
       right: window.innerWidth - rect.right,
-      openUp,
     });
   };
 
@@ -106,12 +106,7 @@ export default function RowActionMenu({
             />
             <div
               role="menu"
-              style={{
-                position: 'fixed',
-                top: menuPos.top,
-                right: menuPos.right,
-                transform: menuPos.openUp ? 'translateY(-100%)' : undefined,
-              }}
+              style={{ position: 'fixed', ...menuPos }}
               className="z-[90] w-48 bg-canvas border border-hairline rounded-md shadow-overlay py-1.5 text-xs animate-dropdown-in"
             >
               {header && (
