@@ -126,3 +126,11 @@ Làm sau khi đã có ADMIN (mục 5) và đã chạy `supabase_sync_and_seed.sq
 | Trạm Bến xe Liên tỉnh | `manager.benxe@motogo.vn` | `staff.benxe@motogo.vn` |
 | Trạm Chợ Đêm | `manager.chodem@motogo.vn` | `staff.chodem@motogo.vn` |
 | Trạm Hồ Tuyền Lâm | `manager.tuyenlam@motogo.vn` | `staff.tuyenlam@motogo.vn` |
+
+## ✉️ 7. Gửi OTP qua Supabase Edge Function `send-mail`
+
+Dùng khi host của Backend chặn cổng SMTP (vd. Render Free). Mã nguồn: `supabase/functions/send-mail/index.ts`. Function gửi qua Gmail cổng 465 và chỉ nhận lời gọi có khóa `service_role` hoặc `secret` của project.
+
+1. **Supabase Dashboard** → **Edge Functions** → **Secrets**: thêm `GMAIL_USER` (địa chỉ Gmail) và `GMAIL_APP_PASSWORD` (App Password 16 ký tự, không phải mật khẩu Gmail).
+2. Đặt `MAIL_VIA_SUPABASE=true` cho Backend rồi khởi động lại. Các biến `SMTP_*` khi đó không được dùng.
+3. Sửa function thì deploy lại: `npx supabase functions deploy send-mail`.
