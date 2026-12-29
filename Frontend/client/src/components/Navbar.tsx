@@ -3,10 +3,12 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { LogOut, Menu, User as UserIcon, X } from 'lucide-react';
+import { AlertTriangle, LogOut, Menu, User as UserIcon, X } from 'lucide-react';
 import BrandLogo from '@/components/BrandLogo';
 import { useAuth } from '@/context/auth-context';
+import { useUnpaidDebts } from '@/context/debts-context';
 import { useLanguage } from '@/i18n/LanguageContext';
+import { formatMoney } from '@/lib/rental-format';
 
 const NAV_LINKS = [
   { href: '/', key: 'home' },
@@ -50,6 +52,7 @@ export default function Navbar({ transparent = false }: { transparent?: boolean 
   const { user, isAuthenticated, logout } = useAuth();
   const { t } = useLanguage();
   const n = t.public.navbar;
+  const unpaidDebts = useUnpaidDebts();
   const pathname = usePathname();
   const router = useRouter();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -198,6 +201,26 @@ export default function Navbar({ transparent = false }: { transparent?: boolean 
           </button>
         </div>
       </div>
+
+      {unpaidDebts.length > 0 && (
+        <div role="status" className="bg-rose-600 text-white">
+          <div className="max-w-[1200px] mx-auto px-4 py-2 flex items-center justify-between gap-3 text-sm font-semibold">
+            <span className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              {n.debtNotice(
+                unpaidDebts.length,
+                formatMoney(unpaidDebts.reduce((sum, d) => sum + Number(d.amount || 0), 0)),
+              )}
+            </span>
+            <Link
+              href="/profile/kyc#debts"
+              className="shrink-0 px-3 py-1 rounded-lg bg-white text-rose-700 text-xs font-bold hover:bg-rose-50 transition"
+            >
+              {n.payDebts}
+            </Link>
+          </div>
+        </div>
+      )}
 
       {/* Mobile Drawer */}
       {mobileOpen && (

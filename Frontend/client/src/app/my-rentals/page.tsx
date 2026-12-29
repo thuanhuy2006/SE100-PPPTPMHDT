@@ -25,6 +25,7 @@ import {
   useCountdown,
 } from '@/lib/rental-format';
 import { localized } from '@/lib/localized';
+import { useLiveRefresh } from '@/lib/realtime';
 
 type TabKey = 'ALL' | 'PENDING_DEPOSIT' | 'CONFIRMED' | 'CHECKED_OUT' | 'COMPLETED' | 'CANCELLED';
 
@@ -252,24 +253,31 @@ export default function MyRentalsPage() {
 
   const customerId = user?.type === 'CUSTOMER' ? user.id : null;
 
-  const load = useCallback(() => {
+  const load = useCallback(async (silent = false) => {
     if (!customerId) return;
-    setError(null);
-    setAgreements(null);
-    Promise.all([
+    if (!silent) {
+      setError(null);
+      setAgreements(null);
+    }
+    await Promise.all([
       fetchMyAgreements(customerId),
       fetchMyDebts(customerId).catch(() => [] as ReceivableDebt[]),
     ])
       .then(([agList, debtList]) => {
+        setError(null);
         setAgreements(agList);
         setUnpaidDebts((debtList || []).filter((d) => d.status === 'UNPAID'));
       })
-      .catch((e: unknown) =>
-        setError(e instanceof Error ? e.message : tm.loadFailed),
-      );
+      .catch((e: unknown) => {
+        if (!silent) setError(e instanceof Error ? e.message : tm.loadFailed);
+      });
   }, [customerId]);
 
-  useEffect(load, [load]);
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  useLiveRefresh(['rentals', 'debts'], () => load(true), !customerId);
 
   const counts = useMemo(() => {
     const c = {} as Record<TabKey, number>;
@@ -423,7 +431,7 @@ export default function MyRentalsPage() {
           action={
             <button
               type="button"
-              onClick={load}
+              onClick={() => load()}
               className="inline-flex items-center h-11 px-6 rounded-xl bg-[#ffc709] hover:bg-[#f2ac00] text-[#141419] font-bold text-sm"
             >
               {tm.retry}
