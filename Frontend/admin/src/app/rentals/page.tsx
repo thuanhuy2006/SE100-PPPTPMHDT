@@ -104,9 +104,9 @@ function RentalsContent() {
   // Row action dropdown menu state (rendered via Portal to avoid table overflow clipping)
   const [actionMenu, setActionMenu] = useState<{
     agreement: RentalAgreement;
-    top: number;
+    top?: number;
+    bottom?: number;
     right: number;
-    openUp: boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -137,11 +137,11 @@ function RentalsContent() {
     const rect = e.currentTarget.getBoundingClientRect();
     const spaceBelow = window.innerHeight - rect.bottom;
     const openUp = spaceBelow < 245;
+    // Mở lên thì neo bằng `bottom`: hiệu ứng animate-dropdown-in ghi đè `transform` nên không dịch bằng transform được
     setActionMenu({
       agreement: ag,
-      top: openUp ? rect.top - 6 : rect.bottom + 6,
+      ...(openUp ? { bottom: window.innerHeight - rect.top + 6 } : { top: rect.bottom + 6 }),
       right: window.innerWidth - rect.right,
-      openUp,
     });
   };
   const [selectedAgreement, setSelectedAgreement] = useState<RentalAgreement | null>(null);
@@ -681,8 +681,8 @@ function RentalsContent() {
               style={{
                 position: 'fixed',
                 top: actionMenu.top,
+                bottom: actionMenu.bottom,
                 right: actionMenu.right,
-                transform: actionMenu.openUp ? 'translateY(-100%)' : undefined,
               }}
               className="z-[90] w-52 bg-canvas border border-hairline rounded-md shadow-overlay py-1.5 text-xs animate-dropdown-in"
             >

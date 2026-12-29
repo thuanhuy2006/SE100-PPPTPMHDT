@@ -458,19 +458,20 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
 
       {/* MAIN WORKSPACE */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        <header className="h-16 bg-canvas border-b border-hairline px-6 flex items-center justify-between shrink-0 z-10">
-          <div className="flex items-center gap-4">
+        <header className="h-16 bg-canvas border-b border-hairline px-6 flex items-center justify-between gap-4 shrink-0 z-10">
+          <div className="flex items-center gap-4 min-w-0 md:shrink-0">
             <button
               onClick={() => setMobileMenuOpen(true)}
+              aria-label="Mở thanh điều hướng"
               className="lg:hidden p-1.5 text-muted hover:text-ink rounded-sm"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <h2 className="text-base font-medium text-ink">{currentTitle}</h2>
+            <h2 className="text-base font-medium text-ink truncate">{currentTitle}</h2>
           </div>
 
           {/* Functional Global Search */}
-          <form onSubmit={handleGlobalSearch} className="hidden md:flex items-center w-80 lg:w-96 relative">
+          <form onSubmit={handleGlobalSearch} className="hidden md:flex items-center w-80 lg:w-96 min-w-0 relative">
             <Search className="w-4 h-4 text-subtle absolute left-3 pointer-events-none" />
             <input
               type="text"
@@ -485,7 +486,7 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
           </form>
 
           {/* Right Utilities */}
-          <div className="flex items-center gap-3 relative">
+          <div className="flex items-center gap-3 relative shrink-0">
             <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-sm border border-hairline bg-surface-soft text-xs text-body font-medium">
               <Building2 className="w-3.5 h-3.5 text-muted" />
               <span className="max-w-[180px] truncate">{selectedBranchName}</span>
