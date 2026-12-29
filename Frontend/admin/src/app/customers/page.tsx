@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Search,
@@ -49,7 +49,8 @@ import {
   PHONE_TITLE,
   phoneChars,
 } from '@/lib/input-rules';
-import type { Customer, KycStatus, LicenseClass } from '@shared/types';
+import { moreAccentedName, OPEN_CAMERA_CHOICE } from '@/lib/ocr-image';
+import type { Customer, KycStatus, LicenseClass, OcrExtractResponse } from '@shared/types';
 
 const KYC_IMAGES: { key: keyof CustomerKycImages; label: string }[] = [
   { key: 'id_front_url', label: 'CCCD mặt trước / Hộ chiếu' },
@@ -69,6 +70,7 @@ export default function CustomersAdminPage() {
   const [canRestrict, setCanRestrict] = useState(false);
   const [canDelete, setCanDelete] = useState(false);
   const [ocrLoading, setOcrLoading] = useState(false);
+  const qrCard = useRef<OcrExtractResponse | null>(null);
 
   const [restrictTarget, setRestrictTarget] = useState<Customer | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Customer | null>(null);
@@ -191,7 +193,17 @@ export default function CustomersAdminPage() {
     setOcrLoading(true);
     try {
       const res = await extractCustomerOcr(documentType, file);
-      if (res.full_name) setFullName(res.full_name);
+      // Mã QR trên CCCD đúng từng chữ, nên kết quả nhận dạng chữ của cùng người đó không được ghi đè
+      if (res.provider === 'cccd-qr') qrCard.current = res;
+      const fromQr = res.provider === 'cccd-qr';
+      const scannedName = res.full_name;
+      if (scannedName) {
+        setFullName((current) => {
+          const same = moreAccentedName(current, scannedName);
+          if (fromQr) return scannedName;
+          return same && current === qrCard.current?.full_name ? current : (same ?? scannedName);
+        });
+      }
       if (res.date_of_birth) setDateOfBirth(res.date_of_birth);
       // issue_date / expiry_date là của giấy tờ vừa quét, nên điền theo đúng loại giấy tờ
       if (documentType === 'DRIVER_LICENSE') {
@@ -514,7 +526,7 @@ export default function CustomersAdminPage() {
                   >
                     <input
                       type="file"
-                      accept="image/*"
+                      accept={`image/*,${OPEN_CAMERA_CHOICE}`}
                       className="hidden"
                       onChange={(e) => {
                         handleOcrFile(d.type, e.target.files?.[0]);
